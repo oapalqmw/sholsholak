@@ -1396,6 +1396,75 @@ if ($text == ".tokens" || $text == ".توکن ها" || $text == ".توکن‌ه�
 
 /*
 ====================
+TEST TOKENS (owner only)
+Checks every stored token: is it still alive (getMe), and is that
+bot a member of THIS group (getChatMember)? This is the answer to
+"why does only one relay bot send anything".
+====================
+*/
+
+if ($text == ".testtokens" || $text == ".تست توکن ها" || $text == ".تست توکن‌ها") {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه توکن‌ها رو تست کنه.");
+        return;
+    }
+
+    $tokens = getAllBotTokens();
+
+    if (!$tokens) {
+        adminMessage(
+            $chat_id,
+            "🤖 هنوز توکنی ست نشده.\n\nمثال:\n.settoken 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+        );
+        return;
+    }
+
+    $chatType = $message["chat"]["type"] ?? "";
+    $lines = [];
+
+    foreach ($tokens as $row) {
+        $botName = !empty($row["bot_username"]) ? "@" . $row["bot_username"] : ("bot " . $row["bot_id"]);
+
+        $me = validateBotToken($row["token"]);
+        if (!$me) {
+            $lines[] = "❌ {$botName} — توکن سوخته (getMe جواب نداد) — دوباره ست کن.";
+            continue;
+        }
+
+        if ($chatType === "private") {
+            $lines[] = "✅ {$botName} — توکن سالمه. (برای چک عضویت گروه، همین دستور رو توی گروه بفرست.)";
+            continue;
+        }
+
+        $member = bot("getChatMember", [
+            "chat_id" => $chat_id,
+            "user_id" => (int)$row["bot_id"]
+        ]);
+
+        $status = $member["result"]["status"] ?? "";
+
+        if (!empty($member["ok"]) && in_array($status, ["member", "administrator", "creator"], true)) {
+            $lines[] = "✅ {$botName} — توی گروه هست ({$status}).";
+        } elseif (!empty($member["ok"])) {
+            $lines[] = "❌ {$botName} — توی گروه نیست (وضعیت: {$status}) — اددش کن.";
+        } else {
+            $lines[] = "❌ {$botName} — نمی‌تونم عضویتش رو چک کنم: " . ($member["description"] ?? "خطا");
+        }
+    }
+
+    adminMessage(
+        $chat_id,
+        "🔍 تست توکن‌ها:\n\n" . implode("\n", $lines)
+    );
+
+    return;
+}
+
+
+
+/*
+====================
 SAVE STICKER (admin, reply to a sticker)
 ====================
 */
@@ -1913,14 +1982,9 @@ if(
     ====================
     */
 
-    $replyTo = null;
-
-
-    if($enemyMode || $sendMode !== "text"){
-
-        $replyTo =
-            $message["reply_to_message"]["message_id"];
-    }
+    // The reply target is the message the command replies to,
+    // in every mode (plain text, enemy, sticker, gif, saved text).
+    $replyTo = $message["reply_to_message"]["message_id"] ?? null;
 
 
     /*
@@ -1963,6 +2027,7 @@ if(
     }
 
     $sentPerSender = array_fill(0, count($senders), 0);
+    $sendErrors = array_fill(0, count($senders), "");
     $remaining = $count;
     $turn = 0;
 
@@ -2029,12 +2094,32 @@ if(
                 }
             }
 
-            $sendResult = ($sender === null)
-                ? bot($sendMethod, $data)
-                : botWithToken($sender["token"], $sendMethod, $data);
+            // One retry on Telegram flood control (429): wait out the
+            // retry_after Telegram asks for, then resend the same message.
+            $sendResult = null;
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                $sendResult = ($sender === null)
+                    ? bot($sendMethod, $data)
+                    : botWithToken($sender["token"], $sendMethod, $data);
+
+                if (!empty($sendResult["ok"])) {
+                    break;
+                }
+
+                $wait = (int)($sendResult["parameters"]["retry_after"] ?? 0);
+                if (($sendResult["error_code"] ?? 0) === 429 && $wait > 0 && $attempt === 0) {
+                    sleep(min($wait, 30));
+                    continue;
+                }
+                break;
+            }
 
             if (!empty($sendResult["ok"])) {
                 $sentPerSender[$senderIndex]++;
+            } else {
+                // Keep the last failure reason per sender so the PV
+                // report can say WHY a relay bot sent nothing.
+                $sendErrors[$senderIndex] = $sendResult["description"] ?? "خطای نامشخص";
             }
         }
 
@@ -2050,7 +2135,21 @@ if(
     $totalSent = array_sum($sentPerSender);
     $reportLines = [];
     foreach ($sentPerSender as $idx => $sent) {
-        $reportLines[] = $senderNames[$idx] . ": " . $sent;
+        $line = $senderNames[$idx] . ": " . $sent;
+        if (!empty($sendErrors[$idx])) {
+            $err = $sendErrors[$idx];
+            if (strpos($err, "not a member of the group") !== false) {
+                $err .= " (ربات توی گروه نیست — اددش کن)";
+            } elseif (strpos($err, "bot was kicked") !== false) {
+                $err .= " (ربات از گروه بیرون انداخته شده)";
+            } elseif (strpos($err, "chat not found") !== false) {
+                $err .= " (گروه پیدا نشد)";
+            } elseif (strpos($err, "Unauthorized") !== false) {
+                $err .= " (توکن سوخته — دوباره ست کن)";
+            }
+            $line .= " — ⚠️ " . $err;
+        }
+        $reportLines[] = $line;
     }
 
     $modeLabel = "";

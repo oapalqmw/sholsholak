@@ -945,6 +945,9 @@ function showCommandsMenu($chat_id, $message_id)
 <code>.deltokens</code>
 <code>.حذف توکن ها</code>
 
+<code>.testtokens</code>
+<code>.تست توکن ها</code>
+
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
 🔁 <b>اسپم</b>
