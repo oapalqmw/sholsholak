@@ -1,8 +1,8 @@
 <?php  
   
-function bot($method, $data = [])
+function botWithToken($token, $method, $data = [])
 {
-    $url = API . $method;
+    $url = "https://api.telegram.org/bot" . $token . "/";
     $payload = http_build_query($data);
 
     // Reuse the same handle during this webhook request. This can reuse the
@@ -53,6 +53,18 @@ function bot($method, $data = [])
     $result = json_decode($response, true);
     return is_array($result) ? $result : ["ok" => false, "result" => null];
 }
+
+/*
+====================
+MAIN BOT API (default token)
+====================
+*/
+
+function bot($method, $data = [])
+{
+    return botWithToken(TOKEN, $method, $data);
+}
+
 
 /*
 ====================
@@ -587,6 +599,97 @@ function clearEnemies()
   
   
   
+/*
+====================
+ADMINS (dynamic, added with .setadmin / .تنظیم مدیر)
+====================
+*/
+
+function adminExists($user_id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT user_id
+        FROM admins
+        WHERE user_id = ?
+        LIMIT 1
+    ");
+
+    $stmt->execute([
+        $user_id
+    ]);
+
+    return (bool)$stmt->fetch(PDO::FETCH_ASSOC);
+}
+
+
+
+function addAdmin($user_id, $username, $first_name, $added_by)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        INSERT OR IGNORE INTO admins
+        (
+            user_id,
+            username,
+            first_name,
+            added_by,
+            created_at
+        )
+        VALUES
+        (
+            ?,
+            ?,
+            ?,
+            ?,
+            ?
+        )
+    ");
+
+    return $stmt->execute([
+        $user_id,
+        $username,
+        $first_name,
+        $added_by,
+        time()
+    ]);
+}
+
+
+
+function removeAdmin($user_id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM admins
+        WHERE user_id = ?
+    ");
+
+    return $stmt->execute([
+        $user_id
+    ]);
+}
+
+
+
+function getAdmins()
+{
+    global $db;
+
+    $stmt = $db->query("
+        SELECT *
+        FROM admins
+        ORDER BY created_at ASC
+    ");
+
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+
+
 /*  
 ====================  
 SYSTEM SETTINGS  
@@ -760,6 +863,14 @@ Select an option 👇",
 
                 [
                     [
+                        "text"=>"💠 𝗖𝗢𝗠𝗠𝗔𝗡𝗗𝗦",
+                        "callback_data"=>"panel_commands",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
                         "text"=>"🔙 𝗕𝗔𝗖𝗞",
                         "callback_data"=>"panel_back",
                         "style"=>"danger"
@@ -771,6 +882,113 @@ Select an option 👇",
     ]);
 }
   
+/*
+====================
+GLASS COMMANDS MENU (inside Settings)
+====================
+*/
+
+function showCommandsMenu($chat_id, $message_id)
+{
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+
+        "text"=>
+"『 💠 𝗖𝗢𝗠𝗠𝗔𝗡𝗗𝗦 』
+
+╭ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ╮
+
+👑 <b>مدیران</b>
+
+<code>.setadmin</code>
+<code>.تنظیم مدیر</code>
+
+<code>.deladmin</code>
+<code>.حذف مدیر</code>
+
+<code>.admins</code>
+<code>.مدیران</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
+🤖 <b>توکن‌ها</b>
+
+<code>.settoken</code>
+<code>.ست توکن</code>
+
+<code>.deltoken</code>
+<code>.حذف توکن</code>
+
+<code>.tokens</code>
+<code>.توکن ها</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
+🔁 <b>اسپم</b>
+
+<code>.spam X TEXT</code>
+<code>.اسپم X TEXT</code>
+
+<code>.spam enemy X TEXT</code>
+<code>.اسپم دشمن X TEXT</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
+👥 <b>دشمنان</b>
+
+<code>.setenemy</code>
+<code>.تنظیم دشمن</code>
+
+<code>.unenemy</code>
+<code>.حذف دشمن</code>
+
+<code>.enemy list</code>
+<code>.لیست دشمنان</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
+📝 <b>متن‌ها</b>
+
+<code>.text add TEXT</code>
+<code>.متن جدید TEXT</code>
+
+<code>.text list</code>
+<code>.لیست متن‌ها</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
+⚙️ <b>سیستم</b>
+
+<code>.system on / off</code>
+<code>.سیستم روشن / خاموش</code>
+
+<code>.ping</code>
+<code>.پینگ</code>
+
+<code>.panel</code>
+<code>.پنل</code>
+
+╰ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ╯",
+
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",
+                        "callback_data"=>"panel_settings",
+                        "style"=>"danger"
+                    ]
+                ]
+
+            ]
+        ])
+    ]);
+}
+
+
 /*  
 ====================  
 ENEMY TEXTS  
@@ -1344,6 +1562,155 @@ SCHEDULER / SPAM SYSTEM
 ====================  
 */  
   
+/*
+====================
+RELAY BOT TOKENS
+====================
+*/
+
+function getBotTokens()
+{
+    global $db;
+
+    $stmt = $db->query("
+        SELECT *
+        FROM bot_tokens
+        WHERE enabled = 1
+        ORDER BY id ASC
+    ");
+
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+
+
+function getAllBotTokens()
+{
+    global $db;
+
+    $stmt = $db->query("
+        SELECT *
+        FROM bot_tokens
+        ORDER BY id ASC
+    ");
+
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+
+
+function countBotTokens()
+{
+    global $db;
+
+    $stmt = $db->query("
+        SELECT COUNT(*)
+        FROM bot_tokens
+    ");
+
+    return (int)$stmt->fetchColumn();
+}
+
+
+
+function getBotTokenByNumber($number)
+{
+    $tokens = getAllBotTokens();
+    $index = (int)$number - 1;
+
+    if ($index < 0 || !isset($tokens[$index])) {
+        return false;
+    }
+
+    return $tokens[$index];
+}
+
+
+
+function addBotToken($token, $bot_id, $bot_username, $added_by)
+{
+    global $db;
+
+    try {
+        $stmt = $db->prepare("
+            INSERT INTO bot_tokens
+            (
+                token,
+                bot_id,
+                bot_username,
+                added_by,
+                created_at,
+                enabled
+            )
+            VALUES
+            (
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                1
+            )
+        ");
+
+        return $stmt->execute([
+            $token,
+            $bot_id,
+            $bot_username,
+            $added_by,
+            time()
+        ]);
+    } catch (Exception $e) {
+        // Duplicate token (UNIQUE) or any other insert problem.
+        return false;
+    }
+}
+
+
+
+function deleteBotToken($id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM bot_tokens
+        WHERE id = ?
+    ");
+
+    return $stmt->execute([
+        $id
+    ]);
+}
+
+
+
+function validateBotToken($token)
+{
+    $result = botWithToken($token, "getMe");
+
+    if (
+        !empty($result["ok"]) &&
+        isset($result["result"]["id"])
+    ) {
+        return $result["result"];
+    }
+
+    return false;
+}
+
+
+
+function maskToken($token)
+{
+    if (strlen($token) <= 10) {
+        return "****";
+    }
+
+    return substr($token, 0, 6) . "…" . substr($token, -4);
+}
+
+
+
 function getScheduler()  
 {  
     global $db;  

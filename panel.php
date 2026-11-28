@@ -9,13 +9,6 @@ LOAD UPDATE
 $message  = $update["message"] ?? null;
 $callback = $update["callback_query"] ?? null;
 
-$admins = [
-    OWNER_ID,
-    8280083249,
-    8182242056,
-    8507731793,
-    7167723099
-];
 
 /*
 ==========================
@@ -34,7 +27,7 @@ if (
     return;
 }
 
-    if (!in_array($message["from"]["id"] ?? 0, $admins)) {
+    if (!isAdmin($message["from"]["id"] ?? 0)) {
         return;
     }
 
@@ -129,7 +122,7 @@ if (!$callback) {
     return;
 }
 
-if (!in_array($callback["from"]["id"] ?? 0, $admins)) {
+if (!isAdmin($callback["from"]["id"] ?? 0)) {
     return;
 }
 

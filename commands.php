@@ -852,6 +852,420 @@ if ($text == ".پینگ" || $text == ".ping") {
   
 /*
 ====================
+SET ADMIN (owner only)
+====================
+*/
+
+if (
+    $text == ".setadmin" ||
+    $text == ".تنظیم مدیر" ||
+    str_starts_with($text, ".setadmin ") ||
+    str_starts_with($text, ".تنظیم مدیر ")
+) {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه مدیر تنظیم کنه.");
+        return;
+    }
+
+    $targetUser = null;
+
+    if (isset($message["reply_to_message"])) {
+
+        $targetUser = $message["reply_to_message"]["from"];
+
+    } else {
+
+        if (str_starts_with($text, ".setadmin")) {
+            $target = trim(substr($text, strlen(".setadmin")));
+        } else {
+            $target = trim(substr($text, strlen(".تنظیم مدیر")));
+        }
+
+        if ($target == "") {
+            adminMessage(
+                $chat_id,
+                "❌ روی پیام شخص ریپلای کن یا یوزرنیم/آیدی بده.\n\nمثال:\n.setadmin @username\n.setadmin 123456789"
+            );
+            return;
+        }
+
+        if (str_starts_with($target, "@")) {
+            $target = $target;
+        } elseif (is_numeric($target)) {
+            $target = (string)$target;
+        } else {
+            $target = "@".$target;
+        }
+
+        $targetUser = getTelegramUser($target);
+
+        if (!$targetUser) {
+            adminMessage(
+                $chat_id,
+                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
+            );
+            return;
+        }
+    }
+
+    $user_id = $targetUser["id"];
+    $username = $targetUser["username"] ?? "";
+    $first_name = $targetUser["first_name"] ?? "Unknown";
+
+    if ((int)$user_id === (int)OWNER_ID) {
+        adminMessage($chat_id, "👑 این شخص خودش اونره.");
+        return;
+    }
+
+    if (adminExists($user_id)) {
+        adminMessage(
+            $chat_id,
+            "⚠️ این شخص قبلاً مدیره.\n\n👤 {$first_name}\n🆔 {$user_id}"
+        );
+        return;
+    }
+
+    addAdmin(
+        $user_id,
+        $username,
+        $first_name,
+        $message["from"]["id"]
+    );
+
+    $displayUsername = !empty($username)
+        ? "@".$username
+        : "-";
+
+    adminMessageAndDeleteCommand(
+        $chat_id,
+        "✅ مدیر ثبت شد.\n\n".
+        "👤 {$first_name}\n".
+        "🔗 {$displayUsername}\n".
+        "🆔 {$user_id}",
+        $message_id
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE ADMIN (owner only)
+====================
+*/
+
+if (
+    $text == ".deladmin" ||
+    $text == ".حذف مدیر" ||
+    str_starts_with($text, ".deladmin ") ||
+    str_starts_with($text, ".حذف مدیر ")
+) {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه مدیر حذف کنه.");
+        return;
+    }
+
+    $targetUser = null;
+
+    if (isset($message["reply_to_message"])) {
+
+        $targetUser = $message["reply_to_message"]["from"];
+
+    } else {
+
+        if (str_starts_with($text, ".deladmin")) {
+            $target = trim(substr($text, strlen(".deladmin")));
+        } else {
+            $target = trim(substr($text, strlen(".حذف مدیر")));
+        }
+
+        if ($target == "") {
+            adminMessage(
+                $chat_id,
+                "❌ روی پیام شخص ریپلای کن یا یوزرنیم/آیدی بده.\n\nمثال:\n.deladmin @username\n.deladmin 123456789"
+            );
+            return;
+        }
+
+        if (str_starts_with($target, "@")) {
+            $target = $target;
+        } elseif (is_numeric($target)) {
+            $target = (string)$target;
+        } else {
+            $target = "@".$target;
+        }
+
+        $targetUser = getTelegramUser($target);
+
+        if (!$targetUser) {
+            adminMessage(
+                $chat_id,
+                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
+            );
+            return;
+        }
+    }
+
+    $user_id = $targetUser["id"];
+    $username = $targetUser["username"] ?? "";
+    $first_name = $targetUser["first_name"] ?? "Unknown";
+
+    if ((int)$user_id === (int)OWNER_ID) {
+        adminMessage($chat_id, "❌ نمی‌تونی اونر رو حذف کنی.");
+        return;
+    }
+
+    if (!adminExists($user_id)) {
+        adminMessage(
+            $chat_id,
+            "⚠️ این شخص مدیر نیست.\n\n👤 {$first_name}\n🆔 {$user_id}"
+        );
+        return;
+    }
+
+    removeAdmin($user_id);
+
+    $displayUsername = !empty($username)
+        ? "@".$username
+        : "-";
+
+    adminMessageAndDeleteCommand(
+        $chat_id,
+        "✅ مدیر حذف شد.\n\n".
+        "👤 {$first_name}\n".
+        "🔗 {$displayUsername}\n".
+        "🆔 {$user_id}",
+        $message_id
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+LIST ADMINS
+====================
+*/
+
+if ($text == ".admins" || $text == ".مدیران") {
+
+    $admins = getAdmins();
+
+    $lines = [];
+    $lines[] = "👑 اونر:\n🆔 " . OWNER_ID;
+
+    if (!$admins) {
+        $lines[] = "\n— مدیر دیگه‌ای ثبت نشده.";
+    } else {
+        $lines[] = "";
+        foreach ($admins as $admin) {
+            $name = $admin["first_name"] ?? "Unknown";
+            $uname = !empty($admin["username"]) ? " @" . $admin["username"] : "";
+            $lines[] = "👤 {$name}{$uname}\n🆔 {$admin["user_id"]}";
+        }
+    }
+
+    adminMessage(
+        $chat_id,
+        "👥 مدیران:\n\n" . implode("\n", $lines)
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+SET TOKEN (owner only, max 10)
+====================
+*/
+
+if (
+    str_starts_with($text, ".settoken") ||
+    str_starts_with($text, ".ست توکن")
+) {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه توکن ست کنه.");
+        return;
+    }
+
+    if (str_starts_with($text, ".settoken")) {
+        $token = trim(substr($text, strlen(".settoken")));
+    } else {
+        $token = trim(substr($text, strlen(".ست توکن")));
+    }
+
+    $token = preg_replace('/\s+/', '', $token);
+
+    if ($token === "") {
+        adminMessage(
+            $chat_id,
+            "❌ توکن رو بده.\n\nمثال:\n.settoken 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+        );
+        return;
+    }
+
+    if (countBotTokens() >= 10) {
+        adminMessage(
+            $chat_id,
+            "❌ حداکثر ۱۰ توکن می‌تونی ست کنی.\n\nبرای اضافه کردن توکن جدید، اول یکی رو با .deltoken حذف کن."
+        );
+        return;
+    }
+
+    $me = validateBotToken($token);
+
+    if (!$me) {
+        adminMessage(
+            $chat_id,
+            "❌ توکن معتبر نیست.\n\nتوکن رو از BotFather بگیر و دوباره بفرست."
+        );
+        return;
+    }
+
+    if ((int)($me["id"] ?? 0) === (int)BOT_ID) {
+        adminMessage(
+            $chat_id,
+            "❌ این توکن خود ربات اصلیه؛ نمی‌تونی همون رو به‌عنوان رله ست کنی."
+        );
+        return;
+    }
+
+    $added = addBotToken(
+        $token,
+        (int)$me["id"],
+        $me["username"] ?? "",
+        $message["from"]["id"]
+    );
+
+    if (!$added) {
+        adminMessage(
+            $chat_id,
+            "⚠️ این توکن قبلاً ثبت شده."
+        );
+        return;
+    }
+
+    $num = countBotTokens();
+    $botName = !empty($me["username"]) ? "@" . $me["username"] : $me["id"];
+
+    adminMessage(
+        $chat_id,
+        "✅ توکن ثبت شد.\n\n".
+        "🤖 {$botName}\n".
+        "🔢 شماره: {$num} از ۱۰\n\n".
+        "⚠️ این ربات رو توی گروه ادد کن تا بتونه پیام بفرسته."
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE TOKEN (owner only)
+====================
+*/
+
+if (
+    str_starts_with($text, ".deltoken") ||
+    str_starts_with($text, ".حذف توکن")
+) {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه توکن حذف کنه.");
+        return;
+    }
+
+    if (str_starts_with($text, ".deltoken")) {
+        $num = trim(substr($text, strlen(".deltoken")));
+    } else {
+        $num = trim(substr($text, strlen(".حذف توکن")));
+    }
+
+    if (!is_numeric($num)) {
+        adminMessage(
+            $chat_id,
+            "❌ شماره توکن رو بده.\n\nمثال:\n.deltoken 2\n\nشماره‌ها رو با .tokens ببین."
+        );
+        return;
+    }
+
+    $row = getBotTokenByNumber((int)$num);
+
+    if (!$row) {
+        adminMessage(
+            $chat_id,
+            "❌ توکنی با این شماره نیست."
+        );
+        return;
+    }
+
+    deleteBotToken((int)$row["id"]);
+
+    $botName = !empty($row["bot_username"]) ? "@" . $row["bot_username"] : $row["bot_id"];
+
+    adminMessage(
+        $chat_id,
+        "✅ توکن حذف شد.\n\n🤖 {$botName}"
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+LIST TOKENS (owner only)
+====================
+*/
+
+if ($text == ".tokens" || $text == ".توکن ها" || $text == ".توکن‌ها") {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه توکن‌ها رو ببینه.");
+        return;
+    }
+
+    $tokens = getAllBotTokens();
+
+    if (!$tokens) {
+        adminMessage(
+            $chat_id,
+            "🤖 هنوز توکنی ست نشده.\n\nمثال:\n.settoken 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+        );
+        return;
+    }
+
+    $lines = [];
+    foreach ($tokens as $i => $row) {
+        $n = $i + 1;
+        $botName = !empty($row["bot_username"]) ? "@" . $row["bot_username"] : $row["bot_id"];
+        $lines[] = "{$n}. {$botName}\n" . maskToken($row["token"]);
+    }
+
+    adminMessage(
+        $chat_id,
+        "🤖 توکن‌ها (" . count($tokens) . "/10):\n\n" . implode("\n\n", $lines)
+    );
+
+    return;
+}
+
+
+
+/*
+====================
 SPAM SYSTEM
 ====================
 */
@@ -1014,38 +1428,71 @@ if(
     }
     clearLongOperationStop();
 
-    for($i = 0; $i < $count; $i++){
+    $senders = [null];
+    foreach (getBotTokens() as $relayToken) {
+        $senders[] = $relayToken;
+    }
 
-        if(isLongOperationStopRequested()){
-            break;
+    $relayReport = [];
+
+    foreach ($senders as $senderIndex => $sender) {
+
+        if ($senderIndex > 0) {
+            if (isLongOperationStopRequested()) {
+                break;
+            }
+            sleep(1);
         }
 
-        $data = [
-            "chat_id" => $chat_id,
-            "text" => $spamFinal
-        ];
+        $sentCount = 0;
 
-        if($useHtml){
-            $data["parse_mode"]              = "HTML";
-            $data["disable_web_page_preview"] = true;
+        for($i = 0; $i < $count; $i++){
+
+            if(isLongOperationStopRequested()){
+                break;
+            }
+
+            $data = [
+                "chat_id" => $chat_id,
+                "text" => $spamFinal
+            ];
+
+            if($useHtml){
+                $data["parse_mode"]              = "HTML";
+                $data["disable_web_page_preview"] = true;
+            }
+
+            if($replyTo !== null){
+                $data["reply_to_message_id"] = $replyTo;
+            }
+
+            $sendResult = ($sender === null)
+                ? bot("sendMessage", $data)
+                : botWithToken($sender["token"], "sendMessage", $data);
+
+            if (!empty($sendResult["ok"])) {
+                $sentCount++;
+            }
         }
 
-
-        if($replyTo !== null){
-
-            $data["reply_to_message_id"] = $replyTo;
+        if ($sender !== null) {
+            $relayName = !empty($sender["bot_username"])
+                ? "@" . $sender["bot_username"]
+                : ("bot " . $sender["bot_id"]);
+            $relayReport[] = $relayName . ": " . $sentCount . "/" . $count;
         }
-
-
-        bot(
-            "sendMessage",
-            $data
-        );
-
     }
 
 
     releaseLongOperationLock($operationLock);
+
+    if (!empty($relayReport)) {
+        adminMessage(
+            $chat_id,
+            "🤖 رله توکن‌ها:\n" . implode("\n", $relayReport)
+        );
+    }
+
 
     return;
 }

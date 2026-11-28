@@ -632,6 +632,23 @@ if($data == "toggle_enemy_system"){
     return;  
 }
 
+
+/*
+====================
+COMMANDS MENU (glass)
+====================
+*/
+
+if($data == "panel_commands"){
+
+    showCommandsMenu(
+        $chat_id,
+        $message_id
+    );
+
+    return;
+}
+
 /*  
 ====================  
 GLOBAL DELAY UP  

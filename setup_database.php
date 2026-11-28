@@ -292,6 +292,40 @@ try {
 
 /*
 ====================
+ADMINS (added with .setadmin / .تنظیم مدیر)
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS admins(
+    user_id INTEGER UNIQUE,
+    username TEXT,
+    first_name TEXT,
+    added_by INTEGER,
+    created_at INTEGER
+)
+");
+
+/*
+====================
+RELAY BOT TOKENS (added with .settoken / .ست توکن, max 10)
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS bot_tokens(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT UNIQUE,
+    bot_id INTEGER,
+    bot_username TEXT,
+    added_by INTEGER,
+    created_at INTEGER,
+    enabled INTEGER DEFAULT 1
+)
+");
+
+/*
+====================
 WEBHOOK UPDATE DEDUPLICATION
 ====================
 */
