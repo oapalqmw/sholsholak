@@ -1053,6 +1053,37 @@ LIST ADMINS
 ====================
 */
 
+/*
+====================
+DELETE ALL ADMINS (owner only)
+====================
+*/
+
+if ($text == ".deladmins" || $text == ".حذف مدیران") {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه همه مدیران رو حذف کنه.");
+        return;
+    }
+
+    $deleted = deleteAllAdmins();
+
+    adminMessage(
+        $chat_id,
+        "✅ همه مدیران حذف شدند.\n\n🗑️ تعداد: {$deleted}\n\n(اونر و مدیران ثابت سر جاشون هستن.)"
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+LIST ADMINS
+====================
+*/
+
 if ($text == ".admins" || $text == ".مدیران") {
 
     $admins = getAdmins();
@@ -1106,10 +1137,84 @@ if (
     $token = preg_replace('/\s+/', '', $token);
 
     if ($token === "") {
+
+        // Batch mode: reply to a message with tokens, one per line,
+        // and send .settoken / .ست توکن on the reply.
+        // Tokens are set one by one with 5s gaps to avoid limits.
+        $replyText = trim($message["reply_to_message"]["text"] ?? "");
+
+        if ($replyText === "") {
+            adminMessage(
+                $chat_id,
+                "❌ توکن رو بده.\n\nمثال:\n.settoken 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11\n\nیا چند توکن رو زیر هم بنویس، روی پیام ریپلای کن و .ست توکن رو بفرست."
+            );
+            return;
+        }
+
+        $lines = preg_split('/\r\n|\r|\n/', $replyText);
+        $tokens = [];
+        foreach ($lines as $line) {
+            $line = preg_replace('/\s+/', '', trim($line));
+            if ($line !== "") {
+                $tokens[] = $line;
+            }
+        }
+
+        if (!$tokens) {
+            adminMessage($chat_id, "❌ توکنی توی پیام ریپلای‌شده پیدا نشد.");
+            return;
+        }
+
         adminMessage(
             $chat_id,
-            "❌ توکن رو بده.\n\nمثال:\n.settoken 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+            "⏳ شروع ست کردن " . count($tokens) . " توکن...\n(بین هر توکن ۵ ثانیه فاصله هست)"
         );
+
+        $results = [];
+
+        foreach ($tokens as $idx => $lineToken) {
+
+            if ($idx > 0) {
+                sleep(5);
+            }
+
+            if (countBotTokens() >= 10) {
+                $results[] = "🛑 سقف ۱۰ توکن پر شد — بقیه ست نشدن.";
+                break;
+            }
+
+            $me = validateBotToken($lineToken);
+
+            if (!$me) {
+                $results[] = "❌ " . maskToken($lineToken) . " — توکن معتبر نیست.";
+                continue;
+            }
+
+            if ((int)($me["id"] ?? 0) === (int)BOT_ID) {
+                $results[] = "❌ " . maskToken($lineToken) . " — این توکن خود ربات اصلیه.";
+                continue;
+            }
+
+            $added = addBotToken(
+                $lineToken,
+                (int)$me["id"],
+                $me["username"] ?? "",
+                $message["from"]["id"]
+            );
+
+            if (!$added) {
+                $results[] = "⚠️ @" . ($me["username"] ?? $me["id"]) . " — قبلاً ثبت شده.";
+                continue;
+            }
+
+            $results[] = "✅ @" . ($me["username"] ?? $me["id"]) . " ثبت شد.";
+        }
+
+        adminMessage(
+            $chat_id,
+            "📋 نتیجه ست کردن توکن‌ها:\n\n" . implode("\n", $results)
+        );
+
         return;
     }
 
@@ -1163,6 +1268,31 @@ if (
         "🤖 {$botName}\n".
         "🔢 شماره: {$num} از ۱۰\n\n".
         "⚠️ این ربات رو توی گروه ادد کن تا بتونه پیام بفرسته."
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE ALL TOKENS (owner only)
+====================
+*/
+
+if ($text == ".deltokens" || $text == ".حذف توکن ها" || $text == ".حذف توکن‌ها") {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه توکن‌ها رو حذف کنه.");
+        return;
+    }
+
+    $deleted = deleteAllBotTokens();
+
+    adminMessage(
+        $chat_id,
+        "✅ همه توکن‌ها حذف شدند.\n\n🗑️ تعداد: {$deleted}"
     );
 
     return;
@@ -1266,6 +1396,133 @@ if ($text == ".tokens" || $text == ".توکن ها" || $text == ".توکن‌ه�
 
 /*
 ====================
+INSTALL ATTACKERS (owner only)
+====================
+
+Promotes the relay token bots to full admins in the current group,
+one by one, with a live progress message (loading bar + %).
+
+Note: the Bot API cannot invite a bot into a group on its own —
+a bot that is not a member yet must be added by a human first.
+Here we promote the bots that are already members. The main bot
+itself must be a full admin with promote rights, or promoting fails.
+*/
+
+if ($text == ".installattackers" || $text == ".نصب اتکر") {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه اتکرها رو نصب کنه.");
+        return;
+    }
+
+    $chatType = $message["chat"]["type"] ?? "private";
+    if ($chatType !== "group" && $chatType !== "supergroup") {
+        adminMessage($chat_id, "❌ این دستور فقط توی گروه کار می‌کنه.");
+        return;
+    }
+
+    $tokens = getBotTokens();
+
+    if (!$tokens) {
+        adminMessage(
+            $chat_id,
+            "❌ هنوز توکنی ست نشده.\n\nاول با .settoken توکن ست کن."
+        );
+        return;
+    }
+
+    $total = count($tokens);
+
+    $progress = bot("sendMessage", [
+        "chat_id" => $chat_id,
+        "text" => "⏳ درحال نصب اتکرها...\n[░░░░░░░░░░] 0%"
+    ]);
+
+    $progressId = $progress["result"]["message_id"] ?? 0;
+    $lines = [];
+    $done = 0;
+    $aborted = false;
+
+    foreach ($tokens as $relayToken) {
+
+        $botId = (int)$relayToken["bot_id"];
+        $botName = !empty($relayToken["bot_username"])
+            ? "@" . $relayToken["bot_username"]
+            : ("bot " . $botId);
+
+        // Is the bot a member of this group?
+        $member = bot("getChatMember", [
+            "chat_id" => $chat_id,
+            "user_id" => $botId
+        ]);
+
+        $status = $member["result"]["status"] ?? "";
+
+        if (empty($member["ok"]) || $status === "left" || $status === "kicked") {
+            $lines[] = "❌ {$botName} توی گروه نیست — دستی اضافه‌اش کن.";
+        } elseif ($status === "administrator" || $status === "creator") {
+            $lines[] = "✅ {$botName} قبلاً ادمین بود.";
+        } else {
+            $promoted = bot("promoteChatMember", [
+                "chat_id" => $chat_id,
+                "user_id" => $botId,
+                "is_anonymous" => false,
+                "can_manage_chat" => true,
+                "can_change_info" => true,
+                "can_post_messages" => true,
+                "can_delete_messages" => true,
+                "can_invite_users" => true,
+                "can_restrict_members" => true,
+                "can_pin_messages" => true,
+                "can_promote_members" => true,
+                "can_manage_video_chats" => true,
+                "can_manage_topics" => true
+            ]);
+
+            if (!empty($promoted["ok"])) {
+                $lines[] = "✅ {$botName} نصب و ادمین شد.";
+            } else {
+                $desc = $promoted["description"] ?? "خطای نامشخص";
+                $lines[] = "❌ {$botName} نشد: {$desc}";
+                if (stripos($desc, "right") !== false || stripos($desc, "admin") !== false) {
+                    $lines[] = "⚠️ بات اصلی باید توی گروه فول ادمین باشه (با دسترسی promote).";
+                    $aborted = true;
+                }
+            }
+        }
+
+        $done++;
+
+        $pct = (int)round($done / $total * 100);
+        $filled = (int)round($pct / 10);
+        $bar = str_repeat("█", $filled) . str_repeat("░", 10 - $filled);
+        $title = $aborted
+            ? "⛔ نصب ناتموم موند."
+            : (($done >= $total) ? "✅ نصب اتکرها تموم شد." : "⏳ درحال نصب اتکرها...");
+
+        if ($progressId) {
+            bot("editMessageText", [
+                "chat_id" => $chat_id,
+                "message_id" => $progressId,
+                "text" => "{$title}\n[{$bar}] {$pct}%\n\n" . implode("\n", $lines)
+            ]);
+        }
+
+        if ($aborted) {
+            break;
+        }
+        if ($done < $total) {
+            sleep(1);
+        }
+    }
+
+    return;
+}
+
+
+
+/*
+====================
 SPAM SYSTEM
 ====================
 */
@@ -1356,7 +1613,7 @@ if(
 
     $count = min(
         (int)$parts[0],
-        100
+        1000
     );
 
 
@@ -1428,28 +1685,45 @@ if(
     }
     clearLongOperationStop();
 
+    // Rotation: the total $count messages are split into 5-message
+    // turns, cycling through the main bot + relay token bots in order.
     $senders = [null];
     foreach (getBotTokens() as $relayToken) {
         $senders[] = $relayToken;
     }
 
-    $relayReport = [];
+    $senderNames = ["🤖 اصلی"];
+    foreach (array_slice($senders, 1) as $relayToken) {
+        $senderNames[] = !empty($relayToken["bot_username"])
+            ? "@" . $relayToken["bot_username"]
+            : ("bot " . $relayToken["bot_id"]);
+    }
 
-    foreach ($senders as $senderIndex => $sender) {
+    $sentPerSender = array_fill(0, count($senders), 0);
+    $remaining = $count;
+    $turn = 0;
 
-        if ($senderIndex > 0) {
+    while ($remaining > 0) {
+
+        if (isLongOperationStopRequested()) {
+            break;
+        }
+
+        $chunk = min(5, $remaining);
+        $senderIndex = $turn % count($senders);
+        $sender = $senders[$senderIndex];
+
+        if ($turn > 0) {
+            sleep(1);
             if (isLongOperationStopRequested()) {
                 break;
             }
-            sleep(1);
         }
 
-        $sentCount = 0;
+        for ($i = 0; $i < $chunk; $i++) {
 
-        for($i = 0; $i < $count; $i++){
-
-            if(isLongOperationStopRequested()){
-                break;
+            if (isLongOperationStopRequested()) {
+                break 2;
             }
 
             $data = [
@@ -1457,12 +1731,12 @@ if(
                 "text" => $spamFinal
             ];
 
-            if($useHtml){
+            if ($useHtml) {
                 $data["parse_mode"]              = "HTML";
                 $data["disable_web_page_preview"] = true;
             }
 
-            if($replyTo !== null){
+            if ($replyTo !== null) {
                 $data["reply_to_message_id"] = $replyTo;
             }
 
@@ -1471,27 +1745,29 @@ if(
                 : botWithToken($sender["token"], "sendMessage", $data);
 
             if (!empty($sendResult["ok"])) {
-                $sentCount++;
+                $sentPerSender[$senderIndex]++;
             }
         }
 
-        if ($sender !== null) {
-            $relayName = !empty($sender["bot_username"])
-                ? "@" . $sender["bot_username"]
-                : ("bot " . $sender["bot_id"]);
-            $relayReport[] = $relayName . ": " . $sentCount . "/" . $count;
-        }
+        $remaining -= $chunk;
+        $turn++;
     }
 
 
     releaseLongOperationLock($operationLock);
 
-    if (!empty($relayReport)) {
-        adminMessage(
-            $chat_id,
-            "🤖 رله توکن‌ها:\n" . implode("\n", $relayReport)
-        );
+    // The relay report goes to the command user's private chat,
+    // not to the group.
+    $totalSent = array_sum($sentPerSender);
+    $reportLines = [];
+    foreach ($sentPerSender as $idx => $sent) {
+        $reportLines[] = $senderNames[$idx] . ": " . $sent;
     }
+
+    adminMessage(
+        $message["from"]["id"],
+        "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):\n" . implode("\n", $reportLines)
+    );
 
 
     return;

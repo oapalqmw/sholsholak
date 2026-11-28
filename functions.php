@@ -675,6 +675,21 @@ function removeAdmin($user_id)
 
 
 
+function deleteAllAdmins()
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM admins
+    ");
+
+    $stmt->execute();
+
+    return $stmt->rowCount();
+}
+
+
+
 function getAdmins()
 {
     global $db;
@@ -1680,6 +1695,21 @@ function deleteBotToken($id)
     return $stmt->execute([
         $id
     ]);
+}
+
+
+
+function deleteAllBotTokens()
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM bot_tokens
+    ");
+
+    $stmt->execute();
+
+    return $stmt->rowCount();
 }
 
 
