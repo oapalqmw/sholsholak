@@ -2,7 +2,7 @@
   
 function botWithToken($token, $method, $data = [])
 {
-    $url = "https://api.telegram.org/bot" . $token . "/";
+    $url = "https://api.telegram.org/bot" . $token . "/" . $method;
     $payload = http_build_query($data);
 
     // Reuse the same handle during this webhook request. This can reuse the
