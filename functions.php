@@ -1,0 +1,1731 @@
+<?php  
+  
+function bot($method, $data = [])
+{
+    $url = API . $method;
+    $payload = http_build_query($data);
+
+    // Reuse the same handle during this webhook request. This can reuse the
+    // HTTPS connection for sequential Telegram API calls (e.g. panel actions).
+    if (function_exists("curl_init")) {
+        static $ch = null;
+        if ($ch === null) {
+            $ch = curl_init();
+        }
+
+        curl_setopt_array($ch, [
+            CURLOPT_URL => $url,
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => ["Content-Type: application/x-www-form-urlencoded"],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 4,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_FORBID_REUSE => false,
+            CURLOPT_FRESH_CONNECT => false,
+            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+        ]);
+
+        $response = curl_exec($ch);
+        if ($response === false) {
+            error_log("Telegram API cURL error for {$method}: " . curl_error($ch));
+            return ["ok" => false, "result" => null];
+        }
+    } else {
+        $options = [
+            "http" => [
+                "header" => "Content-Type: application/x-www-form-urlencoded\r\n",
+                "method" => "POST",
+                "content" => $payload,
+                "timeout" => 10,
+                "ignore_errors" => true
+            ]
+        ];
+        $context = stream_context_create($options);
+        $response = @file_get_contents($url, false, $context);
+        if ($response === false) {
+            error_log("Telegram API stream request failed for {$method}");
+            return ["ok" => false, "result" => null];
+        }
+    }
+
+    $result = json_decode($response, true);
+    return is_array($result) ? $result : ["ok" => false, "result" => null];
+}
+
+/*
+====================
+MESSAGE ENTITIES -> HTML
+====================
+
+یک متن + آرایه entities (از message.entities تلگرام) می‌گیره
+و HTML امن برمی‌گردونه که با parse_mode=HTML قابل ارساله.
+
+نکته‌های کلیدی:
+- text_mention  -> <a href="tg://user?id=UID">visible</a>
+                  (همون لینکی که کلاینت تلگرام برای tag کردن user_id می‌سازه)
+- mention       -> @username (در HTML هم کلاینت به صورت mention نمایش می‌ده)
+- text_link     -> <a href="URL">visible</a>
+- bold/italic/... -> تگ متناظر HTML
+- بقیه کاراکترها html-escape می‌شن تا ساختار HTML خراب نشه
+
+mb_* برای پشتیبانی از یونیکد (فارسی/اموجی) ضروریه چون
+offset و length تو entities بر اساس UTF-16 code unit هستن نه بایت.
+*/
+function entitiesToHtml($text, $entities){
+
+    // اگر entities خالی بود، فقط escape
+    if(empty($entities) || !is_array($entities)){
+        return htmlspecialchars($text, ENT_QUOTES | ENT_HTML5, "UTF-8");
+    }
+
+    // تبدیل متن به UTF-16 code unit (همون واحدی که Telegram استفاده می‌کنه)
+    // تا offset/length درست اعمال بشن. بعد دوباره برمی‌گردونیم به UTF-8.
+    $utf16 = mb_convert_encoding($text, "UTF-16", "UTF-8");
+    if($utf16 === false){
+        // fallback: استفاده از mb_substr با فرض UTF-8 (تلگرام گاهی UTF-8 هم می‌فرسته)
+        return entitiesToHtmlFallback($text, $entities);
+    }
+
+    // سورت بر اساس offset صعودی
+    usort($entities, function($a, $b){
+        return ($a["offset"] ?? 0) - ($b["offset"] ?? 0);
+    });
+
+    $result = "";
+    $lastPos = 0; // بر اساس UTF-16 code unit
+    $totalLen = strlen($utf16) / 2; // هر code unit = 2 بایت
+
+    foreach($entities as $ent){
+
+        $offset = (int)($ent["offset"] ?? 0);
+        $length = (int)($ent["length"] ?? 0);
+        $type   = $ent["type"] ?? "";
+
+        // بخش قبل از entity رو escape و اضافه کن
+        if($offset > $lastPos){
+            $chunkUtf16 = substr($utf16, $lastPos * 2, ($offset - $lastPos) * 2);
+            $chunkUtf8  = mb_convert_encoding($chunkUtf16, "UTF-8", "UTF-16");
+            $result .= htmlspecialchars($chunkUtf8, ENT_QUOTES | ENT_HTML5, "UTF-8");
+        }
+
+        // متن قابل دیدن entity رو استخراج کن
+        $entUtf16 = substr($utf16, $offset * 2, $length * 2);
+        $entUtf8  = mb_convert_encoding($entUtf16, "UTF-8", "UTF-16");
+        $entEsc   = htmlspecialchars($entUtf8, ENT_QUOTES | ENT_HTML5, "UTF-8");
+
+        $html = "";
+
+        switch($type){
+
+            case "text_mention":
+                $uid = (int)($ent["user"]["id"] ?? 0);
+                if($uid > 0){
+                    $html = '<a href="tg://user?id=' . $uid . '">' . $entEsc . '</a>';
+                }else{
+                    $html = $entEsc;
+                }
+                break;
+
+            case "text_link":
+                $url = $ent["url"] ?? "";
+                // url خودش URL هست، escape نمی‌کنیم ( htmlspecialchars روی quote‌ها)
+                $url = htmlspecialchars($url, ENT_QUOTES | ENT_HTML5, "UTF-8");
+                $html = '<a href="' . $url . '">' . $entEsc . '</a>';
+                break;
+
+            case "mention":
+                // @username در HTML خودش mention می‌شه
+                $html = $entEsc;
+                break;
+
+            case "bold":
+                $html = "<b>" . $entEsc . "</b>";
+                break;
+
+            case "italic":
+                $html = "<i>" . $entEsc . "</i>";
+                break;
+
+            case "underline":
+                $html = "<u>" . $entEsc . "</u>";
+                break;
+
+            case "strikethrough":
+            case "spoiler":
+                $html = "<s>" . $entEsc . "</s>";
+                break;
+
+            case "code":
+                $html = "<code>" . $entEsc . "</code>";
+                break;
+
+            case "pre":
+                $lang = $ent["language"] ?? "";
+                if($lang !== ""){
+                    $lang = htmlspecialchars($lang, ENT_QUOTES | ENT_HTML5, "UTF-8");
+                    $html = '<pre><code class="language-' . $lang . '">' . $entEsc . '</code></pre>';
+                }else{
+                    $html = "<pre>" . $entEsc . "</pre>";
+                }
+                break;
+
+            case "blockquote":
+                $html = "<blockquote>" . $entEsc . "</blockquote>";
+                break;
+
+            case "url":
+            case "email":
+            case "phone_number":
+            case "cashtag":
+            case "hashtag":
+            case "bot_command":
+            default:
+                $html = $entEsc;
+                break;
+        }
+
+        $result .= $html;
+        $lastPos = $offset + $length;
+    }
+
+    // باقی‌مونده متن بعد از آخرین entity
+    if($lastPos < $totalLen){
+        $chunkUtf16 = substr($utf16, $lastPos * 2);
+        $chunkUtf8  = mb_convert_encoding($chunkUtf16, "UTF-8", "UTF-16");
+        $result .= htmlspecialchars($chunkUtf8, ENT_QUOTES | ENT_HTML5, "UTF-8");
+    }
+
+    return $result;
+}
+
+
+/*
+====================
+ENTITIES -> HTML (fallback)
+====================
+در صورتی که mb_convert_encoding به UTF-16 کار نکرد، از mb_substr روی خود
+UTF-8 استفاده می‌کنیم. دقیق نیست چون offset/length تلگرام بر UTF-16 هست،
+اما برای اکثر متن‌های ساده (بدون اموجی ترکیبی) کار می‌کنه.
+*/
+function entitiesToHtmlFallback($text, $entities){
+
+    if(empty($entities) || !is_array($entities)){
+        return htmlspecialchars($text, ENT_QUOTES | ENT_HTML5, "UTF-8");
+    }
+
+    usort($entities, function($a, $b){
+        return ($a["offset"] ?? 0) - ($b["offset"] ?? 0);
+    });
+
+    $result  = "";
+    $lastPos = 0;
+    $totalLen = mb_strlen($text, "UTF-8");
+
+    foreach($entities as $ent){
+
+        $offset = (int)($ent["offset"] ?? 0);
+        $length = (int)($ent["length"] ?? 0);
+        $type   = $ent["type"] ?? "";
+
+        if($offset > $lastPos){
+            $chunk = mb_substr($text, $lastPos, $offset - $lastPos, "UTF-8");
+            $result .= htmlspecialchars($chunk, ENT_QUOTES | ENT_HTML5, "UTF-8");
+        }
+
+        $entUtf8 = mb_substr($text, $offset, $length, "UTF-8");
+        $entEsc  = htmlspecialchars($entUtf8, ENT_QUOTES | ENT_HTML5, "UTF-8");
+
+        $html = "";
+
+        if($type === "text_mention"){
+            $uid = (int)($ent["user"]["id"] ?? 0);
+            $html = $uid > 0
+                ? '<a href="tg://user?id=' . $uid . '">' . $entEsc . '</a>'
+                : $entEsc;
+        }elseif($type === "text_link"){
+            $url = htmlspecialchars($ent["url"] ?? "", ENT_QUOTES | ENT_HTML5, "UTF-8");
+            $html = '<a href="' . $url . '">' . $entEsc . '</a>';
+        }elseif($type === "bold"){
+            $html = "<b>" . $entEsc . "</b>";
+        }elseif($type === "italic"){
+            $html = "<i>" . $entEsc . "</i>";
+        }elseif($type === "code"){
+            $html = "<code>" . $entEsc . "</code>";
+        }elseif($type === "pre"){
+            $html = "<pre>" . $entEsc . "</pre>";
+        }else{
+            $html = $entEsc;
+        }
+
+        $result .= $html;
+        $lastPos = $offset + $length;
+    }
+
+    if($lastPos < $totalLen){
+        $chunk = mb_substr($text, $lastPos, null, "UTF-8");
+        $result .= htmlspecialchars($chunk, ENT_QUOTES | ENT_HTML5, "UTF-8");
+    }
+
+    return $result;
+}
+
+
+/*
+====================
+MESSAGE SUBSTRING -> HTML
+====================
+
+وقتی ادمین یک دستور می‌فرسته مثل:
+    .text add سلام @amir
+    .اسپم 1 Alucard.
+
+ما فقط بخش بعد از دستور (متن اسپم / متن جدید) رو می‌خوایم،
+ولی entities نسبت به message.text کامل offset دارن.
+
+این تابع:
+1) position زیررشته داخل متن کامل (بر اساس UTF-16) رو پیدا می‌کنه
+2) entity هایی که داخل اون بازه هستن رو فیلتر و شیفت می‌ده
+3) خروجی HTML + flag استفاده از parse_mode رو برمی‌گردونه
+
+بازگشت:
+    ["html" => string, "useHtml" => bool]
+*/
+function messageSubstringToHtml($fullText, $entities, $subString){
+
+    // اگه substring کاراکتر HTML خطرناک نداشت و entity هم نبود،
+    // به صورت متن خالی بفرست (لازم نیست parse_mode=HTML بذاریم)
+    $hasHtmlChars = (
+        strpos($subString, "<") !== false ||
+        strpos($subString, ">") !== false ||
+        strpos($subString, "&") !== false
+    );
+
+    if(empty($entities) || !is_array($entities)){
+        if($hasHtmlChars){
+            return [
+                "html"    => htmlspecialchars($subString, ENT_QUOTES | ENT_HTML5, "UTF-8"),
+                "useHtml" => true
+            ];
+        }
+        return ["html" => $subString, "useHtml" => false];
+    }
+
+    $fullUtf16 = @mb_convert_encoding($fullText, "UTF-16", "UTF-8");
+    $subUtf16  = @mb_convert_encoding($subString, "UTF-16", "UTF-8");
+
+    if($fullUtf16 === false || $subUtf16 === false){
+        return [
+            "html"    => htmlspecialchars($subString, ENT_QUOTES | ENT_HTML5, "UTF-8"),
+            "useHtml" => true
+        ];
+    }
+
+    $posBytes = strpos($fullUtf16, $subUtf16);
+
+    if($posBytes === false){
+        return [
+            "html"    => htmlspecialchars($subString, ENT_QUOTES | ENT_HTML5, "UTF-8"),
+            "useHtml" => true
+        ];
+    }
+
+    $subStart = $posBytes / 2;       // code unit
+    $subLen   = strlen($subUtf16) / 2;
+
+    $subEntities = [];
+
+    foreach($entities as $ent){
+
+        $o = (int)($ent["offset"] ?? 0);
+        $l = (int)($ent["length"] ?? 0);
+
+        if(
+            $o >= $subStart &&
+            ($o + $l) <= ($subStart + $subLen)
+        ){
+            $ent["offset"] = $o - $subStart;
+            $subEntities[] = $ent;
+        }
+    }
+
+    if(empty($subEntities)){
+        if($hasHtmlChars){
+            return [
+                "html"    => htmlspecialchars($subString, ENT_QUOTES | ENT_HTML5, "UTF-8"),
+                "useHtml" => true
+            ];
+        }
+        return ["html" => $subString, "useHtml" => false];
+    }
+
+    return [
+        "html"    => entitiesToHtml($subString, $subEntities),
+        "useHtml" => true
+    ];
+}
+
+
+
+
+/*
+====================
+ENEMY SYSTEM
+====================
+*/
+
+
+function enemyExists($user_id)
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        SELECT *  
+        FROM enemies  
+        WHERE user_id = ?  
+        LIMIT 1  
+    ");  
+  
+    $stmt->execute([  
+        $user_id  
+    ]);  
+  
+    return $stmt->fetch(PDO::FETCH_ASSOC);  
+}  
+  
+function addEnemy($user_id, $username, $first_name, $added_by)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        INSERT INTO enemies  
+        (  
+            user_id,  
+            username,  
+            first_name,  
+            delay,  
+            last_reply,  
+            reply_count,  
+            enabled,  
+            added_by,  
+            created_at  
+        )  
+        VALUES  
+        (  
+            ?,  
+            ?,  
+            ?,  
+            1,  
+            0,  
+            0,  
+            1,  
+            ?,  
+            ?  
+        )  
+    ");  
+  
+    return $stmt->execute([  
+        $user_id,  
+        $username,  
+        $first_name,  
+        $added_by,  
+        time()  
+    ]);  
+}  
+  
+function getTelegramUser($target)  
+{  
+    global $db;  
+  
+    $target = trim($target);  
+  
+    /*  
+    ====================  
+    NUMERIC ID  
+    ====================  
+    */  
+  
+    if (is_numeric($target)) {  
+  
+        $result = bot("getChat", [  
+            "chat_id" => $target  
+        ]);  
+  
+        if (  
+            isset($result["ok"]) &&  
+            $result["ok"] === true &&  
+            isset($result["result"])  
+        ) {  
+            return $result["result"];  
+        }  
+  
+        return false;  
+    }  
+  
+  
+    /*  
+    ====================  
+    USERNAME  
+    ====================  
+    */  
+  
+    $username = ltrim($target, "@");  
+  
+    /*  
+    اول از دیتابیس خودمان پیدا کن  
+    */  
+  
+    $stmt = $db->prepare("  
+        SELECT  
+            user_id AS id,  
+            username,  
+            first_name  
+        FROM enemies  
+        WHERE LOWER(username) = LOWER(?)  
+        LIMIT 1  
+    ");  
+  
+    $stmt->execute([  
+        $username  
+    ]);  
+  
+    $user = $stmt->fetch(PDO::FETCH_ASSOC);  
+  
+    if ($user) {  
+        return $user;  
+    }  
+  
+  
+    /*  
+    ====================  
+    TELEGRAM GETCHAT  
+    ====================  
+    */  
+  
+    $result = bot("getChat", [  
+        "chat_id" => "@".$username  
+    ]);  
+  
+    if (  
+        isset($result["ok"]) &&  
+        $result["ok"] === true &&  
+        isset($result["result"])  
+    ) {  
+        return $result["result"];  
+    }  
+  
+  
+    /*  
+    ====================  
+    NOT FOUND  
+    ====================  
+    */  
+  
+    return false;  
+}  
+  
+function getEnemies()  
+{  
+    global $db;  
+  
+    $stmt = $db->query("  
+        SELECT *  
+        FROM enemies  
+        ORDER BY id ASC  
+    ");  
+  
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);  
+}  
+  
+  
+  
+function removeEnemy($user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        DELETE FROM enemies  
+        WHERE user_id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        $user_id  
+    ]);  
+}  
+  
+  
+  
+function isEnemy($user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        SELECT id  
+        FROM enemies  
+        WHERE user_id = ?  
+        LIMIT 1  
+    ");  
+  
+    $stmt->execute([  
+        $user_id  
+    ]);  
+  
+    return $stmt->fetch(PDO::FETCH_ASSOC);  
+}  
+  
+  
+  
+function clearEnemies()  
+{  
+    global $db;  
+  
+    return $db->exec("  
+        DELETE FROM enemies  
+    ");  
+}  
+  
+  
+  
+/*  
+====================  
+SYSTEM SETTINGS  
+====================  
+*/  
+  
+  
+function getSettings()  
+{  
+    global $db;  
+  
+  
+    $stmt = $db->query("  
+        SELECT *  
+        FROM settings  
+        WHERE id = 1  
+    ");  
+  
+  
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);  
+  
+  
+    if(!$row){  
+  
+        $db->exec("  
+            INSERT INTO settings(  
+                id,  
+                system,  
+                delay  
+            )  
+            VALUES(  
+                1,  
+                1,  
+                5  
+            )  
+        ");  
+  
+  
+        return [  
+            "system"=>1,  
+            "delay"=>5  
+        ];  
+    }  
+  
+  
+    return $row;  
+}  
+  
+  
+  
+  
+  
+function setSystem($status)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE settings  
+        SET system = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([$status]);  
+}  
+  
+  
+function setDelay($delay)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE settings  
+        SET delay = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $delay  
+    ]);  
+}  
+  
+  
+function systemStatus()  
+{  
+    return getSettings()["system"];  
+}  
+  
+  
+function showSettings($chat_id,$message_id)
+{
+    $settings = getSettings();
+
+    $system = ($settings["system"] ?? 0)
+        ? "🟢 ON"
+        : "🔴 OFF";
+
+    $enemy_system = ($settings["enemy_system"] ?? 1)
+        ? "🟢 ON"
+        : "🔴 OFF";
+
+    $delay = $settings["delay"] ?? 5;
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+
+        "text"=>
+"『 ⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦 』
+
+⚙️ Attacker System:
+{$system}
+
+👥 Enemy System:
+{$enemy_system}
+
+⏱️ Default Delay:
+{$delay}s
+
+Select an option 👇",
+
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"⚙️ 𝗔𝗧𝗧𝗔𝗖𝗞𝗘𝗥: ".$system,
+                        "callback_data"=>"toggle_system",
+                        "style"=>"success"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"👥 𝗘𝗡𝗘𝗠𝗬: ".$enemy_system,
+                        "callback_data"=>"toggle_enemy_system",
+                        "style"=>"success"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🔄 𝗥𝗘𝗦𝗘𝗧 𝗗𝗘𝗟𝗔𝗬",
+                        "callback_data"=>"delay_global_reset",
+                        "style"=>"danger"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"⏪ -5",
+                        "callback_data"=>"delay_global_minus5",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"➖ -1",
+                        "callback_data"=>"delay_global_down",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"➕ +1",
+                        "callback_data"=>"delay_global_up",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"⏩ +5",
+                        "callback_data"=>"delay_global_plus5",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",
+                        "callback_data"=>"panel_back",
+                        "style"=>"danger"
+                    ]
+                ]
+
+            ]
+        ])
+    ]);
+}
+  
+/*  
+====================  
+ENEMY TEXTS  
+====================  
+*/  
+  
+function getEnemyTexts()  
+{  
+    global $db;  
+  
+    $stmt = $db->query("  
+        SELECT *  
+        FROM enemy_texts  
+        ORDER BY id ASC  
+    ");  
+  
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);  
+}  
+  
+  
+  
+/*  
+====================  
+ADD ENEMY TEXT  
+====================  
+*/  
+  
+function addEnemyText($text)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        INSERT INTO enemy_texts  
+        (  
+            text  
+        )  
+        VALUES  
+        (  
+            ?  
+        )  
+    ");  
+  
+    return $stmt->execute([  
+        $text  
+    ]);  
+}  
+  
+  
+  
+function deleteEnemyText($id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        DELETE FROM enemy_texts  
+        WHERE id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        $id  
+    ]);  
+}  
+  
+  
+  
+function clearEnemyTexts()  
+{  
+    global $db;  
+  
+    $db->exec("DELETE FROM enemy_texts");  
+  
+    $db->exec("  
+        DELETE FROM sqlite_sequence  
+        WHERE name='enemy_texts'  
+    ");  
+  
+    return true;  
+}  
+  
+/*  
+====================  
+UPDATE LAST REPLY  
+====================  
+*/  
+  
+function updateLastReply($user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE enemies  
+        SET last_reply = ?  
+        WHERE user_id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        time(),  
+        $user_id  
+    ]);  
+}  
+  
+  
+/*  
+====================  
+RANDOM TEXT  
+====================  
+*/  
+  
+function getRandomEnemyText()  
+{  
+    global $db;  
+  
+    $stmt = $db->query("  
+        SELECT text  
+        FROM enemy_texts  
+        ORDER BY RANDOM()  
+        LIMIT 1  
+    ");  
+  
+    return $stmt->fetchColumn();  
+}  
+  
+/*  
+====================  
+SET ENEMY DELAY  
+====================  
+*/  
+  
+function setEnemyDelay($user_id, $delay)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE enemies  
+        SET delay = ?  
+        WHERE user_id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        $delay,  
+        $user_id  
+    ]);  
+}  
+  
+/*  
+====================  
+GET ENEMY  
+====================  
+*/  
+  
+function getEnemy($user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        SELECT *  
+        FROM enemies  
+        WHERE user_id = ?  
+        LIMIT 1  
+    ");  
+  
+    $stmt->execute([  
+        $user_id  
+    ]);  
+  
+    return $stmt->fetch(PDO::FETCH_ASSOC);  
+}  
+  
+/*  
+====================  
+INCREASE REPLY COUNT  
+====================  
+*/  
+  
+function increaseReplyCount($user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE enemies  
+        SET reply_count = reply_count + 1  
+        WHERE user_id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        $user_id  
+    ]);  
+}  
+  
+/*  
+====================  
+FORMAT DATE  
+====================  
+*/  
+  
+function formatDateTime($timestamp)  
+{  
+    if(!$timestamp){  
+        return "Never";  
+    }  
+  
+    return date("Y/m/d H:i:s", $timestamp);  
+}  
+  
+/*  
+====================  
+SET ENEMY ENABLED  
+====================  
+*/  
+  
+function setEnemyEnabled($user_id, $enabled)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE enemies  
+        SET enabled = ?  
+        WHERE user_id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        $enabled,  
+        $user_id  
+    ]);  
+}  
+  
+/*  
+====================  
+ENEMY SYSTEM STATUS  
+====================  
+*/  
+  
+function enemySystemStatus()  
+{  
+    return getSettings()["enemy_system"] ?? 1;  
+}  
+  
+/*  
+====================  
+ENEMY SYSTEM  
+====================  
+*/  
+  
+function setEnemySystem($status)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE settings  
+        SET enemy_system = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $status  
+    ]);  
+}  
+  
+/*  
+====================  
+ADMIN MESSAGE  
+====================  
+*/  
+  
+function adminMessage($chat_id, $text)
+{
+    // پاسخ‌های معمولی باقی می‌مانند؛ حذف فقط برای دستورهایی است
+    // که صراحتاً از adminMessageAndDeleteCommand استفاده می‌کنند.
+    return bot("sendMessage", [
+        "chat_id" => $chat_id,
+        "text" => $text
+    ]);
+}
+
+/*
+====================
+DELETE COMMAND + SUCCESS REPLY
+====================
+*/
+
+function adminMessageAndDeleteCommand($chat_id, $text, $command_message_id)
+{
+    $result = bot("sendMessage", [
+        "chat_id" => $chat_id,
+        "text" => $text
+    ]);
+
+    // اگر پاسخ موفق ارسال شد، حذف هر دو پیام را مستقل انجام بده.
+    // ممکن است ربات دیگری زودتر پیام دستور کاربر را حذف کرده باشد؛
+    // در آن حالت شکست deleteMessage برای دستور نباید حذف پاسخ این ربات را متوقف کند.
+    if (($result["ok"] ?? false) === true && !empty($result["result"]["message_id"])) {
+        bot("deleteMessage", [
+            "chat_id" => $chat_id,
+            "message_id" => (int)$command_message_id
+        ]);
+
+        // پاسخ همین ربات را همیشه جداگانه حذف کن.
+        bot("deleteMessage", [
+            "chat_id" => $chat_id,
+            "message_id" => (int)$result["result"]["message_id"]
+        ]);
+    }
+
+    return $result;
+}
+
+/*
+====================
+PERMANENT MESSAGE  
+====================  
+*/  
+  
+function sendMessage($chat_id, $text)  
+{  
+    return bot("sendMessage",[  
+        "chat_id"=>$chat_id,  
+        "text"=>$text  
+    ]);  
+}  
+  
+  
+  
+/*  
+==========================  
+ENEMY SETTINGS DISPLAY  
+==========================  
+*/  
+  
+function showEnemySettings($chat_id, $message_id, $enemy_id)
+{
+    global $db;
+
+    $enemy = getEnemy($enemy_id);
+
+    if(!$enemy){
+
+        bot("editMessageText",[
+            "chat_id"=>$chat_id,
+            "message_id"=>$message_id,
+            "text"=>"❌ Enemy not found."
+        ]);
+
+        return;
+    }
+
+    $delay = $enemy["delay"] ?? 0;
+
+    $status = ($enemy["enabled"] ?? 1)
+        ? "🟢 Enabled"
+        : "🔴 Disabled";
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+
+        "text"=>
+"『 ⚙️ 𝗘𝗡𝗘𝗠𝗬 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦 』
+
+👤 Enemy ID:
+{$enemy_id}
+
+⏱️ Current Delay:
+{$delay}s
+
+📡 Status:
+{$status}
+
+Select an option 👇",
+
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"➕ 𝗜𝗡𝗖𝗥𝗘𝗔𝗦𝗘",
+                        "callback_data"=>"delay_up_".$enemy_id,
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"➖ 𝗗𝗘𝗖𝗥𝗘𝗔𝗦𝗘",
+                        "callback_data"=>"delay_down_".$enemy_id,
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🟢 𝗘𝗡𝗔𝗕𝗟𝗘",
+                        "callback_data"=>"enable_enemy_".$enemy_id,
+                        "style"=>"success"
+                    ],
+                    [
+                        "text"=>"🔴 𝗗𝗜𝗦𝗔𝗕𝗟𝗘",
+                        "callback_data"=>"disable_enemy_".$enemy_id,
+                        "style"=>"danger"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🗑 𝗥𝗘𝗠𝗢𝗩𝗘",
+                        "callback_data"=>"enemy_remove_".$enemy_id,
+                        "style"=>"danger"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",
+                        "callback_data"=>"manage_enemy_".$enemy_id,
+                        "style"=>"danger"
+                    ]
+                ]
+
+            ]
+        ])
+    ]);
+}
+  
+/*  
+====================  
+ADMIN STATE  
+====================  
+*/  
+  
+function setAdminState($admin_id,$state)  
+{  
+    global $db;  
+  
+    $stmt=$db->prepare("  
+    INSERT OR REPLACE INTO admin_states(  
+        admin_id,  
+        state  
+    )  
+    VALUES(?,?)  
+    ");  
+  
+    return $stmt->execute([  
+        $admin_id,  
+        $state  
+    ]);  
+}  
+  
+  
+function getAdminState($admin_id)  
+{  
+    global $db;  
+  
+    $stmt=$db->prepare("  
+    SELECT state  
+    FROM admin_states  
+    WHERE admin_id=?  
+    ");  
+  
+    $stmt->execute([  
+        $admin_id  
+    ]);  
+  
+    return $stmt->fetchColumn();  
+}  
+  
+  
+  
+  
+  
+function clearAdminState($admin_id)  
+{  
+    global $db;  
+  
+    $stmt=$db->prepare("  
+    DELETE FROM admin_states  
+    WHERE admin_id=?  
+    ");  
+  
+    return $stmt->execute([  
+        $admin_id  
+    ]);  
+}  
+  
+  
+  
+  
+function savePanelSession($chat_id,$message_id)  
+{  
+    global $db;  
+  
+    $q=$db->prepare("  
+    INSERT OR REPLACE INTO panel_sessions  
+    (  
+        chat_id,  
+        message_id,  
+        created_at  
+    )  
+    VALUES(?,?,?)  
+    ");  
+  
+    return $q->execute([  
+        $chat_id,  
+        $message_id,  
+        time()  
+    ]);  
+}  
+  
+  
+  
+function closeOldPanels()  
+{  
+    global $db;  
+  
+  
+    $limit = time() - 900; // 15 دقیقه  
+  
+  
+    $q=$db->prepare("  
+    SELECT *  
+    FROM panel_sessions  
+    WHERE created_at < ?  
+    ");  
+  
+    $q->execute([  
+        $limit  
+    ]);  
+  
+  
+    $panels=$q->fetchAll(PDO::FETCH_ASSOC);  
+  
+  
+  
+    foreach($panels as $panel){  
+  
+  
+        bot("editMessageText",[  
+  
+            "chat_id"=>$panel["chat_id"],  
+  
+            "message_id"=>$panel["message_id"],  
+  
+            "parse_mode"=>"HTML",  
+  
+            "text"=>  
+"⌛️ <b>Panel Closed</b>  
+  
+به دلیل عدم فعالیت، پنل بسته شد."  
+  
+        ]);  
+  
+  
+  
+        $del=$db->prepare("  
+        DELETE FROM panel_sessions  
+        WHERE chat_id=? AND message_id=?  
+        ");  
+  
+  
+        $del->execute([  
+  
+            $panel["chat_id"],  
+  
+            $panel["message_id"]  
+  
+        ]);  
+  
+    }  
+  
+}  
+  
+/*  
+====================  
+SCHEDULER / SPAM SYSTEM  
+====================  
+*/  
+  
+function getScheduler()  
+{  
+    global $db;  
+  
+    $stmt = $db->query("  
+        SELECT *  
+        FROM scheduler  
+        WHERE id = 1  
+        LIMIT 1  
+    ");  
+  
+    return $stmt->fetch(PDO::FETCH_ASSOC);  
+}  
+  
+  
+function setSchedulerStatus($status)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE scheduler  
+        SET enabled = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $status  
+    ]);  
+}  
+  
+  
+function setSchedulerDelay($delay)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE scheduler  
+        SET delay = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $delay  
+    ]);  
+}  
+  
+  
+function setSchedulerText($text)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE scheduler  
+        SET text = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $text  
+    ]);  
+}  
+  
+  
+function setSchedulerTarget($chat_id, $username, $user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE scheduler  
+        SET  
+            chat_id = ?,  
+            username = ?,  
+            user_id = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $chat_id,  
+        $username,  
+        $user_id  
+    ]);  
+}  
+  
+function setSpamChat($chat_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE spam_settings  
+        SET chat_id = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        $chat_id  
+    ]);  
+}  
+  
+function updateSchedulerLastSend()  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE scheduler  
+        SET last_send = ?  
+        WHERE id = 1  
+    ");  
+  
+    return $stmt->execute([  
+        time()  
+    ]);  
+}  
+  
+  
+/*  
+====================  
+SPAM TARGETS  
+====================  
+*/  
+  
+function addSpamTarget(  
+    $user_id,  
+    $username,  
+    $first_name,  
+    $created_by  
+){  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        INSERT OR IGNORE INTO spam_targets  
+        (  
+            user_id,  
+            username,  
+            first_name,  
+            created_by,  
+            created_at  
+        )  
+        VALUES  
+        (  
+            ?,  
+            ?,  
+            ?,  
+            ?,  
+            ?  
+        )  
+    ");  
+  
+    return $stmt->execute([  
+        $user_id,  
+        $username,  
+        $first_name,  
+        $created_by,  
+        time()  
+    ]);  
+}  
+  
+  
+function getSpamTargets()  
+{  
+    global $db;  
+  
+    $stmt = $db->query("  
+        SELECT *  
+        FROM spam_targets  
+        ORDER BY id ASC  
+    ");  
+  
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);  
+}  
+  
+  
+function getSpamTarget($user_id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        SELECT *  
+        FROM spam_targets  
+        WHERE user_id = ?  
+        LIMIT 1  
+    ");  
+  
+    $stmt->execute([  
+        $user_id  
+    ]);  
+  
+    return $stmt->fetch(PDO::FETCH_ASSOC);  
+}  
+  
+  
+function deleteSpamTarget($id)  
+{  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        DELETE FROM spam_targets  
+        WHERE id = ?  
+    ");  
+  
+    return $stmt->execute([  
+        $id  
+    ]);  
+}  
+  
+  
+function clearSpamTargets()  
+{  
+    global $db;  
+  
+    $db->exec("  
+        DELETE FROM spam_targets  
+    ");  
+  
+    return true;  
+}  
+  
+  
+/*  
+====================  
+SPAM PANEL  
+====================  
+*/  
+  
+function showSpamPanel($chat_id, $message_id)
+{
+    $scheduler = getScheduler();
+
+    if(!$scheduler){
+        bot("editMessageText",[
+            "chat_id"=>$chat_id,
+            "message_id"=>$message_id,
+            "text"=>"❌ Scheduler not found."
+        ]);
+        return;
+    }
+
+    $status = ($scheduler["enabled"] ?? 0)
+        ? "🟢 ON"
+        : "🔴 OFF";
+
+    $delay = (int)($scheduler["delay"] ?? 60);
+
+    $text = trim($scheduler["text"] ?? "");
+
+    if($text == ""){
+        $text = "Not Set";
+    }
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+
+        "text"=>
+"『 💣 𝗦𝗣𝗔𝗠 𝗣𝗔𝗡𝗘𝗟 』
+
+📡 Status:
+{$status}
+
+⏱️ Delay:
+{$delay}s
+
+📝 Text:
+{$text}
+
+Select option 👇",
+
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"▶️ 𝗦𝗧𝗔𝗥𝗧",
+                        "callback_data"=>"spam_start",
+                        "style"=>"success"
+                    ],
+                    [
+                        "text"=>"⏹️ 𝗦𝗧𝗢𝗣",
+                        "callback_data"=>"spam_stop",
+                        "style"=>"danger"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🎯 𝗔𝗗𝗗 𝗧𝗔𝗥𝗚𝗘𝗧",
+                        "callback_data"=>"spam_target",
+                        "style"=>"success"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"👥 𝗧𝗔𝗥𝗚𝗘𝗧𝗦 𝗟𝗜𝗦𝗧",
+                        "callback_data"=>"spam_targets_list",
+                        "style"=>"success"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"✏️ 𝗖𝗛𝗔𝗡𝗚𝗘 𝗧𝗘𝗫𝗧",
+                        "callback_data"=>"spam_text",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"➖ 10s",
+                        "callback_data"=>"spam_delay_down",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"➕ 10s",
+                        "callback_data"=>"spam_delay_up",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"➖ 1m",
+                        "callback_data"=>"spam_delay_minus60",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"➕ 1m",
+                        "callback_data"=>"spam_delay_plus60",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",
+                        "callback_data"=>"panel_back",
+                        "style"=>"danger"
+                    ]
+                ]
+
+            ]
+        ])
+    ]);
+}
+
+/*
+====================
+LONG OPERATION SAFETY CONTROLS
+====================
+*/
+
+function requestLongOperationStop(){
+    return file_put_contents(__DIR__ . "/operation.stop", (string)time(), LOCK_EX) !== false;
+}
+
+function clearLongOperationStop(){
+    $file = __DIR__ . "/operation.stop";
+    if(is_file($file)){
+        @unlink($file);
+    }
+}
+
+function isLongOperationStopRequested(){
+    return is_file(__DIR__ . "/operation.stop");
+}
+
+function acquireLongOperationLock(){
+    $handle = @fopen(__DIR__ . "/operation.lock", "c+");
+    if(!$handle){
+        return false;
+    }
+    if(!@flock($handle, LOCK_EX | LOCK_NB)){
+        fclose($handle);
+        return false;
+    }
+    return $handle;
+}
+
+function releaseLongOperationLock($handle){
+    if(is_resource($handle)){
+        @flock($handle, LOCK_UN);
+        @fclose($handle);
+    }
+}

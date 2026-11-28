@@ -1,0 +1,5 @@
+attack.db
+attack.db-journal
+operation.stop
+operation.lock
+.git

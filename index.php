@@ -1,0 +1,62 @@
+<?php
+
+error_reporting(E_ALL);
+ini_set('display_errors', 0);
+ini_set('log_errors', 1);
+
+require_once "config.php";
+require_once "database.php";
+require_once "security.php";
+require_once "functions.php";
+
+$update = json_decode(
+    file_get_contents("php://input"),
+    true
+);
+
+// Telegram may retry an update if the webhook response is delayed.
+// Store update_id atomically so the same update is never executed twice.
+if(is_array($update) && isset($update["update_id"])) {
+    $stmt = $db->prepare("INSERT OR IGNORE INTO processed_updates(update_id, processed_at) VALUES(:id, :time)");
+    $stmt->execute([
+        ":id" => (int)$update["update_id"],
+        ":time" => time()
+    ]);
+
+    if($stmt->rowCount() === 0) {
+        http_response_code(200);
+        echo "OK";
+        exit;
+    }
+
+    // Cleanup only once per 500 update IDs; never scan the table on every webhook.
+    $shouldCleanupUpdates = (((int)$update["update_id"] % 500) === 0);
+} else {
+    $shouldCleanupUpdates = false;
+}
+
+// Acknowledge Telegram before running potentially slow bot logic.
+http_response_code(200);
+header("Content-Type: text/plain; charset=utf-8");
+echo "OK";
+if(function_exists("fastcgi_finish_request")) {
+    fastcgi_finish_request();
+} else {
+    if(function_exists("ob_get_level") && ob_get_level() > 0) {
+        @ob_end_flush();
+    }
+    @flush();
+}
+
+if ($shouldCleanupUpdates) {
+    $db->exec("DELETE FROM processed_updates WHERE processed_at < " . (time() - 604800));
+}
+
+require_once "commands.php";
+require_once "texts.php";
+require_once "reply.php";
+require_once "panel.php";
+require_once "callback.php";
+
+
+?>

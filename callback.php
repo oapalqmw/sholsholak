@@ -1,0 +1,2323 @@
+<?php  
+  
+$callback = $update["callback_query"] ?? null;  
+  
+if(!$callback){  
+    return;  
+}  
+  
+if(!isAdmin($callback["from"]["id"] ?? 0)){  
+    return;  
+}  
+  
+$data = $callback["data"] ?? "";  
+  
+$chat_id = $callback["message"]["chat"]["id"];  
+$message_id = $callback["message"]["message_id"];  
+  
+  
+/*  
+====================  
+CLOSE PANEL  
+====================  
+*/  
+  
+if($data == "panel_close"){  
+  
+    clearAdminState(  
+        $callback["from"]["id"]  
+    );  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>"☑️ 𝗣𝗔𝗡𝗘𝗟 𝗖𝗟𝗢𝗦𝗘𝗗"  
+    ]);  
+  
+    return;  
+}  
+  
+  
+  
+/*  
+====================  
+MAIN PANEL BACK  
+====================  
+*/  
+  
+if($data == "panel_back"){  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 ⚙️ 𝗔𝗧𝗧𝗔𝗖𝗞𝗘𝗥 𝗣𝗔𝗡𝗘𝗟 』  
+
+𝗖𝗵𝗼𝗼𝘀𝗲 𝗮 𝘀𝗲𝗰𝘁𝗶𝗼𝗻 👇",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"👥 𝗘𝗡𝗘𝗠𝗜𝗘𝗦",  
+                        "callback_data"=>"panel_enemies",  
+                        "style"=>"success"  
+                    ],  
+                    [  
+                        "text"=>"📝 𝗧𝗘𝗫𝗧𝗦",  
+                        "callback_data"=>"panel_texts",  
+                        "style"=>"success"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"📢 𝗦𝗣𝗔𝗠",  
+                        "callback_data"=>"panel_spam",  
+                        "style"=>"success"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"📊 𝗦𝗧𝗔𝗧𝗜𝗦𝗧𝗜𝗖𝗦",  
+                        "callback_data"=>"panel_stats",  
+                        "style"=>"primary"  
+                    ],  
+                    [  
+                        "text"=>"📖 𝗛𝗘𝗟𝗣",  
+                        "callback_data"=>"panel_help",  
+                        "style"=>"primary"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦",  
+                        "callback_data"=>"panel_settings",  
+                        "style"=>"primary"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"☑️ 𝗖𝗟𝗢𝗦𝗘",  
+                        "callback_data"=>"panel_close",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+  
+/*  
+====================  
+ENEMIES MAIN PAGE  
+====================  
+*/  
+  
+if($data == "panel_enemies"){  
+  
+    $enemies = getEnemies();  
+  
+    $count = count($enemies);  
+  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 👥 𝗘𝗡𝗘𝗠𝗜𝗘𝗦 』  
+  
+👤 Total Enemies : {$count}  
+  
+Select an option 👇",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"📋 𝗟𝗜𝗦𝗧",  
+                        "callback_data"=>"enemy_list",  
+                        "style"=>"success"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"⚙️ 𝗠𝗔𝗡𝗔𝗚𝗘",  
+                        "callback_data"=>"enemy_manage",  
+                        "style"=>"primary"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🗑 𝗖𝗟𝗘𝗔𝗥 𝗔𝗟𝗟",  
+                        "callback_data"=>"enemy_clear",  
+                        "style"=>"danger"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_back",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+TEXTS MAIN PAGE  
+====================  
+*/  
+  
+if($data == "panel_texts"){  
+  
+    clearAdminState(  
+        $callback["from"]["id"]  
+    );  
+  
+    $texts = getEnemyTexts();  
+  
+    $count = count($texts);  
+  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 📝 𝗧𝗘𝗫𝗧𝗦 』  
+  
+📝 Total Texts : {$count}  
+  
+Select an option 👇",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"📋 𝗟𝗜𝗦𝗧",  
+                        "callback_data"=>"text_list_1",  
+                        "style"=>"success"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"➕ 𝗔𝗗𝗗",  
+                        "callback_data"=>"text_add",  
+                        "style"=>"success"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🗑 𝗖𝗟𝗘𝗔𝗥",  
+                        "callback_data"=>"text_clear",  
+                        "style"=>"danger"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_back",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENEMY CLEAR CONFIRM  
+====================  
+*/  
+  
+if($data == "enemy_clear"){  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+  
+        "text"=>  
+"『 🗑 𝗖𝗟𝗘𝗔𝗥 𝗘𝗡𝗘𝗠𝗜𝗘𝗦 』  
+  
+⚠️ Are you sure?  
+  
+All enemies will be deleted permanently.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"✅ 𝗖𝗢𝗡𝗙𝗜𝗥𝗠",  
+                        "callback_data"=>"enemy_clear_confirm",  
+                        "style"=>"success"  
+                    ],  
+                    [  
+                        "text"=>"❌ 𝗖𝗔𝗡𝗖𝗘𝗟",  
+                        "callback_data"=>"panel_enemies",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENEMY CLEAR EXECUTE  
+====================  
+*/  
+  
+if($data == "enemy_clear_confirm"){  
+  
+    clearEnemies();  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+  
+        "text"=>  
+"『 🗑 𝗖𝗟𝗘𝗔𝗥 𝗘𝗡𝗘𝗠𝗜𝗘𝗦 』  
+  
+✅ All enemies deleted successfully.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_enemies",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}
+
+/*  
+====================  
+TEXT LIST  
+====================  
+*/  
+  
+if(strpos($data,"text_list") === 0){  
+  
+    $page = str_replace(  
+        "text_list_",  
+        "",  
+        $data  
+    );  
+  
+    if(!$page){  
+        $page = 1;  
+    }  
+  
+    $texts = getEnemyTexts();  
+  
+    $total = count($texts);  
+  
+    $limit = 10;  
+  
+    $pages = ceil($total / $limit);  
+  
+    if($pages < 1){  
+        $pages = 1;  
+    }  
+  
+    $offset = ($page - 1) * $limit;  
+  
+    $list = array_slice(  
+        $texts,  
+        $offset,  
+        $limit  
+    );  
+  
+    if(!$list){  
+  
+        $msg =  
+"『 📋 𝗧𝗘𝗫𝗧 𝗟𝗜𝗦𝗧 』  
+  
+❌ No texts found.";  
+  
+    }else{  
+  
+        $msg =  
+"『 📋 𝗧𝗘𝗫𝗧 𝗟𝗜𝗦𝗧 』  
+  
+";  
+  
+        foreach($list as $i=>$row){  
+  
+            $num = $offset + $i + 1;  
+  
+            $msg .=  
+"{$num}. ".$row["text"]."\n\n";  
+  
+        }  
+  
+        $msg .=  
+"📄 Page {$page}/{$pages}";  
+  
+    }  
+  
+    $keyboard = [];  
+  
+    /*  
+    ====================  
+    EDIT DELETE BUTTONS  
+    ====================  
+    */  
+  
+    foreach($list as $i=>$row){  
+  
+        $num = $offset + $i + 1;  
+  
+        $keyboard[] = [  
+  
+            [  
+                "text"=>"✏️ Edit ".$num,  
+                "callback_data"=>"text_edit_".$row["id"],  
+                "style"=>"primary"  
+            ],  
+  
+            [  
+                "text"=>"🗑 Del ".$num,  
+                "callback_data"=>"text_del_".$row["id"],  
+                "style"=>"danger"  
+            ]  
+  
+        ];  
+  
+    }  
+  
+    /*  
+    ====================  
+    PAGE BUTTONS  
+    ====================  
+    */  
+  
+    $buttons = [];  
+  
+    if($page > 1){  
+  
+        $buttons[] = [  
+            "text"=>"⬅️ PREV",  
+            "callback_data"=>"text_list_".($page-1),  
+            "style"=>"success"  
+        ];  
+  
+    }  
+  
+    if($page < $pages){  
+  
+        $buttons[] = [  
+            "text"=>"NEXT ➡️",  
+            "callback_data"=>"text_list_".($page+1),  
+            "style"=>"success"  
+        ];  
+  
+    }  
+  
+    if($buttons){  
+        $keyboard[] = $buttons;  
+    }  
+  
+    $keyboard[] = [  
+        [  
+            "text"=>"🔙 BACK",  
+            "callback_data"=>"panel_texts",  
+            "style"=>"danger"  
+        ]  
+    ];  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>$msg,  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>$keyboard  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+TEXT CLEAR CONFIRM  
+====================  
+*/  
+  
+if($data == "text_clear"){  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 🗑 𝗧𝗘𝗫𝗧 𝗖𝗟𝗘𝗔𝗥 』  
+  
+⚠️ Are you sure?  
+  
+All texts will be deleted.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"✅ 𝗖𝗢𝗡𝗙𝗜𝗥𝗠",  
+                        "callback_data"=>"text_clear_confirm",  
+                        "style"=>"success"  
+                    ],  
+                    [  
+                        "text"=>"❌ 𝗖𝗔𝗡𝗖𝗘𝗟",  
+                        "callback_data"=>"panel_texts",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+TEXT CLEAR EXECUTE  
+====================  
+*/  
+  
+if($data == "text_clear_confirm"){  
+  
+    clearEnemyTexts();  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 🗑 𝗧𝗘𝗫𝗧 𝗖𝗟𝗘𝗔𝗥 』  
+  
+✅ All texts deleted successfully.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_texts",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+SETTINGS PAGE  
+====================  
+*/  
+  
+if($data == "panel_settings"){  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+TOGGLE ATTACKER SYSTEM  
+====================  
+*/  
+  
+if($data == "toggle_system"){  
+  
+    $settings = getSettings();  
+  
+    $new = ($settings["system"] ?? 0) ? 0 : 1;  
+  
+    setSystem($new);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+TOGGLE ENEMY SYSTEM  
+====================  
+*/  
+  
+if($data == "toggle_enemy_system"){  
+  
+    $settings = getSettings();  
+  
+    $new = ($settings["enemy_system"] ?? 1) ? 0 : 1;  
+  
+    setEnemySystem($new);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}
+
+/*  
+====================  
+GLOBAL DELAY UP  
+====================  
+*/  
+  
+if($data == "delay_global_up"){  
+  
+    $settings = getSettings();  
+  
+    $delay = ($settings["delay"] ?? 5) + 1;  
+  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE settings  
+        SET delay = ?  
+        WHERE id = 1  
+    ");  
+  
+    $stmt->execute([  
+        $delay  
+    ]);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+  
+/*  
+====================  
+GLOBAL DELAY DOWN  
+====================  
+*/  
+  
+if($data == "delay_global_down"){  
+  
+    $settings = getSettings();  
+  
+    $delay = ($settings["delay"] ?? 5) - 1;  
+  
+    if($delay < 1){  
+        $delay = 1;  
+    }  
+  
+    global $db;  
+  
+    $stmt = $db->prepare("  
+        UPDATE settings  
+        SET delay = ?  
+        WHERE id = 1  
+    ");  
+  
+    $stmt->execute([  
+        $delay  
+    ]);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+if($data == "delay_global_plus5"){  
+  
+    $settings = getSettings();  
+  
+    setDelay(  
+        ($settings["delay"] ?? 5) + 5  
+    );  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+if($data == "delay_global_minus5"){  
+  
+    $settings = getSettings();  
+  
+    $delay = ($settings["delay"] ?? 5) - 5;  
+  
+    if($delay < 1){  
+        $delay = 1;  
+    }  
+  
+    setDelay($delay);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+if($data == "delay_global_reset"){  
+  
+    setDelay(1);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+if($data == "delay_reset"){  
+  
+    setDelay(1);  
+  
+    showSettings(  
+        $chat_id,  
+        $message_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+STATISTICS  
+====================  
+*/  
+  
+if($data == "panel_stats"){  
+  
+    $enemies = getEnemies();  
+  
+    $enemy_count = count($enemies);  
+  
+    $enabled = 0;  
+    $disabled = 0;  
+    $replies = 0;  
+  
+    foreach($enemies as $enemy){  
+  
+        if(($enemy["enabled"] ?? 1) == 1){  
+  
+            $enabled++;  
+  
+        }else{  
+  
+            $disabled++;  
+  
+        }  
+  
+        $replies += $enemy["reply_count"] ?? 0;  
+  
+    }  
+  
+    $texts = getEnemyTexts();  
+  
+    $text_count = count($texts);  
+  
+    $settings = getSettings();  
+  
+    $system =  
+        ($settings["system"] ?? 0)  
+        ? "🟢 ON"  
+        : "🔴 OFF";  
+  
+    $delay =  
+        $settings["delay"] ?? 0;  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+  
+        "text"=>  
+"『 📊 𝗦𝗧𝗔𝗧𝗜𝗦𝗧𝗜𝗖𝗦 』  
+  
+👥 Enemies:  
+{$enemy_count}  
+  
+🟢 Enabled:  
+{$enabled}  
+  
+🔴 Disabled:  
+{$disabled}  
+  
+📝 Texts:  
+{$text_count}  
+  
+💬 Replies:  
+{$replies}  
+  
+⚙️ Attacker System:  
+{$system}  
+  
+👥 Enemy System:  
+{$system}  
+  
+⏱️ Default Delay:  
+{$delay}s",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔄 𝗥𝗘𝗙𝗥𝗘𝗦𝗛",  
+                        "callback_data"=>"panel_stats",  
+                        "style"=>"success"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_back",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+HELP MENU  
+====================  
+*/  
+  
+if($data == "panel_help"){  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+  
+        "text"=>  
+"『 📖 𝗛𝗘𝗟𝗣 』  
+  
+یکی از بخش‌ها را انتخاب کن 👇",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"⚙️ پنل",  
+                        "callback_data"=>"help_panel",  
+                        "style"=>"primary"  
+                    ],  
+                    [  
+                        "text"=>"📌 دستورات",  
+                        "callback_data"=>"help_commands",  
+                        "style"=>"primary"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🔙 BACK",  
+                        "callback_data"=>"panel_back",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+  
+/*  
+====================  
+HELP PANEL  
+====================  
+*/  
+  
+if($data == "help_panel"){  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+  
+        "text"=>  
+"『 ⚙️ 𝗣𝗔𝗡𝗘𝗟 𝗛𝗘𝗟𝗣 』  
+  
+👥 ENEMIES  
+مدیریت دشمنان، اضافه کردن، حذف کردن و تنظیمات آنها.  
+  
+📝 TEXTS  
+مدیریت متن‌های پاسخ.  
+  
+📊 STATISTICS  
+نمایش آمار ربات.  
+  
+⚙️ SETTINGS  
+تنظیم سیستم‌ها و دیلی پیش‌فرض.  
+  
+📖 HELP  
+راهنمای کامل پنل و دستورات.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 BACK",  
+                        "callback_data"=>"panel_help",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+  
+/*  
+====================  
+HELP COMMANDS  
+====================  
+*/  
+  
+if($data == "help_commands"){  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+  
+        "text"=>  
+"『 📌 𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𝗛𝗘𝗟𝗣 』  
+  
+━━━━━━━━━━━━━━  
+  
+⚙️ سیستم  
+  
+<code>.system on</code>  
+<code>.سیستم روشن</code>  
+  
+<code>.system off</code>  
+<code>.سیستم خاموش</code>  
+  
+━━━━━━━━━━━━━━  
+  
+👥 دشمنان  
+  
+<code>.setenemy</code>  
+<code>.تنظیم دشمن</code>  
+  
+<code>.setenemy delay X</code>  
+<code>.تنظیم دشمن دیلی X</code>  
+  
+<code>.enemy delay X</code>  
+<code>.دیلی دشمن X</code>  
+  
+<code>.enemy info</code>  
+<code>.اطلاعات دشمن</code>  
+  
+<code>.enemy on</code>  
+<code>.روشن کردن دشمن</code>  
+  
+<code>.enemy off</code>  
+<code>.خاموش کردن دشمن</code>  
+  
+<code>.enemy system on</code>  
+<code>.سیستم دشمن روشن</code>  
+  
+<code>.enemy system off</code>  
+<code>.سیستم دشمن خاموش</code>  
+  
+<code>.enemy list</code>  
+<code>.لیست دشمنان</code>  
+  
+<code>.unenemy</code>  
+<code>.حذف دشمن</code>  
+  
+<code>.enemy clear</code>  
+<code>.پاکسازی دشمنان</code>  
+  
+━━━━━━━━━━━━━━  
+  
+📝 متن‌ها  
+  
+<code>.text list</code>  
+<code>.لیست متن‌ها</code>  
+  
+<code>.text del X</code>  
+<code>.حذف متن X</code>  
+  
+<code>.text add TEXT</code>  
+<code>.متن جدید TEXT</code>  
+  
+━━━━━━━━━━━━━━  
+  
+🔁 𝗦𝗣𝗔𝗠  
+  
+<code>.spam X TEXT</code>  
+<code>.اسپم X TEXT</code>  
+  
+ارسال متن به تعداد مشخص  
+  
+━━━━━━━━━━━━━━  
+  
+👥 𝗘𝗡𝗘𝗠𝗬 𝗦𝗣𝗔𝗠  
+  
+<code>.spam enemy X TEXT</code>  
+<code>.اسپم دشمن X TEXT</code>  
+  
+ارسال متن با ریپلای روی پیام  
+  
+━━━━━━━━━━━━━━  
+  
+🔄 𝗘𝗡𝗘𝗠𝗬 𝗥𝗘𝗣𝗟𝗬  
+  
+<code>.repeat enemy X</code>  
+<code>.تکرار دشمن X</code>  
+  
+ارسال متن‌های ذخیره شده دشمن با ریپلای  
+  
+━━━━━━━━━━━━━━  
+  
+🛠 𝗣𝗔𝗡𝗘𝗟  
+  
+<code>.panel</code>  
+<code>.پنل</code>",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 BACK",  
+                        "callback_data"=>"panel_help",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}
+
+/*  
+====================  
+TEXT ADD  
+====================  
+*/  
+  
+if($data == "text_add"){  
+  
+    setAdminState(  
+        $callback["from"]["id"],  
+        "add_text|".$message_id  
+    );  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 ➕ 𝗔𝗗𝗗 𝗧𝗘𝗫𝗧 』  
+  
+✏️ Send your text now.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_texts",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENEMY MANAGE SELECT  
+====================  
+*/  
+  
+if($data == "enemy_manage"){  
+  
+    $enemies = getEnemies();  
+  
+    if(!$enemies){  
+  
+        $text =  
+"『 ⚙️ 𝗠𝗔𝗡𝗔𝗚𝗘 𝗘𝗡𝗘𝗠𝗬 』  
+  
+❌ No enemies found.";  
+  
+        $keyboard = [  
+  
+            [  
+                [  
+                    "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                    "callback_data"=>"panel_enemies",  
+                    "style"=>"danger"  
+                ]  
+            ]  
+  
+        ];  
+  
+    }else{  
+  
+        $keyboard = [];  
+  
+        foreach($enemies as $enemy){  
+  
+            $name = $enemy["first_name"] ?? "Unknown";  
+  
+            $keyboard[] = [  
+  
+                [  
+                    "text"=>"👤 ".$name,  
+                    "callback_data"=>"manage_enemy_".$enemy["user_id"],  
+                    "style"=>"primary"  
+                ]  
+  
+            ];  
+  
+        }  
+  
+        $keyboard[] = [  
+  
+            [  
+                "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                "callback_data"=>"panel_enemies",  
+                "style"=>"danger"  
+            ]  
+  
+        ];  
+  
+        $text =  
+"『 ⚙️ 𝗠𝗔𝗡𝗔𝗚𝗘 𝗘𝗡𝗘𝗠𝗬 』  
+  
+Select an enemy 👇";  
+  
+    }  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>$text,  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>$keyboard  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+  
+/*  
+====================  
+SELECTED ENEMY MENU  
+====================  
+*/  
+  
+if(strpos($data,"manage_enemy_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "manage_enemy_",  
+        "",  
+        $data  
+    );  
+  
+    $enemy = getEnemy($enemy_id);  
+  
+    if(!$enemy){  
+  
+        bot("editMessageText",[  
+            "chat_id"=>$chat_id,  
+            "message_id"=>$message_id,  
+            "text"=>"❌ Enemy not found."  
+        ]);  
+  
+        return;  
+    }  
+  
+    $name = $enemy["first_name"] ?? "Unknown";  
+  
+    $username = $enemy["username"]  
+        ? "@".$enemy["username"]  
+        : "-";  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 👤 𝗘𝗡𝗘𝗠𝗬 𝗠𝗘𝗡𝗨 』  
+  
+👤 Name: {$name}  
+  
+🆔 ID:  
+{$enemy_id}  
+  
+👤 Username:  
+{$username}  
+  
+Select an option 👇",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"ℹ️ 𝗜𝗡𝗙𝗢",  
+                        "callback_data"=>"enemy_info_".$enemy_id,  
+                        "style"=>"primary"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦",  
+                        "callback_data"=>"enemy_settings_".$enemy_id,  
+                        "style"=>"primary"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🗑 𝗥𝗘𝗠𝗢𝗩𝗘",  
+                        "callback_data"=>"enemy_remove_".$enemy_id,  
+                        "style"=>"danger"  
+                    ]  
+                ],  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"enemy_manage",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENEMY INFO  
+====================  
+*/  
+  
+if(strpos($data,"enemy_info_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "enemy_info_",  
+        "",  
+        $data  
+    );  
+  
+    $enemy = getEnemy($enemy_id);  
+  
+    if(!$enemy){  
+  
+        bot("editMessageText",[  
+            "chat_id"=>$chat_id,  
+            "message_id"=>$message_id,  
+            "text"=>"❌ Enemy not found."  
+        ]);  
+  
+        return;  
+    }  
+  
+    $name = $enemy["first_name"] ?? "Unknown";  
+  
+    $username = $enemy["username"]  
+        ? "@".$enemy["username"]  
+        : "-";  
+  
+    $delay = $enemy["delay"] ?? 0;  
+  
+    $reply = $enemy["reply_count"] ?? 0;  
+  
+    $status = ($enemy["enabled"] ?? 1)  
+        ? "🟢 Enabled"  
+        : "🔴 Disabled";  
+  
+    $added = formatDateTime(  
+        $enemy["created_at"] ?? 0  
+    );  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 ℹ️ 𝗘𝗡𝗘𝗠𝗬 𝗜𝗡𝗙𝗢 』  
+  
+👤 Name:  
+{$name}  
+  
+🆔 ID:  
+{$enemy_id}  
+  
+👤 Username:  
+{$username}  
+  
+⏱️ Delay:  
+{$delay}s  
+  
+💬 Replies:  
+{$reply}  
+  
+📡 Status:  
+{$status}  
+  
+📅 Added:  
+{$added}",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"manage_enemy_".$enemy_id,  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENEMY SETTINGS  
+====================  
+*/  
+  
+if(strpos($data,"enemy_settings_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "enemy_settings_",  
+        "",  
+        $data  
+    );  
+  
+    showEnemySettings(  
+        $chat_id,  
+        $message_id,  
+        $enemy_id  
+    );  
+  
+    return;  
+}
+
+/*  
+====================  
+INCREASE DELAY  
+====================  
+*/  
+  
+if(strpos($data,"delay_up_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "delay_up_",  
+        "",  
+        $data  
+    );  
+  
+    $enemy = getEnemy($enemy_id);  
+  
+    if($enemy){  
+  
+        $delay = ($enemy["delay"] ?? 0) + 1;  
+  
+        setEnemyDelay(  
+            $enemy_id,  
+            $delay  
+        );  
+  
+    }  
+  
+    showEnemySettings(  
+        $chat_id,  
+        $message_id,  
+        $enemy_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+DECREASE DELAY  
+====================  
+*/  
+  
+if(strpos($data,"delay_down_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "delay_down_",  
+        "",  
+        $data  
+    );  
+  
+    $enemy = getEnemy($enemy_id);  
+  
+    if($enemy){  
+  
+        $delay = ($enemy["delay"] ?? 0) - 1;  
+  
+        if($delay < 0){  
+            $delay = 0;  
+        }  
+  
+        setEnemyDelay(  
+            $enemy_id,  
+            $delay  
+        );  
+  
+    }  
+  
+    showEnemySettings(  
+        $chat_id,  
+        $message_id,  
+        $enemy_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENABLE ENEMY  
+====================  
+*/  
+  
+if(strpos($data,"enable_enemy_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "enable_enemy_",  
+        "",  
+        $data  
+    );  
+  
+    setEnemyEnabled(  
+        $enemy_id,  
+        1  
+    );  
+  
+    showEnemySettings(  
+        $chat_id,  
+        $message_id,  
+        $enemy_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+DISABLE ENEMY  
+====================  
+*/  
+  
+if(strpos($data,"disable_enemy_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "disable_enemy_",  
+        "",  
+        $data  
+    );  
+  
+    setEnemyEnabled(  
+        $enemy_id,  
+        0  
+    );  
+  
+    showEnemySettings(  
+        $chat_id,  
+        $message_id,  
+        $enemy_id  
+    );  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+REMOVE ENEMY  
+====================  
+*/  
+  
+if(strpos($data,"enemy_remove_") === 0){  
+  
+    $enemy_id = str_replace(  
+        "enemy_remove_",  
+        "",  
+        $data  
+    );  
+  
+    removeEnemy(  
+        $enemy_id  
+    );  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>  
+"『 🗑 𝗘𝗡𝗘𝗠𝗬 𝗥𝗘𝗠𝗢𝗩𝗘𝗗 』  
+  
+✅ Enemy deleted successfully.",  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_enemies",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+  
+  
+/*  
+====================  
+ENEMY LIST  
+====================  
+*/  
+  
+if($data == "enemy_list"){  
+  
+    $enemies = getEnemies();  
+  
+    if(!$enemies){  
+  
+        $text =  
+"『 📋 𝗘𝗡𝗘𝗠𝗬 𝗟𝗜𝗦𝗧 』  
+  
+❌ No enemies found.";  
+  
+    }else{  
+  
+        $text =  
+"『 📋 𝗘𝗡𝗘𝗠𝗬 𝗟𝗜𝗦𝗧 』  
+  
+";  
+  
+        foreach($enemies as $i=>$enemy){  
+  
+            $num = $i + 1;  
+  
+            $name =  
+                $enemy["first_name"] ?? "Unknown";  
+  
+            $username =  
+                !empty($enemy["username"])  
+                ? "@".$enemy["username"]  
+                : "-";  
+  
+            $text .=  
+"{$num}. 👤 {$name}  
+🆔 {$enemy["user_id"]}  
+👤 {$username}  
+  
+";  
+  
+        }  
+  
+    }  
+  
+    bot("editMessageText",[  
+        "chat_id"=>$chat_id,  
+        "message_id"=>$message_id,  
+        "parse_mode"=>"HTML",  
+        "text"=>$text,  
+  
+        "reply_markup"=>json_encode([  
+            "inline_keyboard"=>[  
+  
+                [  
+                    [  
+                        "text"=>"🔙 𝗕𝗔𝗖𝗞",  
+                        "callback_data"=>"panel_enemies",  
+                        "style"=>"danger"  
+                    ]  
+                ]  
+  
+            ]  
+        ])  
+    ]);  
+  
+    return;  
+}  
+
+/*
+====================
+TEXT DELETE
+====================
+*/
+
+if(strpos($data,"text_del_") === 0){
+
+    $id = str_replace(
+        "text_del_",
+        "",
+        $data
+    );
+
+    deleteEnemyText($id);
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✅ Deleted"
+    ]);
+
+    $texts = getEnemyTexts();
+
+    $msg =
+"『 📋 𝗧𝗘𝗫𝗧 𝗟𝗜𝗦𝗧 』
+
+";
+
+    $keyboard = [];
+
+    if(!$texts){
+
+        $msg .= "❌ No texts found.";
+
+    }else{
+
+        foreach($texts as $i=>$row){
+
+            $num = $i + 1;
+
+            $msg .=
+"{$num}. ".$row["text"]."\n\n";
+
+            $keyboard[] = [
+
+                [
+                    "text"=>"✏️ Edit ".$num,
+                    "callback_data"=>"text_edit_".$row["id"],
+                    "style"=>"primary"
+                ],
+
+                [
+                    "text"=>"🗑 Del ".$num,
+                    "callback_data"=>"text_del_".$row["id"],
+                    "style"=>"danger"
+                ]
+
+            ];
+        }
+    }
+
+    $keyboard[] = [
+
+        [
+            "text"=>"🔙 BACK",
+            "callback_data"=>"panel_texts",
+            "style"=>"danger"
+        ]
+
+    ];
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+        "text"=>$msg,
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>$keyboard
+        ])
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+TEXT EDIT
+====================
+*/
+
+if(strpos($data,"text_edit_") === 0){
+
+    $id = str_replace(
+        "text_edit_",
+        "",
+        $data
+    );
+
+    setAdminState(
+        $callback["from"]["id"],
+        "edit_text_".$id
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✏️ متن جدید رو بفرست"
+    ]);
+
+    bot("sendMessage",[
+        "chat_id"=>$chat_id,
+        "text"=>"✏️ متن جدید رو ارسال کن."
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+SPAM PANEL
+====================
+*/
+
+if($data == "panel_spam"){
+
+    showSpamPanel(
+        $chat_id,
+        $message_id
+    );
+
+    return;
+}
+
+
+switch($data){
+
+    case "spam_start":
+
+        setSchedulerStatus(1);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+
+
+    case "spam_stop":
+
+        setSchedulerStatus(0);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+
+
+    case "spam_delay_up":
+
+        $scheduler = getScheduler();
+
+        $delay = (int)(
+            $scheduler["delay"] ?? 60
+        );
+
+        $delay += 10;
+
+        setSchedulerDelay($delay);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+
+
+    case "spam_delay_down":
+
+        $scheduler = getScheduler();
+
+        $delay = (int)(
+            $scheduler["delay"] ?? 60
+        );
+
+        $delay -= 10;
+
+        if($delay < 60){
+            $delay = 60;
+        }
+
+        setSchedulerDelay($delay);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+
+
+    case "spam_delay_plus60":
+
+        $scheduler = getScheduler();
+
+        $delay = (int)(
+            $scheduler["delay"] ?? 60
+        );
+
+        $delay += 60;
+
+        setSchedulerDelay($delay);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+
+
+    case "spam_delay_minus60":
+
+        $scheduler = getScheduler();
+
+        $delay = (int)(
+            $scheduler["delay"] ?? 60
+        );
+
+        $delay -= 60;
+
+        if($delay < 60){
+            $delay = 60;
+        }
+
+        setSchedulerDelay($delay);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+}
+
+
+/*
+====================
+SPAM TEXT
+====================
+*/
+
+if($data == "spam_text"){
+
+    setAdminState(
+        $callback["from"]["id"],
+        "spam_text"
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✏️ Send text"
+    ]);
+
+    bot("sendMessage",[
+        "chat_id"=>$chat_id,
+        "text"=>"✏️ متن اسپم را ارسال کن."
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+SPAM TARGET
+====================
+*/
+
+if($data == "spam_target"){
+
+    setAdminState(
+        $callback["from"]["id"],
+        "spam_add_target"
+    );
+
+    setSpamChat($chat_id);
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"🎯 Select target"
+    ]);
+
+    bot("sendMessage",[
+        "chat_id"=>$chat_id,
+        "text"=>"🎯 روی پیام شخص موردنظر ریپلای کن و هر متنی بفرست."
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+CLEAR TARGET
+====================
+*/
+
+if($data == "spam_target_clear"){
+
+    setSchedulerTarget(
+        0,
+        "",
+        0
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✅ Target cleared"
+    ]);
+
+    showSpamPanel(
+        $chat_id,
+        $message_id
+    );
+
+    return;
+}
+
+/*
+====================
+SPAM TEXT STATE
+====================
+*/
+
+if(
+    getAdminState($message["from"]["id"] ?? 0)
+    == "spam_text"
+){
+
+    $text = trim(
+        $message["text"] ?? ""
+    );
+
+    if($text == ""){
+        return;
+    }
+
+    setSchedulerText(
+        $text
+    );
+
+    clearAdminState(
+        $message["from"]["id"]
+    );
+
+    bot("sendMessage",[
+        "chat_id"=>$message["chat"]["id"],
+        "text"=>"✅ متن اسپم ذخیره شد."
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+ADD TARGET
+====================
+*/
+
+if($data == "spam_add_target"){
+
+    setAdminState(
+        $callback["from"]["id"],
+        "spam_add_target"
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"🎯 Reply target message"
+    ]);
+
+    bot("sendMessage",[
+        "chat_id"=>$chat_id,
+        "text"=>
+"🎯 روی پیام شخص موردنظر ریپلای کن.
+
+بعد ارسال کن."
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+TARGET LIST
+====================
+*/
+
+if($data == "spam_targets_list"){
+
+    $targets = getSpamTargets();
+
+    $text = "『 👥 𝗧𝗔𝗥𝗚𝗘𝗧𝗦 』\n\n";
+
+    $keyboard = [];
+
+    if(!$targets){
+
+        $text .= "❌ No targets.";
+
+    }else{
+
+        foreach($targets as $i => $target){
+
+            $num = $i + 1;
+
+            $name = trim(
+                $target["first_name"] ?? ""
+            );
+
+            if($name == ""){
+                $name = "Unknown";
+            }
+
+            $username = trim(
+                $target["username"] ?? ""
+            );
+
+            if($username != ""){
+
+                if($username[0] != "@"){
+                    $username = "@".$username;
+                }
+
+                $usernameText = $username;
+
+            }else{
+
+                $usernameText = "❌ No username";
+            }
+
+            $user_id = $target["user_id"] ?? 0;
+
+            $text .=
+                "{$num}. 👤 {$name}\n".
+                "🔗 {$usernameText}\n".
+                "🆔 <code>{$user_id}</code>\n\n";
+
+            $keyboard[] = [
+
+                [
+                    "text"=>"🗑 Delete {$num}",
+                    "callback_data"=>"spam_target_delete_".$target["id"],
+                    "style"=>"danger"
+                ]
+
+            ];
+        }
+
+        $keyboard[] = [
+
+            [
+                "text"=>"🗑 CLEAR ALL",
+                "callback_data"=>"spam_target_clear_confirm",
+                "style"=>"danger"
+            ]
+
+        ];
+    }
+
+    $keyboard[] = [
+
+        [
+            "text"=>"🔙 BACK",
+            "callback_data"=>"panel_spam",
+            "style"=>"danger"
+        ]
+
+    ];
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+        "text"=>$text,
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>$keyboard
+        ])
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+DELETE TARGET
+====================
+*/
+
+if(strpos($data,"spam_target_delete_") === 0){
+
+    $id = str_replace(
+        "spam_target_delete_",
+        "",
+        $data
+    );
+
+    deleteSpamTarget($id);
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✅ Target deleted"
+    ]);
+
+    $targets = getSpamTargets();
+
+    $text = "『 👥 𝗧𝗔𝗥𝗚𝗘𝗧𝗦 』\n\n";
+
+    $keyboard = [];
+
+    if(!$targets){
+
+        $text .= "❌ No targets.";
+
+    }else{
+
+        foreach($targets as $i => $target){
+
+            $num = $i + 1;
+
+            $name = trim(
+                $target["first_name"] ?? ""
+            );
+
+            if($name == ""){
+                $name = "Unknown";
+            }
+
+            $username = trim(
+                $target["username"] ?? ""
+            );
+
+            if($username != ""){
+
+                if($username[0] != "@"){
+                    $username = "@".$username;
+                }
+
+            }else{
+
+                $username = "❌ No username";
+            }
+
+            $user_id = $target["user_id"] ?? 0;
+
+            $text .=
+                "{$num}. 👤 {$name}\n".
+                "🔗 {$username}\n".
+                "🆔 <code>{$user_id}</code>\n\n";
+
+            $keyboard[] = [
+
+                [
+                    "text"=>"🗑 Delete {$num}",
+                    "callback_data"=>"spam_target_delete_".$target["id"],
+                    "style"=>"danger"
+                ]
+
+            ];
+        }
+
+        $keyboard[] = [
+
+            [
+                "text"=>"🗑 CLEAR ALL",
+                "callback_data"=>"spam_target_clear_confirm",
+                "style"=>"danger"
+            ]
+
+        ];
+    }
+
+    $keyboard[] = [
+
+        [
+            "text"=>"🔙 BACK",
+            "callback_data"=>"panel_spam",
+            "style"=>"danger"
+        ]
+
+    ];
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+        "text"=>$text,
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>$keyboard
+        ])
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+CLEAR TARGETS
+====================
+*/
+
+if($data == "spam_target_clear_confirm"){
+
+    clearSpamTargets();
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✅ All targets cleared"
+    ]);
+
+    showSpamPanel(
+        $chat_id,
+        $message_id
+    );
+
+    return;
+}
