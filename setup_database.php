@@ -326,6 +326,28 @@ CREATE TABLE IF NOT EXISTS bot_tokens(
 
 /*
 ====================
+SAVED MEDIA (stickers + gifs, added with .سیو استیکر / .سیو گیف)
+type: 'sticker' or 'gif'. Numbering is positional within each type
+(1st saved sticker is #1, 1st saved gif is #1, in save order).
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS saved_media(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type TEXT,
+    file_id TEXT,
+    file_unique_id TEXT,
+    emoji TEXT,
+    added_by INTEGER,
+    created_at INTEGER
+)
+");
+
+$db->exec("CREATE INDEX IF NOT EXISTS idx_saved_media_type ON saved_media(type)");
+
+/*
+====================
 WEBHOOK UPDATE DEDUPLICATION
 ====================
 */

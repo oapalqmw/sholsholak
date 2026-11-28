@@ -926,6 +926,9 @@ function showCommandsMenu($chat_id, $message_id)
 <code>.admins</code>
 <code>.مدیران</code>
 
+<code>.deladmins</code>
+<code>.حذف مدیران</code>
+
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
 🤖 <b>توکن‌ها</b>
@@ -939,6 +942,9 @@ function showCommandsMenu($chat_id, $message_id)
 <code>.tokens</code>
 <code>.توکن ها</code>
 
+<code>.deltokens</code>
+<code>.حذف توکن ها</code>
+
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
 🔁 <b>اسپم</b>
@@ -948,6 +954,12 @@ function showCommandsMenu($chat_id, $message_id)
 
 <code>.spam enemy X TEXT</code>
 <code>.اسپم دشمن X TEXT</code>
+
+<code>.spam X استیکر N</code>
+<code>.اسپم X استیکر N</code>
+
+<code>.spam X گیف N</code>
+<code>.spam X متن N</code>
 
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
@@ -973,6 +985,34 @@ function showCommandsMenu($chat_id, $message_id)
 <code>.لیست متن‌ها</code>
 
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
+🎭 <b>استیکر و گیف</b>
+
+<code>.savesticker</code>
+<code>.سیو استیکر</code>
+
+<code>.savegif</code>
+<code>.سیو گیف</code>
+
+<code>.delsticker N</code>
+<code>.حذف استیکر N</code>
+
+<code>.delstickers</code>
+<code>.حذف استیکرها</code>
+
+<code>.delgif N</code>
+<code>.حذف گیف N</code>
+
+<code>.delgifs</code>
+<code>.حذف گیف‌ها</code>
+
+<code>.stickers</code>
+<code>.استیکرها</code>
+
+<code>.gifs</code>
+<code>.گیف‌ها</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
 ⚙️ <b>سیستم</b>
 
@@ -1069,6 +1109,25 @@ function deleteEnemyText($id)
   
   
   
+
+function getEnemyTextById($id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT *
+        FROM enemy_texts
+        WHERE id = ?
+        LIMIT 1
+    ");
+
+    $stmt->execute([
+        (int)$id
+    ]);
+
+    return $stmt->fetch(PDO::FETCH_ASSOC) ?: false;
+}
+
 function clearEnemyTexts()  
 {  
     global $db;  
@@ -1713,6 +1772,200 @@ function deleteAllBotTokens()
 }
 
 
+
+
+/*
+====================
+SAVED MEDIA (stickers + gifs)
+====================
+*/
+
+function saveMedia($type, $file_id, $file_unique_id, $emoji, $added_by)
+{
+    global $db;
+
+    try {
+        $stmt = $db->prepare("
+            INSERT INTO saved_media
+            (
+                type,
+                file_id,
+                file_unique_id,
+                emoji,
+                added_by,
+                created_at
+            )
+            VALUES
+            (
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                ?
+            )
+        ");
+
+        $stmt->execute([
+            $type,
+            $file_id,
+            $file_unique_id,
+            $emoji,
+            $added_by,
+            time()
+        ]);
+
+        return (int)$db->lastInsertId();
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+
+
+function getMediaByUniqueId($type, $uniqueId)
+{
+    if ($uniqueId === "") {
+        return false;
+    }
+
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT *
+        FROM saved_media
+        WHERE type = ? AND file_unique_id = ?
+        LIMIT 1
+    ");
+
+    $stmt->execute([
+        $type,
+        $uniqueId
+    ]);
+
+    return $stmt->fetch(PDO::FETCH_ASSOC) ?: false;
+}
+
+
+
+function getMediaByNumber($type, $num)
+{
+    // Positional numbering within the type: 1st saved sticker is #1,
+    // 1st saved gif is #1, in save order.
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT *
+        FROM saved_media
+        WHERE type = ?
+        ORDER BY id ASC
+        LIMIT 1 OFFSET ?
+    ");
+
+    $stmt->execute([
+        $type,
+        max(0, (int)$num - 1)
+    ]);
+
+    return $stmt->fetch(PDO::FETCH_ASSOC) ?: false;
+}
+
+
+
+function getMediaNumber($type, $id)
+{
+    // Position (1-based) of a saved row within its type.
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT COUNT(*)
+        FROM saved_media
+        WHERE type = ? AND id <= ?
+    ");
+
+    $stmt->execute([
+        $type,
+        (int)$id
+    ]);
+
+    return (int)$stmt->fetchColumn();
+}
+
+
+
+function getAllMedia($type)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT *
+        FROM saved_media
+        WHERE type = ?
+        ORDER BY id ASC
+    ");
+
+    $stmt->execute([
+        $type
+    ]);
+
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+
+
+function countMedia($type)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT COUNT(*)
+        FROM saved_media
+        WHERE type = ?
+    ");
+
+    $stmt->execute([
+        $type
+    ]);
+
+    return (int)$stmt->fetchColumn();
+}
+
+
+
+function deleteMedia($type, $id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM saved_media
+        WHERE type = ? AND id = ?
+    ");
+
+    $stmt->execute([
+        $type,
+        (int)$id
+    ]);
+
+    return $stmt->rowCount();
+}
+
+
+
+function deleteAllMedia($type)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM saved_media
+        WHERE type = ?
+    ");
+
+    $stmt->execute([
+        $type
+    ]);
+
+    return $stmt->rowCount();
+}
 
 function validateBotToken($token)
 {

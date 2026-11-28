@@ -1396,125 +1396,322 @@ if ($text == ".tokens" || $text == ".توکن ها" || $text == ".توکن‌ه�
 
 /*
 ====================
-INSTALL ATTACKERS (owner only)
+SAVE STICKER (admin, reply to a sticker)
 ====================
-
-Promotes the relay token bots to full admins in the current group,
-one by one, with a live progress message (loading bar + %).
-
-Note: the Bot API cannot invite a bot into a group on its own —
-a bot that is not a member yet must be added by a human first.
-Here we promote the bots that are already members. The main bot
-itself must be a full admin with promote rights, or promoting fails.
 */
 
-if ($text == ".installattackers" || $text == ".نصب اتکر") {
+if ($text == ".savesticker" || $text == ".سیو استیکر") {
 
-    if (!isOwner($message["from"]["id"] ?? 0)) {
-        adminMessage($chat_id, "❌ فقط اونر می‌تونه اتکرها رو نصب کنه.");
-        return;
-    }
+    $sticker = $message["reply_to_message"]["sticker"] ?? null;
 
-    $chatType = $message["chat"]["type"] ?? "private";
-    if ($chatType !== "group" && $chatType !== "supergroup") {
-        adminMessage($chat_id, "❌ این دستور فقط توی گروه کار می‌کنه.");
-        return;
-    }
-
-    $tokens = getBotTokens();
-
-    if (!$tokens) {
+    if (empty($sticker["file_id"])) {
         adminMessage(
             $chat_id,
-            "❌ هنوز توکنی ست نشده.\n\nاول با .settoken توکن ست کن."
+            "❌ روی یه استیکر ریپلای کن.\n\nمثال: روی استیکر ریپلای کن و .سیو استیکر رو بفرست."
         );
         return;
     }
 
-    $total = count($tokens);
+    $existing = getMediaByUniqueId("sticker", $sticker["file_unique_id"] ?? "");
 
-    $progress = bot("sendMessage", [
-        "chat_id" => $chat_id,
-        "text" => "⏳ درحال نصب اتکرها...\n[░░░░░░░░░░] 0%"
-    ]);
-
-    $progressId = $progress["result"]["message_id"] ?? 0;
-    $lines = [];
-    $done = 0;
-    $aborted = false;
-
-    foreach ($tokens as $relayToken) {
-
-        $botId = (int)$relayToken["bot_id"];
-        $botName = !empty($relayToken["bot_username"])
-            ? "@" . $relayToken["bot_username"]
-            : ("bot " . $botId);
-
-        // Is the bot a member of this group?
-        $member = bot("getChatMember", [
-            "chat_id" => $chat_id,
-            "user_id" => $botId
-        ]);
-
-        $status = $member["result"]["status"] ?? "";
-
-        if (empty($member["ok"]) || $status === "left" || $status === "kicked") {
-            $lines[] = "❌ {$botName} توی گروه نیست — دستی اضافه‌اش کن.";
-        } elseif ($status === "administrator" || $status === "creator") {
-            $lines[] = "✅ {$botName} قبلاً ادمین بود.";
-        } else {
-            $promoted = bot("promoteChatMember", [
-                "chat_id" => $chat_id,
-                "user_id" => $botId,
-                "is_anonymous" => false,
-                "can_manage_chat" => true,
-                "can_change_info" => true,
-                "can_post_messages" => true,
-                "can_delete_messages" => true,
-                "can_invite_users" => true,
-                "can_restrict_members" => true,
-                "can_pin_messages" => true,
-                "can_promote_members" => true,
-                "can_manage_video_chats" => true,
-                "can_manage_topics" => true
-            ]);
-
-            if (!empty($promoted["ok"])) {
-                $lines[] = "✅ {$botName} نصب و ادمین شد.";
-            } else {
-                $desc = $promoted["description"] ?? "خطای نامشخص";
-                $lines[] = "❌ {$botName} نشد: {$desc}";
-                if (stripos($desc, "right") !== false || stripos($desc, "admin") !== false) {
-                    $lines[] = "⚠️ بات اصلی باید توی گروه فول ادمین باشه (با دسترسی promote).";
-                    $aborted = true;
-                }
-            }
-        }
-
-        $done++;
-
-        $pct = (int)round($done / $total * 100);
-        $filled = (int)round($pct / 10);
-        $bar = str_repeat("█", $filled) . str_repeat("░", 10 - $filled);
-        $title = $aborted
-            ? "⛔ نصب ناتموم موند."
-            : (($done >= $total) ? "✅ نصب اتکرها تموم شد." : "⏳ درحال نصب اتکرها...");
-
-        if ($progressId) {
-            bot("editMessageText", [
-                "chat_id" => $chat_id,
-                "message_id" => $progressId,
-                "text" => "{$title}\n[{$bar}] {$pct}%\n\n" . implode("\n", $lines)
-            ]);
-        }
-
-        if ($aborted) {
-            break;
-        }
-        if ($done < $total) {
-            sleep(1);
-        }
+    if ($existing) {
+        $existingNum = getMediaNumber("sticker", $existing["id"]);
+        adminMessage(
+            $chat_id,
+            "⚠️ این استیکر قبلاً سیو شده.\n\n🎭 شماره: {$existingNum}"
+        );
+        return;
     }
+
+    $id = saveMedia(
+        "sticker",
+        $sticker["file_id"],
+        $sticker["file_unique_id"] ?? "",
+        $sticker["emoji"] ?? "",
+        $message["from"]["id"]
+    );
+
+    if (!$id) {
+        adminMessage($chat_id, "❌ سیو نشد، دوباره تلاش کن.");
+        return;
+    }
+
+    $num = countMedia("sticker");
+
+    adminMessage(
+        $chat_id,
+        "✅ استیکر {$num} سیو شد."
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+SAVE GIF (admin, reply to a gif/animation)
+====================
+*/
+
+if ($text == ".savegif" || $text == ".سیو گیف") {
+
+    $gif = $message["reply_to_message"]["animation"] ?? null;
+
+    if (empty($gif["file_id"])) {
+        adminMessage(
+            $chat_id,
+            "❌ روی یه گیف ریپلای کن.\n\nمثال: روی گیف ریپلای کن و .سیو گیف رو بفرست."
+        );
+        return;
+    }
+
+    $existing = getMediaByUniqueId("gif", $gif["file_unique_id"] ?? "");
+
+    if ($existing) {
+        $existingNum = getMediaNumber("gif", $existing["id"]);
+        adminMessage(
+            $chat_id,
+            "⚠️ این گیف قبلاً سیو شده.\n\n🎞️ شماره: {$existingNum}"
+        );
+        return;
+    }
+
+    $id = saveMedia(
+        "gif",
+        $gif["file_id"],
+        $gif["file_unique_id"] ?? "",
+        "",
+        $message["from"]["id"]
+    );
+
+    if (!$id) {
+        adminMessage($chat_id, "❌ سیو نشد، دوباره تلاش کن.");
+        return;
+    }
+
+    $num = countMedia("gif");
+
+    adminMessage(
+        $chat_id,
+        "✅ گیف {$num} سیو شد."
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE ALL STICKERS (admin)
+====================
+*/
+
+if ($text == ".delstickers" || $text == ".حذف استیکرها" || $text == ".حذف استیکر ها") {
+
+    $deleted = deleteAllMedia("sticker");
+
+    adminMessage(
+        $chat_id,
+        "✅ همه استیکرها حذف شدند.\n\n🗑️ تعداد: {$deleted}"
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE STICKER (admin, by number)
+====================
+*/
+
+if (
+    str_starts_with($text, ".delsticker ") ||
+    str_starts_with($text, ".حذف استیکر ")
+) {
+
+    if (str_starts_with($text, ".delsticker")) {
+        $num = trim(substr($text, strlen(".delsticker")));
+    } else {
+        $num = trim(substr($text, strlen(".حذف استیکر")));
+    }
+
+    if (!is_numeric($num)) {
+        adminMessage(
+            $chat_id,
+            "❌ شماره استیکر رو بده.\n\nمثال:\n.delsticker 1"
+        );
+        return;
+    }
+
+    $row = getMediaByNumber("sticker", (int)$num);
+
+    if (!$row) {
+        adminMessage(
+            $chat_id,
+            "❌ استیکری با این شماره نیست."
+        );
+        return;
+    }
+
+    deleteMedia("sticker", (int)$row["id"]);
+
+    adminMessage(
+        $chat_id,
+        "✅ استیکر {$num} حذف شد."
+    );
+
+    return;
+}
+
+if ($text == ".delsticker" || $text == ".حذف استیکر") {
+    adminMessage(
+        $chat_id,
+        "❌ شماره استیکر رو بده.\n\nمثال:\n.delsticker 1"
+    );
+    return;
+}
+
+
+
+/*
+====================
+DELETE ALL GIFS (admin)
+====================
+*/
+
+if ($text == ".delgifs" || $text == ".حذف گیف‌ها" || $text == ".حذف گیف ها") {
+
+    $deleted = deleteAllMedia("gif");
+
+    adminMessage(
+        $chat_id,
+        "✅ همه گیف‌ها حذف شدند.\n\n🗑️ تعداد: {$deleted}"
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE GIF (admin, by number)
+====================
+*/
+
+if (
+    str_starts_with($text, ".delgif ") ||
+    str_starts_with($text, ".حذف گیف ")
+) {
+
+    if (str_starts_with($text, ".delgif")) {
+        $num = trim(substr($text, strlen(".delgif")));
+    } else {
+        $num = trim(substr($text, strlen(".حذف گیف")));
+    }
+
+    if (!is_numeric($num)) {
+        adminMessage(
+            $chat_id,
+            "❌ شماره گیف رو بده.\n\nمثال:\n.delgif 1"
+        );
+        return;
+    }
+
+    $row = getMediaByNumber("gif", (int)$num);
+
+    if (!$row) {
+        adminMessage(
+            $chat_id,
+            "❌ گیفی با این شماره نیست."
+        );
+        return;
+    }
+
+    deleteMedia("gif", (int)$row["id"]);
+
+    adminMessage(
+        $chat_id,
+        "✅ گیف {$num} حذف شد."
+    );
+
+    return;
+}
+
+if ($text == ".delgif" || $text == ".حذف گیف") {
+    adminMessage(
+        $chat_id,
+        "❌ شماره گیف رو بده.\n\nمثال:\n.delgif 1"
+    );
+    return;
+}
+
+
+
+/*
+====================
+LIST STICKERS (admin)
+====================
+*/
+
+if ($text == ".stickers" || $text == ".استیکرها") {
+
+    $items = getAllMedia("sticker");
+
+    if (!$items) {
+        adminMessage(
+            $chat_id,
+            "🎭 هنوز استیکری سیو نشده.\n\nروی یه استیکر ریپلای کن و .سیو استیکر رو بفرست."
+        );
+        return;
+    }
+
+    $lines = [];
+    foreach ($items as $i => $row) {
+        $lines[] = ($i + 1) . ". " . (!empty($row["emoji"]) ? $row["emoji"] . " " : "") . "استیکر";
+    }
+
+    adminMessage(
+        $chat_id,
+        "🎭 استیکرها (" . count($items) . "):\n\n" . implode("\n", $lines)
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+LIST GIFS (admin)
+====================
+*/
+
+if ($text == ".gifs" || $text == ".گیف‌ها") {
+
+    $items = getAllMedia("gif");
+
+    if (!$items) {
+        adminMessage(
+            $chat_id,
+            "🎞️ هنوز گیفی سیو نشده.\n\nروی یه گیف ریپلای کن و .سیو گیف رو بفرست."
+        );
+        return;
+    }
+
+    $lines = [];
+    foreach ($items as $i => $row) {
+        $lines[] = ($i + 1) . ". گیف";
+    }
+
+    adminMessage(
+        $chat_id,
+        "🎞️ گیف‌ها (" . count($items) . "):\n\n" . implode("\n", $lines)
+    );
 
     return;
 }
@@ -1604,7 +1801,7 @@ if(
 
         adminMessage(
             $chat_id,
-            "❌ مثال:\n.spam 20 hi\n.spam enemy 20 hi"
+            "❌ مثال:\n.spam 20 hi\n.spam enemy 20 hi\n.spam 10 استیکر 1\n.spam 10 گیف 1\n.spam 10 متن 1"
         );
 
         return;
@@ -1622,6 +1819,67 @@ if(
 
     /*
     ====================
+    SEND MODES: text / saved sticker / saved gif / saved text
+    ====================
+
+    .spam 10 استیکر 1  -> reply saved sticker #1 to the target
+    .spam 10 گیف 1     -> reply saved gif #1 to the target
+    .spam 10 متن 1     -> reply saved enemy text #1 to the target
+    (all three need a reply to the target message)
+    */
+
+    $sendMode = "text";
+    $mediaFileId = null;
+    $mediaNum = 0;
+    $savedText = "";
+
+    if (preg_match('/^(استیکر|sticker)\s+(\d+)$/u', $spamText, $m)) {
+        $sendMode = "sticker";
+        $mediaNum = (int)$m[2];
+    } elseif (preg_match('/^(گیف|gif)\s+(\d+)$/u', $spamText, $m)) {
+        $sendMode = "gif";
+        $mediaNum = (int)$m[2];
+    } elseif (preg_match('/^(متن|text)\s+(\d+)$/u', $spamText, $m)) {
+        $sendMode = "savedtext";
+        $mediaNum = (int)$m[2];
+    }
+
+    if ($sendMode !== "text") {
+
+        if (!isset($message["reply_to_message"])) {
+            adminMessage(
+                $chat_id,
+                "❌ برای اسپم استیکر/گیف/متن روی پیام شخص ریپلای کن."
+            );
+            return;
+        }
+
+        if ($sendMode === "sticker" || $sendMode === "gif") {
+            $mediaRow = getMediaByNumber($sendMode, $mediaNum);
+            if (!$mediaRow) {
+                adminMessage(
+                    $chat_id,
+                    "❌ " . ($sendMode === "sticker" ? "استیکری" : "گیفی") . " با این شماره نیست."
+                );
+                return;
+            }
+            $mediaFileId = $mediaRow["file_id"];
+        } else {
+            $textRow = getEnemyTextById($mediaNum);
+            if (!$textRow) {
+                adminMessage(
+                    $chat_id,
+                    "❌ متنی با این شماره نیست."
+                );
+                return;
+            }
+            $savedText = $textRow["text"];
+        }
+    }
+
+
+    /*
+    ====================
     PRESERVE MENTIONS (text_mention / mention)
     ====================
 
@@ -1635,13 +1893,18 @@ if(
     - HTML برمی‌گردونه + flag استفاده از parse_mode
     */
 
-    $fullText    = $message["text"] ?? "";
-    $rawEntities = $message["entities"] ?? [];
+    $spamFinal = "";
+    $useHtml = false;
 
-    $extracted = messageSubstringToHtml($fullText, $rawEntities, $spamText);
+    if ($sendMode === "text") {
+        $fullText    = $message["text"] ?? "";
+        $rawEntities = $message["entities"] ?? [];
 
-    $spamFinal = $extracted["html"];
-    $useHtml   = $extracted["useHtml"];
+        $extracted = messageSubstringToHtml($fullText, $rawEntities, $spamText);
+
+        $spamFinal = $extracted["html"];
+        $useHtml   = $extracted["useHtml"];
+    }
 
 
     /*
@@ -1653,7 +1916,7 @@ if(
     $replyTo = null;
 
 
-    if($enemyMode){
+    if($enemyMode || $sendMode !== "text"){
 
         $replyTo =
             $message["reply_to_message"]["message_id"];
@@ -1726,23 +1989,49 @@ if(
                 break 2;
             }
 
-            $data = [
-                "chat_id" => $chat_id,
-                "text" => $spamFinal
-            ];
+            if ($sendMode === "sticker") {
+                $sendMethod = "sendSticker";
+                $data = [
+                    "chat_id" => $chat_id,
+                    "sticker" => $mediaFileId,
+                    "reply_to_message_id" => $replyTo
+                ];
+            } elseif ($sendMode === "gif") {
+                $sendMethod = "sendAnimation";
+                $data = [
+                    "chat_id" => $chat_id,
+                    "animation" => $mediaFileId,
+                    "reply_to_message_id" => $replyTo
+                ];
+            } elseif ($sendMode === "savedtext") {
+                $sendMethod = "sendMessage";
+                $data = [
+                    "chat_id" => $chat_id,
+                    "text" => $savedText,
+                    "parse_mode" => "HTML",
+                    "disable_web_page_preview" => true,
+                    "reply_to_message_id" => $replyTo
+                ];
+            } else {
+                $sendMethod = "sendMessage";
+                $data = [
+                    "chat_id" => $chat_id,
+                    "text" => $spamFinal
+                ];
 
-            if ($useHtml) {
-                $data["parse_mode"]              = "HTML";
-                $data["disable_web_page_preview"] = true;
-            }
+                if ($useHtml) {
+                    $data["parse_mode"]              = "HTML";
+                    $data["disable_web_page_preview"] = true;
+                }
 
-            if ($replyTo !== null) {
-                $data["reply_to_message_id"] = $replyTo;
+                if ($replyTo !== null) {
+                    $data["reply_to_message_id"] = $replyTo;
+                }
             }
 
             $sendResult = ($sender === null)
-                ? bot("sendMessage", $data)
-                : botWithToken($sender["token"], "sendMessage", $data);
+                ? bot($sendMethod, $data)
+                : botWithToken($sender["token"], $sendMethod, $data);
 
             if (!empty($sendResult["ok"])) {
                 $sentPerSender[$senderIndex]++;
@@ -1764,9 +2053,18 @@ if(
         $reportLines[] = $senderNames[$idx] . ": " . $sent;
     }
 
+    $modeLabel = "";
+    if ($sendMode === "sticker") {
+        $modeLabel = "\n🎭 استیکر {$mediaNum}";
+    } elseif ($sendMode === "gif") {
+        $modeLabel = "\n🎞️ گیف {$mediaNum}";
+    } elseif ($sendMode === "savedtext") {
+        $modeLabel = "\n📝 متن {$mediaNum}";
+    }
+
     adminMessage(
         $message["from"]["id"],
-        "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):\n" . implode("\n", $reportLines)
+        "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):{$modeLabel}\n" . implode("\n", $reportLines)
     );
 
 
