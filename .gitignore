@@ -1,0 +1,12 @@
+# SQLite database and runtime state (created on Railway at startup)
+attack.db
+attack.db-journal
+*.db-journal
+operation.stop
+operation.lock
+
+# Local secrets - never commit
+.env
+
+# Logs
+*.log
