@@ -30,6 +30,13 @@
     overflow-x:hidden;
     min-height:100vh;
   }
+  /* Home background: angel + eclipse, matched to the loader's castle
+     with the same dark-purple treatment so the two screens feel like
+     one app, not two random pictures. */
+  .bg{position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:url("home-bg.jpg") center top/cover no-repeat;}
+  .bg::after{content:"";position:absolute;inset:0;
+    background:linear-gradient(180deg,rgba(21,8,38,.68) 0%,rgba(21,8,38,.80) 55%,rgba(21,8,38,.92) 100%);}
   body::before,body::after{
     content:"";position:fixed;border-radius:50%;filter:blur(90px);opacity:.5;pointer-events:none;z-index:0;
   }
@@ -40,7 +47,9 @@
   /* ---------- loader ---------- */
   #loader{
     position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
-    background:radial-gradient(ellipse at 50% 30%,#2a1155 0%,var(--bg) 70%);
+    background:
+      linear-gradient(rgba(21,8,38,.45),rgba(21,8,38,.72)),
+      url("loading-bg.jpg") center/cover no-repeat;
     transition:opacity .6s ease,visibility .6s;
   }
   #loader.hide{opacity:0;visibility:hidden}
@@ -244,6 +253,7 @@
 </style>
 </head>
 <body>
+<div class="bg"></div>
 
 <!-- loading -->
 <div id="loader">
@@ -551,7 +561,7 @@
     renderProfile();
     var started = Date.now();
     function reveal(){
-      var wait = Math.max(0, 700 - (Date.now() - started));
+      var wait = Math.max(0, 10000 - (Date.now() - started));
       setTimeout(function(){
         $("loader").classList.add("hide");
         $("app").classList.add("show");
