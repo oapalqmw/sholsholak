@@ -53,14 +53,14 @@
     transition:opacity .6s ease,visibility .6s;
   }
   #loader.hide{opacity:0;visibility:hidden}
-  .loader-logo{
-    font-size:52px;font-weight:900;letter-spacing:6px;
-    background:linear-gradient(135deg,#e9d5ff,#a855f7,#d8b4fe);
-    -webkit-background-clip:text;background-clip:text;color:transparent;
+  /* The logo is bright purple on pure black — mix-blend-mode:screen
+     makes the black transparent so it floats on the castle bg. */
+  .loader-logo-img{
+    width:270px;max-width:78vw;height:auto;mix-blend-mode:screen;
     filter:drop-shadow(0 0 22px rgba(168,85,247,.8));
     animation:logoPulse 1.6s ease-in-out infinite;
   }
-  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 14px rgba(168,85,247,.6))}50%{transform:scale(1.06);filter:drop-shadow(0 0 30px rgba(168,85,247,1))}}
+  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 14px rgba(168,85,247,.6))}50%{transform:scale(1.05);filter:drop-shadow(0 0 30px rgba(168,85,247,1))}}
   .loader-ring{width:54px;height:54px;border-radius:50%;border:3px solid rgba(168,85,247,.2);border-top-color:var(--violet-light);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   .loader-bar{width:180px;height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
@@ -80,7 +80,8 @@
     backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
     border-bottom:1px solid rgba(168,85,247,.18);
   }
-  .profile{display:flex;align-items:center;gap:10px;min-width:0}
+  .profile{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
+  .profile:active{opacity:.75}
   .avatar{
     width:44px;height:44px;border-radius:50%;flex-shrink:0;
     display:flex;align-items:center;justify-content:center;
@@ -114,14 +115,12 @@
   .hamburger.open span:nth-child(3){transform:translateY(-7.5px) rotate(-45deg)}
 
   main{padding:18px 16px calc(28px + env(safe-area-inset-bottom))}
-  .hero{margin:6px 2px 20px;animation:fadeUp .6s ease both}
-  .hero h1{
-    font-size:30px;font-weight:900;letter-spacing:2px;
-    background:linear-gradient(135deg,#f3e8ff,#a855f7 55%,#d8b4fe);
-    -webkit-background-clip:text;background-clip:text;color:transparent;
+  .hero{margin:6px 2px 20px;animation:fadeUp .6s ease both;text-align:center}
+  .hero-logo{
+    width:300px;max-width:84vw;height:auto;mix-blend-mode:screen;
     filter:drop-shadow(0 0 18px rgba(168,85,247,.5));
   }
-  .hero p{color:var(--muted);font-size:14px;margin-top:6px;line-height:1.8}
+  .hero p{color:var(--muted);font-size:14px;margin-top:10px;line-height:1.8}
   .hero p b{color:var(--neon)}
 
   /* ---------- live stats strip ---------- */
@@ -166,6 +165,114 @@
   .cmd-desc{font-size:13px;color:var(--muted);text-align:left}
   @keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 
+  /* ---------- section pages ---------- */
+  .back-btn{
+    display:inline-flex;align-items:center;gap:6px;cursor:pointer;
+    padding:9px 15px;border-radius:99px;margin-bottom:16px;
+    background:var(--card);border:1px solid var(--card-border);
+    color:var(--neon);font-size:14px;font-weight:700;font-family:inherit;
+    transition:transform .12s ease;
+  }
+  .back-btn:active{transform:scale(.95)}
+  .section-head{margin:0 2px 18px;animation:fadeUp .5s ease both}
+  .section-head h1{font-size:24px;font-weight:900}
+  .section-head p{color:var(--muted);font-size:13.5px;margin-top:5px;line-height:1.8}
+  .manage{
+    background:var(--card);border:1px solid var(--card-border);
+    border-radius:var(--radius);padding:16px;
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    box-shadow:0 8px 28px rgba(0,0,0,.35);
+    margin-bottom:22px;animation:fadeUp .6s .08s ease both;
+  }
+  .manage h3{font-size:15px;font-weight:800;color:var(--neon);margin-bottom:12px}
+  .manage label{display:block;font-size:13px;color:var(--neon);font-weight:700;margin:0 2px 7px}
+  .manage input,.manage textarea{
+    width:100%;padding:13px 14px;border-radius:13px;font-size:15px;font-family:inherit;
+    color:var(--text);background:rgba(255,255,255,.07);
+    border:1px solid rgba(168,85,247,.35);
+    transition:border-color .2s,box-shadow .2s;
+  }
+  .manage input:focus,.manage textarea:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(168,85,247,.28)}
+  .manage textarea{min-height:90px;resize:vertical}
+  .manage .field{margin-bottom:12px}
+  .btn-primary{
+    width:100%;margin-top:6px;padding:14px;border:none;border-radius:14px;cursor:pointer;
+    font-size:16px;font-weight:800;font-family:inherit;color:#fff;
+    background:linear-gradient(135deg,#7e22ce,#a855f7);
+    box-shadow:0 6px 22px rgba(168,85,247,.5);
+    transition:transform .12s ease,filter .2s;
+  }
+  .btn-primary:active{transform:scale(.97);filter:brightness(1.15)}
+  .btn-primary:disabled{opacity:.5}
+  .btn-ghost{
+    width:100%;margin-top:9px;padding:12px;border-radius:14px;cursor:pointer;
+    font-size:14px;font-weight:700;font-family:inherit;color:var(--muted);
+    background:transparent;border:1px solid rgba(255,255,255,.14);
+    transition:transform .12s ease;
+  }
+  .btn-ghost:active{transform:scale(.97)}
+
+  /* ---------- list rows (with delete) ---------- */
+  .list-head{font-size:13px;color:var(--neon);font-weight:800;margin:14px 2px 8px}
+  .list-row{
+    display:flex;align-items:center;gap:11px;
+    padding:11px 12px;border-radius:14px;margin-bottom:8px;
+    background:rgba(255,255,255,.045);border:1px solid rgba(168,85,247,.2);
+  }
+  .lr-avatar{
+    width:38px;height:38px;border-radius:50%;flex-shrink:0;position:relative;overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+    font-size:16px;font-weight:800;color:#fff;
+    background:linear-gradient(135deg,#7e22ce,#a855f7);
+  }
+  .lr-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .lr-main{flex:1;min-width:0}
+  .lr-name{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lr-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr;text-align:right}
+  .lr-del{
+    flex-shrink:0;cursor:pointer;padding:7px 11px;border-radius:99px;
+    background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.4);
+    color:var(--danger);font-size:12px;font-weight:700;font-family:inherit;
+    transition:transform .12s ease;
+  }
+  .lr-del:active{transform:scale(.93)}
+  .list-empty{color:var(--muted);font-size:13px;padding:6px 2px}
+
+  /* ---------- token loading box ---------- */
+  .token-box{
+    margin-top:14px;border-radius:14px;overflow:hidden;
+    background:rgba(126,34,206,.12);border:1px solid rgba(168,85,247,.4);
+    box-shadow:0 0 24px rgba(168,85,247,.18) inset;
+  }
+  .token-box-head{
+    padding:10px 14px;font-size:13px;font-weight:800;color:var(--neon);
+    border-bottom:1px solid rgba(168,85,247,.25);
+    display:flex;align-items:center;gap:8px;
+  }
+  .token-row{
+    display:flex;align-items:center;gap:11px;padding:11px 12px;
+    border-bottom:1px solid rgba(255,255,255,.06);
+  }
+  .token-row:last-child{border-bottom:none}
+  .token-row.err .lr-name{color:var(--danger)}
+  .tk-spin{
+    width:20px;height:20px;flex-shrink:0;border-radius:50%;
+    border:2.5px solid rgba(168,85,247,.25);border-top-color:var(--violet-light);
+    animation:spin .8s linear infinite;
+  }
+  .tk-ico{font-size:17px;flex-shrink:0}
+
+  /* ---------- permission toggles ---------- */
+  .perm-grid{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+  .perm-chip{
+    cursor:pointer;padding:7px 12px;border-radius:99px;font-size:12.5px;font-weight:700;font-family:inherit;
+    border:1px solid;transition:transform .12s ease;
+  }
+  .perm-chip:active{transform:scale(.93)}
+  .perm-chip.on{background:rgba(74,222,128,.13);border-color:rgba(74,222,128,.45);color:var(--green)}
+  .perm-chip.off{background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.4);color:var(--danger)}
+  .perm-note{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.7}
+
   /* ---------- drawer ---------- */
   #overlay{
     position:fixed;inset:0;z-index:40;background:rgba(10,4,20,.6);
@@ -200,55 +307,50 @@
   }
   .menu-item:active{transform:scale(.97);background:rgba(168,85,247,.2)}
   .menu-item .mi-ico{font-size:19px}
+  .menu-item .mi-chev{margin-inline-start:auto;color:var(--muted);font-size:16px}
   .menu-item.locked{opacity:.45}
   .menu-item small{display:block;font-size:11.5px;color:var(--muted);font-weight:400;margin-top:2px}
 
-  /* ---------- form sheet ---------- */
-  #sheet{
-    position:fixed;left:0;right:0;bottom:0;z-index:60;
+  /* ---------- profile modal (Telegram-style) ---------- */
+  #profileModal{
+    position:fixed;inset:0;z-index:70;display:flex;align-items:flex-end;justify-content:center;
+    background:rgba(10,4,20,.65);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);
+    opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s;
+  }
+  #profileModal.show{opacity:1;visibility:visible}
+  .pm-card{
+    width:100%;max-width:480px;max-height:86vh;overflow-y:auto;
     background:linear-gradient(180deg,#251249,#180b2e);
     border:1px solid rgba(168,85,247,.35);border-bottom:none;
-    border-radius:24px 24px 0 0;
+    border-radius:26px 26px 0 0;
     box-shadow:0 -14px 44px rgba(0,0,0,.6);
-    padding:20px 18px calc(22px + env(safe-area-inset-bottom));
-    transform:translateY(105%);transition:transform .38s cubic-bezier(.32,.9,.35,1);
-    max-height:82vh;overflow-y:auto;
+    padding:26px 22px calc(24px + env(safe-area-inset-bottom));
+    text-align:center;
+    transform:translateY(40px);transition:transform .35s cubic-bezier(.32,.9,.35,1);
   }
-  #sheet.open{transform:none}
-  #sheet h3{font-size:18px;font-weight:900;margin-bottom:4px}
-  #sheet .sheet-sub{color:var(--muted);font-size:13px;margin-bottom:16px;line-height:1.7}
-  #sheet label{display:block;font-size:13px;color:var(--neon);font-weight:700;margin:0 2px 7px}
-  #sheet input,#sheet textarea{
-    width:100%;padding:13px 14px;border-radius:13px;font-size:15px;font-family:inherit;
-    color:var(--text);background:rgba(255,255,255,.07);
-    border:1px solid rgba(168,85,247,.35);
-    transition:border-color .2s,box-shadow .2s;
-  }
-  #sheet input:focus,#sheet textarea:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(168,85,247,.28)}
-  #sheet textarea{min-height:90px;resize:vertical}
-  .btn-primary{
-    width:100%;margin-top:16px;padding:14px;border:none;border-radius:14px;cursor:pointer;
-    font-size:16px;font-weight:800;font-family:inherit;color:#fff;
+  #profileModal.show .pm-card{transform:none}
+  .pm-avatar{
+    width:96px;height:96px;border-radius:50%;margin:0 auto 14px;position:relative;overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+    font-size:40px;font-weight:800;color:#fff;
     background:linear-gradient(135deg,#7e22ce,#a855f7);
-    box-shadow:0 6px 22px rgba(168,85,247,.5);
-    transition:transform .12s ease,filter .2s;
+    border:3px solid rgba(216,180,254,.8);
+    box-shadow:0 0 34px rgba(168,85,247,.6);
   }
-  .btn-primary:active{transform:scale(.97);filter:brightness(1.15)}
-  .btn-primary:disabled{opacity:.5}
-  .btn-ghost{
-    width:100%;margin-top:9px;padding:12px;border-radius:14px;cursor:pointer;
-    font-size:14px;font-weight:700;font-family:inherit;color:var(--muted);
-    background:transparent;border:1px solid rgba(255,255,255,.14);
-    transition:transform .12s ease;
+  .pm-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .pm-name{font-size:21px;font-weight:900}
+  .pm-role{margin-top:8px}
+  .pm-rows{margin-top:20px;text-align:right}
+  .pm-row{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:13px 14px;border-radius:14px;margin-bottom:8px;cursor:pointer;
+    background:rgba(255,255,255,.045);border:1px solid rgba(168,85,247,.2);
+    transition:background .15s ease;
   }
-  .btn-ghost:active{transform:scale(.97)}
-  .mini-list{margin-top:16px}
-  .mini-list h4{font-size:13px;color:var(--neon);margin-bottom:8px}
-  .mini-chip{
-    display:inline-block;margin:0 0 6px 6px;padding:6px 11px;border-radius:99px;
-    font-size:12.5px;background:rgba(168,85,247,.16);border:1px solid rgba(168,85,247,.35);
-  }
-  .mini-empty{color:var(--muted);font-size:12.5px}
+  .pm-row:active{background:rgba(168,85,247,.16)}
+  .pm-row span{font-size:13px;color:var(--muted)}
+  .pm-row b{font-size:14px;direction:ltr;unicode-bidi:plaintext}
+  .pm-row .pm-copy{font-size:12px;color:var(--neon)}
 
   /* ---------- toast ---------- */
   #toast{
@@ -270,7 +372,7 @@
 
 <!-- loading -->
 <div id="loader">
-  <div class="loader-logo">TEROR</div>
+  <img src="logo.jpg" class="loader-logo-img" alt="TEROR">
   <div class="loader-ring"></div>
   <div class="loader-bar"><i></i></div>
   <div class="loader-text">در حال بارگذاری مینی اپ...</div>
@@ -280,7 +382,7 @@
 <div id="app">
   <header>
     <button class="hamburger" id="hamburger" aria-label="منو"><span></span><span></span><span></span></button>
-    <div class="profile">
+    <div class="profile" id="profileBox">
       <div class="profile-meta">
         <div class="profile-name" id="profileName">...</div>
         <div class="profile-sub" id="profileSub"></div>
@@ -291,12 +393,28 @@
   </header>
 
   <main>
-    <div class="hero">
-      <h1>TEROR</h1>
-      <p>ربات اتکر گروه 😈 — روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
+    <!-- home view -->
+    <div id="view-home">
+      <div class="hero">
+        <img src="logo.jpg" class="hero-logo" alt="TEROR">
+        <p>ربات اتکر گروه 😈 — روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
+      </div>
+      <div class="stats" id="stats" style="display:none"></div>
+      <div id="commands"></div>
     </div>
-    <div class="stats" id="stats" style="display:none"></div>
-    <div id="commands"></div>
+    <!-- section view -->
+    <div id="view-section" style="display:none">
+      <button class="back-btn" id="backBtn">› بازگشت</button>
+      <div class="section-head">
+        <h1 id="secTitle"></h1>
+        <p id="secSub"></p>
+      </div>
+      <div class="cmd-group">
+        <h2>دستورات این بخش</h2>
+        <div class="cmd-card" id="secCmds"></div>
+      </div>
+      <div id="secManage"></div>
+    </div>
   </main>
 </div>
 
@@ -304,22 +422,23 @@
 <div id="overlay"></div>
 <aside id="drawer">
   <h2>☰ منو</h2>
-  <p class="drawer-sub">اضافه کردن دستی — فقط اونر و ادمین‌ها به این بخش‌ها دسترسی دارن.</p>
+  <p class="drawer-sub">روی هر بخش بزن تا صفحه‌ی خودش باز بشه — اضافه کردن، دیدن و حذف کردن همه از همون‌جا انجام می‌شه.</p>
   <div id="menuItems"></div>
   <button class="btn-ghost" id="drawerClose">بستن ✕</button>
 </aside>
 
-<!-- form sheet -->
-<div id="sheet">
-  <h3 id="sheetTitle"></h3>
-  <p class="sheet-sub" id="sheetSub"></p>
-  <div id="sheetBody"></div>
-  <div class="mini-list" id="sheetList"></div>
-  <button class="btn-ghost" id="sheetClose">بستن ✕</button>
+<!-- profile modal -->
+<div id="profileModal">
+  <div class="pm-card">
+    <div class="pm-avatar" id="pmAvatar">T</div>
+    <div class="pm-name" id="pmName"></div>
+    <div class="pm-role"><span class="role-badge" id="pmRole"></span></div>
+    <div class="pm-rows" id="pmRows"></div>
+    <button class="btn-ghost" id="pmClose">بستن ✕</button>
+  </div>
 </div>
 
 <div id="toast"></div>
-
 <script>
 (function(){
   "use strict";
@@ -327,9 +446,11 @@
   var initData = tg ? (tg.initData || "") : "";
   var tgUser = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? tg.initDataUnsafe.user : null;
   var myRole = "user"; // main_owner | owner | admin | user
+  var meData = null; // full user object from the server (photo + names)
   var roleFa = {main_owner:"👑 اونر اصلی", owner:"👑 مالک", admin:"🛡️ مدیر", user:"👤 کاربر"};
 
-  /* Home command groups — same order as the bot's 💠 COMMANDS menu. */
+  /* Home command groups — same order as the bot's 💠 COMMANDS menu.
+     (The stickers/gifs group was removed — it had no use in the app.) */
   var GROUPS = [
     {t:"👑 مالک‌ها", items:[[".setowner","تنظیم مالک"],[".delowner","حذف مالک"],[".owners","لیست مالک‌ها"]]},
     {t:"👑 مدیران", items:[[".setadmin","تنظیم مدیر"],[".deladmin","حذف مدیر"],[".admins","لیست مدیران"],[".deladmins","حذف همه مدیران"]]},
@@ -338,22 +459,20 @@
     {t:"🔂 تکرار", items:[[".repeat X @username","تکرار تگ"],[".repeat enemy X","تکرار دشمن"]]},
     {t:"👥 دشمنان", items:[[".setenemy","تنظیم دشمن"],[".unenemy","حذف دشمن"],[".enemy list","لیست دشمنان"],[".enemy on","روشن کردن دشمن"],[".enemy off","خاموش کردن دشمن"]]},
     {t:"📝 متن‌ها", items:[[".text add TEXT","اضافه کردن متن"],[".text list","لیست متن‌ها"],[".text del X","حذف متن"]]},
-    {t:"🎭 استیکر و گیف", items:[[".سیو استیکر","سیو استیکر"],[".سیو گیف","سیو گیف"],[".استیکرها","لیست استیکرها"],[".گیف‌ها","لیست گیف‌ها"]]},
     {t:"⚙️ سیستم", items:[[".system on","روشن کردن سیستم"],[".system off","خاموش کردن سیستم"],[".panel","باز کردن پنل"]]}
   ];
 
-  /* Drawer sections — same order and names as the bot's 💠 COMMANDS menu.
-     Each section opens the matching management form (or view). */
-  var MENU = [
-    {id:"owner", icon:"👑", title:"مالک‌ها", sub:"تنظیم مالک جدید", roles:["main_owner"], action:"add_owner", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"owners", listTitle:"مالک‌های فعلی"},
-    {id:"admin", icon:"👑", title:"مدیران", sub:"تنظیم مدیر جدید", roles:["main_owner","owner"], action:"add_admin", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"admins", listTitle:"مدیرهای فعلی"},
-    {id:"token", icon:"🤖", title:"توکن‌ها", sub:"ست کردن توکن رله", roles:["main_owner","owner"], action:"add_token", label:"توکن ربات رله", ph:"123456:ABC-DEF...", list:"tokens", listTitle:"توکن‌های فعلی"},
-    {id:"spam", icon:"🔁", title:"اسپم", sub:"اضافه کردن تارگت اسپم", roles:["main_owner","owner","admin"], action:"add_spam_target", label:"یوزرنیم یا آیدی تارگت", ph:"@username یا 123456789", list:"spam_targets", listTitle:"تارگت‌های اسپم"},
-    {id:"repeat", icon:"🔂", title:"تکرار", sub:"تگ کردن کاربر با متن‌ها", roles:["main_owner","owner","admin"], action:"repeat", repeat:true},
-    {id:"enemy", icon:"👥", title:"دشمنان", sub:"تنظیم دشمن جدید", roles:["main_owner","owner","admin"], action:"add_enemy", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"enemies", listTitle:"دشمن‌های فعلی"},
-    {id:"text", icon:"📝", title:"متن‌ها", sub:"اضافه کردن متن جدید", roles:["main_owner","owner","admin"], action:"add_text", label:"متن", ph:"متن رو اینجا بنویس...", list:"texts", listTitle:"متن‌های فعلی", textarea:true},
-    {id:"media", icon:"🎭", title:"استیکر و گیف", sub:"استیکرها و گیف‌های سیو‌شده", roles:["main_owner","owner","admin"], action:null, view:"media"},
-    {id:"system", icon:"⚙️", title:"سیستم", sub:"روشن / خاموش کردن ربات", roles:["main_owner","owner","admin"], action:"set_system", system:true}
+  /* Section pages — each drawer item opens its own page (title +
+     commands in order + the management UI). `group` points at GROUPS. */
+  var SECTIONS = [
+    {id:"owner", icon:"👑", title:"مالک‌ها", sub:"مالک جدید اضافه کن، مالک‌ها رو ببین و حذف کن.", roles:["main_owner"], group:0, kind:"person", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:"مالک‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
+    {id:"admin", icon:"👑", title:"مدیران", sub:"مدیر اضافه کن و برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه.", roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:"مدیرهای فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
+    {id:"token", icon:"🤖", title:"توکن‌ها", sub:"توکن ربات‌های رله رو دستی وارد کن — موقع ست شدن، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.", roles:["main_owner","owner"], group:2, kind:"token"},
+    {id:"spam", icon:"🔁", title:"اسپم", sub:"تارگت اسپم اضافه کن و تارگت‌ها رو مدیریت کن.", roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:"تارگت‌های اسپم", label:"یوزرنیم یا آیدی تارگت", ph:"@username یا 123456789"},
+    {id:"repeat", icon:"🔂", title:"تکرار", sub:"یه کاربر رو با متن‌ها تگ کن.", roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
+    {id:"enemy", icon:"👥", title:"دشمنان", sub:"دشمن جدید اضافه کن، دشمن‌ها رو ببین و حذف کن.", roles:["main_owner","owner","admin"], group:5, kind:"person", action:"add_enemy", delAction:"del_enemy", list:"enemies", listTitle:"دشمن‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
+    {id:"text", icon:"📝", title:"متن‌ها", sub:"متن جدید اضافه کن و متن‌ها رو مدیریت کن.", roles:["main_owner","owner","admin"], group:6, kind:"text", action:"add_text", delAction:"del_text", list:"texts", listTitle:"متن‌های فعلی", label:"متن", ph:"متن رو اینجا بنویس..."},
+    {id:"system", icon:"⚙️", title:"سیستم", sub:"سیستم ربات رو روشن یا خاموش کن.", roles:["main_owner","owner","admin"], group:7, kind:"system"}
   ];
 
   var $ = function(id){ return document.getElementById(id); };
@@ -366,10 +485,18 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function(){ t.classList.remove("show"); }, 2600);
   }
+  function haptic(kind){
+    if (tg && tg.HapticFeedback) {
+      try {
+        if (kind === "success" || kind === "error") tg.HapticFeedback.notificationOccurred(kind);
+        else tg.HapticFeedback.impactOccurred("light");
+      } catch(e){}
+    }
+  }
 
   function copyText(text){
     function done(){ toast("📋 کپی شد: " + text); }
-    if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred("light");
+    haptic("light");
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function(){ fallbackCopy(text); done(); });
     } else { fallbackCopy(text); done(); }
@@ -382,8 +509,41 @@
     document.body.removeChild(ta);
   }
 
+  function api(action, extra){
+    var body = {action: action, initData: initData};
+    if (extra) for (var k in extra) body[k] = extra[k];
+    return fetch("api.php", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body)
+    }).then(function(r){ return r.json(); });
+  }
+
+  function confirmDelete(msg, cb){
+    if (tg && tg.showConfirm) {
+      try { tg.showConfirm(msg, function(ok){ if (ok) cb(); }); return; } catch(e){}
+    }
+    cb();
+  }
+
+  /* ---------- home ---------- */
+  function cmdRow(code, desc){
+    var row = document.createElement("div");
+    row.className = "cmd-row";
+    var c = document.createElement("span");
+    c.className = "cmd-code";
+    c.textContent = code;
+    var d = document.createElement("span");
+    d.className = "cmd-desc";
+    d.textContent = desc;
+    row.appendChild(c);
+    row.appendChild(d);
+    row.addEventListener("click", function(){ copyText(code); });
+    return row;
+  }
   function renderCommands(){
     var host = $("commands");
+    host.innerHTML = "";
     GROUPS.forEach(function(g, gi){
       var sec = document.createElement("section");
       sec.className = "cmd-group";
@@ -393,20 +553,7 @@
       sec.appendChild(h);
       var card = document.createElement("div");
       card.className = "cmd-card";
-      g.items.forEach(function(it){
-        var row = document.createElement("div");
-        row.className = "cmd-row";
-        var code = document.createElement("span");
-        code.className = "cmd-code";
-        code.textContent = it[0];
-        var desc = document.createElement("span");
-        desc.className = "cmd-desc";
-        desc.textContent = it[1];
-        row.appendChild(code);
-        row.appendChild(desc);
-        row.addEventListener("click", function(){ copyText(it[0]); });
-        card.appendChild(row);
-      });
+      g.items.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1])); });
       sec.appendChild(card);
       host.appendChild(sec);
     });
@@ -439,15 +586,29 @@
     if (myRole === "main_owner" || myRole === "owner") badge.classList.add("owner");
   }
 
-  function api(action, extra){
-    var body = {action: action, initData: initData};
-    if (extra) for (var k in extra) body[k] = extra[k];
-    return fetch("api.php", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(body)
-    }).then(function(r){ return r.json(); });
+  /* ---------- navigation ---------- */
+  var currentSection = null;
+  function showHome(){
+    currentSection = null;
+    $("view-home").style.display = "";
+    $("view-section").style.display = "none";
+    window.scrollTo(0, 0);
   }
+  function openSection(sec){
+    currentSection = sec;
+    $("secTitle").textContent = sec.icon + " " + sec.title;
+    $("secSub").textContent = sec.sub;
+    var host = $("secCmds");
+    host.innerHTML = "";
+    GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
+    $("secManage").innerHTML = "";
+    buildManage(sec);
+    $("view-home").style.display = "none";
+    $("view-section").style.display = "";
+    window.scrollTo(0, 0);
+    haptic("light");
+  }
+  $("backBtn").addEventListener("click", showHome);
 
   /* ---------- drawer ---------- */
   var drawer = $("drawer"), overlay = $("overlay"), burger = $("hamburger");
@@ -459,14 +620,12 @@
     }).catch(function(){ if (cb) cb(); });
   }
   function openDrawer(){
-    // Re-check the role when opening, in case the boot call raced or
-    // failed transiently — the menu must never stay locked for an owner.
     if (myRole === "user" && initData) {
       refreshRole(function(){ renderMenu(); });
     }
     renderMenu();
     drawer.classList.add("open"); overlay.classList.add("show"); burger.classList.add("open");
-    if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred("light");
+    haptic("light");
   }
   function closeDrawer(){
     drawer.classList.remove("open"); overlay.classList.remove("show"); burger.classList.remove("open");
@@ -478,158 +637,276 @@
   function renderMenu(){
     var host = $("menuItems");
     host.innerHTML = "";
-    MENU.forEach(function(m){
-      var allowed = m.roles.indexOf(myRole) !== -1;
+    SECTIONS.forEach(function(sec){
+      var allowed = sec.roles.indexOf(myRole) !== -1;
       var b = document.createElement("button");
       b.className = "menu-item" + (allowed ? "" : " locked");
-      b.innerHTML = '<span class="mi-ico">' + m.icon + '</span><span>' + m.title +
-        '<small>' + (allowed ? m.sub : "فقط " + m.roles.map(function(r){ return roleFa[r]; }).join(" و ")) + '</small></span>';
+      b.innerHTML = '<span class="mi-ico">' + sec.icon + '</span><span>' + sec.title +
+        '<small>' + (allowed ? sec.sub : "فقط " + sec.roles.map(function(r){ return roleFa[r]; }).join(" و ")) + '</small></span>' +
+        '<span class="mi-chev">‹</span>';
       b.addEventListener("click", function(){
         if (!allowed) { toast("⛔ دسترسی نداری", true); return; }
-        openSheet(m);
+        closeDrawer();
+        openSection(sec);
       });
       host.appendChild(b);
     });
   }
 
-  /* ---------- form sheet ---------- */
-  var sheet = $("sheet"), currentMenu = null;
-  function mkInput(id, type, ph, ltr){
+  /* ---------- profile modal (Telegram-style) ---------- */
+  function openProfile(){
+    var u = meData || tgUser;
+    if (!u) { toast("پروفایلی برای نمایش نیست", true); return; }
+    var full = (u.first_name || "") + (u.last_name ? " " + u.last_name : "");
+    var av = $("pmAvatar");
+    av.textContent = (full || "T").trim().charAt(0);
+    var photo = u.photo_url || (tgUser && tgUser.photo_url);
+    if (photo) {
+      var img = document.createElement("img");
+      img.src = photo; img.alt = "";
+      av.textContent = ""; av.appendChild(img);
+    }
+    $("pmName").textContent = full || "کاربر تلگرام";
+    var roleEl = $("pmRole");
+    roleEl.textContent = roleFa[myRole] || "👤 کاربر";
+    roleEl.className = "role-badge" + ((myRole === "main_owner" || myRole === "owner") ? " owner" : "");
+    var rows = $("pmRows");
+    rows.innerHTML = "";
+    var items = [];
+    if (u.username) items.push(["یوزرنیم", "@" + u.username, "@" + u.username]);
+    items.push(["آیدی عددی", String(u.id), String(u.id)]);
+    if (u.first_name) items.push(["نام", u.first_name, u.first_name]);
+    if (u.last_name) items.push(["نام خانوادگی", u.last_name, u.last_name]);
+    items.forEach(function(it){
+      var row = document.createElement("div");
+      row.className = "pm-row";
+      var s = document.createElement("span");
+      s.textContent = it[0];
+      var b = document.createElement("b");
+      b.textContent = it[1];
+      var cp = document.createElement("span");
+      cp.className = "pm-copy";
+      cp.textContent = "کپی";
+      row.appendChild(s); row.appendChild(b); row.appendChild(cp);
+      row.addEventListener("click", function(){ copyText(it[2]); });
+      rows.appendChild(row);
+    });
+    $("profileModal").classList.add("show");
+    haptic("light");
+  }
+  function closeProfile(){ $("profileModal").classList.remove("show"); }
+  /* ---------- section management ---------- */
+  function mkField(label, input){
+    var wrap = document.createElement("div");
+    wrap.className = "field";
+    var l = document.createElement("label");
+    l.textContent = label;
+    wrap.appendChild(l);
+    wrap.appendChild(input);
+    return wrap;
+  }
+  function mkInput(ph, ltr){
     var input = document.createElement("input");
-    input.id = id;
-    input.type = type || "text";
+    input.type = "text";
     input.placeholder = ph || "";
     if (ltr) { input.setAttribute("dir", "ltr"); input.style.textAlign = "left"; }
     return input;
   }
-  function mkLabel(text){
-    var label = document.createElement("label");
-    label.textContent = text;
-    return label;
+  function mkTextarea(ph){
+    var t = document.createElement("textarea");
+    t.placeholder = ph || "";
+    return t;
   }
-  function openSheet(m){
-    currentMenu = m;
-    closeDrawer();
-    $("sheetTitle").textContent = m.icon + " " + m.title;
-    $("sheetSub").textContent = m.sub;
-    var body = $("sheetBody");
-    body.innerHTML = "";
-    if (m.view === "media") {
-      // View-only: saved stickers + gifs, with a hint how to save more.
-      var hint = document.createElement("p");
-      hint.className = "sheet-sub";
-      hint.textContent = "برای سیو کردن، روی استیکر یا گیف ریپلای کن و دستور .سیو استیکر یا .سیو گیف رو تو گروه بفرست.";
-      body.appendChild(hint);
-    } else if (m.system) {
-      var status = document.createElement("p");
-      status.className = "sheet-sub";
-      status.id = "sysStatus";
-      status.textContent = "در حال بررسی وضعیت سیستم...";
-      body.appendChild(status);
-      var on = document.createElement("button");
-      on.className = "btn-primary";
-      on.textContent = "✅ روشن کردن سیستم";
-      on.addEventListener("click", function(){ submitSystem(1, on); });
-      body.appendChild(on);
-      var off = document.createElement("button");
-      off.className = "btn-ghost";
-      off.textContent = "⛔ خاموش کردن سیستم";
-      off.addEventListener("click", function(){ submitSystem(0, off); });
-      body.appendChild(off);
-      loadSysStatus();
-    } else if (m.repeat) {
-      body.appendChild(mkLabel("یوزرنیم یا آیدی کاربر"));
-      body.appendChild(mkInput("sheetTarget", "text", "@username یا 123456789", true));
-      body.appendChild(mkLabel("چند بار؟ (۱ تا ۱۰۰)"));
-      var count = mkInput("sheetCount", "number", "10", true);
-      count.min = "1"; count.max = "100"; count.value = "10";
-      body.appendChild(count);
-      body.appendChild(mkLabel("گروه (اختیاری — خالی = گروه اسپم زمان‌بندی‌شده)"));
-      body.appendChild(mkInput("sheetGroup", "text", "@group یا -1001234567890", true));
-      var submit = document.createElement("button");
-      submit.className = "btn-primary";
-      submit.id = "sheetSubmit";
-      submit.textContent = "🔂 شروع تکرار";
-      submit.addEventListener("click", submitSheet);
-      body.appendChild(submit);
-    } else {
-      body.appendChild(mkLabel(m.label));
-      var input;
-      if (m.textarea) {
-        input = document.createElement("textarea");
-        input.id = "sheetInput";
-        input.placeholder = m.ph;
-      } else {
-        input = mkInput("sheetInput", "text", m.ph, true);
-      }
-      body.appendChild(input);
-      var submit2 = document.createElement("button");
-      submit2.className = "btn-primary";
-      submit2.id = "sheetSubmit";
-      submit2.textContent = "✅ ثبت کن";
-      submit2.addEventListener("click", submitSheet);
-      body.appendChild(submit2);
-      setTimeout(function(){ input.focus(); }, 380);
-    }
-    $("sheetList").innerHTML = "";
-    sheet.classList.add("open");
-    if (m.list) loadSheetList(m);
-    if (m.view === "media") loadMediaLists();
+  function manageBox(title){
+    var box = document.createElement("div");
+    box.className = "manage";
+    var h = document.createElement("h3");
+    h.textContent = title;
+    box.appendChild(h);
+    return box;
   }
-  function closeSheet(){ sheet.classList.remove("open"); currentMenu = null; }
-  $("sheetClose").addEventListener("click", closeSheet);
-
-  function chip(host, text){
-    var c = document.createElement("span");
-    c.className = "mini-chip";
-    c.textContent = text;
-    host.appendChild(c);
+  function submitBtn(text, onClick){
+    var b = document.createElement("button");
+    b.className = "btn-primary";
+    b.textContent = text;
+    b.addEventListener("click", function(){ onClick(b); });
+    return b;
   }
   function listHeading(host, title){
-    var h = document.createElement("h4");
+    var h = document.createElement("div");
+    h.className = "list-head";
     h.textContent = title;
     host.appendChild(h);
   }
   function listEmpty(host){
     var e = document.createElement("div");
-    e.className = "mini-empty";
+    e.className = "list-empty";
     e.textContent = "هنوز چیزی ثبت نشده.";
     host.appendChild(e);
+  }
+  function avatarEl(name, photoUrl){
+    var av = document.createElement("span");
+    av.className = "lr-avatar";
+    av.textContent = (name || "T").trim().charAt(0);
+    if (photoUrl) {
+      var img = document.createElement("img");
+      img.src = photoUrl; img.alt = "";
+      img.onerror = function(){ img.remove(); };
+      av.appendChild(img);
+    }
+    return av;
   }
   function personLabel(it){
     return (it.first_name || "") + (it.username ? " @" + it.username : "") + " (" + it.user_id + ")";
   }
-  function loadSheetList(m){
-    if (!initData) return;
-    api("lists", {}).then(function(res){
-      if (!res || !res.ok || !res.lists) return;
-      var items = res.lists[m.list] || [];
-      var host = $("sheetList");
-      if (!host) return;
-      listHeading(host, m.listTitle || "فعلی‌ها");
-      if (!items.length) { listEmpty(host); return; }
-      items.forEach(function(it){
-        if (m.list === "texts") chip(host, it.text);
-        else if (m.list === "tokens") chip(host, "🤖 @" + (it.username || it.id) + " — " + it.label);
-        else chip(host, personLabel(it));
-      });
-    }).catch(function(){});
+  function delButton(label, onClick){
+    var b = document.createElement("button");
+    b.className = "lr-del";
+    b.textContent = label;
+    b.addEventListener("click", function(e){
+      e.stopPropagation();
+      confirmDelete("حذف بشه؟", onClick);
+    });
+    return b;
   }
-  function loadMediaLists(){
-    if (!initData) return;
-    api("lists", {}).then(function(res){
-      if (!res || !res.ok || !res.lists) return;
-      var host = $("sheetList");
-      if (!host) return;
-      var stickers = res.lists.stickers || [];
-      var gifs = res.lists.gifs || [];
-      listHeading(host, "استیکرها (" + stickers.length + ")");
-      if (!stickers.length) listEmpty(host);
-      stickers.forEach(function(s){ chip(host, "استیکر " + s.id + (s.emoji ? " " + s.emoji : "")); });
-      listHeading(host, "گیف‌ها (" + gifs.length + ")");
-      if (!gifs.length) listEmpty(host);
-      gifs.forEach(function(g){ chip(host, "گیف " + g.id); });
-    }).catch(function(){});
+  function listRow(avatar, name, sub, delBtn){
+    var row = document.createElement("div");
+    row.className = "list-row";
+    row.appendChild(avatar);
+    var main = document.createElement("div");
+    main.className = "lr-main";
+    var n = document.createElement("div");
+    n.className = "lr-name";
+    n.textContent = name;
+    var s = document.createElement("div");
+    s.className = "lr-sub";
+    s.textContent = sub;
+    main.appendChild(n);
+    main.appendChild(s);
+    row.appendChild(main);
+    if (delBtn) row.appendChild(delBtn);
+    return row;
+  }
+
+  function buildManage(sec){
+    var host = $("secManage");
+    if (sec.kind === "person") buildPerson(sec, host);
+    else if (sec.kind === "text") buildText(sec, host);
+    else if (sec.kind === "token") buildToken(sec, host);
+    else if (sec.kind === "repeat") buildRepeat(sec, host);
+    else if (sec.kind === "system") buildSystem(sec, host);
+    else if (sec.kind === "admin") buildAdmin(sec, host);
+  }
+
+  function buildPerson(sec, host){
+    var box = manageBox("➕ " + sec.title + " جدید");
+    var input = mkInput(sec.ph, true);
+    box.appendChild(mkField(sec.label, input));
+    box.appendChild(submitBtn("✅ ثبت کن", function(btn){
+      var val = (input.value || "").trim();
+      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      btn.disabled = true;
+      api(sec.action, {target: val}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast("✅ " + (res.message || "ثبت شد"));
+          haptic("success");
+          input.value = "";
+          reloadList(sec);
+          loadStats();
+        } else toast("❌ " + ((res && res.error) || "خطا"), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+    }));
+    host.appendChild(box);
+    var listHost = document.createElement("div");
+    host.appendChild(listHost);
+    sec._listHost = listHost;
+    reloadList(sec);
+  }
+
+  function buildText(sec, host){
+    var box = manageBox("➕ متن جدید");
+    var input = mkTextarea(sec.ph);
+    box.appendChild(mkField(sec.label, input));
+    box.appendChild(submitBtn("✅ ثبت کن", function(btn){
+      var val = (input.value || "").trim();
+      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      btn.disabled = true;
+      api(sec.action, {text: val}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast("✅ " + (res.message || "ثبت شد"));
+          haptic("success");
+          input.value = "";
+          reloadList(sec);
+          loadStats();
+        } else toast("❌ " + ((res && res.error) || "خطا"), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+    }));
+    host.appendChild(box);
+    var listHost = document.createElement("div");
+    host.appendChild(listHost);
+    sec._listHost = listHost;
+    reloadList(sec);
+  }
+
+  function buildRepeat(sec, host){
+    var box = manageBox("🔂 تکرار");
+    var target = mkInput("@username یا 123456789", true);
+    box.appendChild(mkField("یوزرنیم یا آیدی کاربر", target));
+    var count = mkInput("10", true);
+    count.type = "number"; count.min = "1"; count.max = "100"; count.value = "10";
+    box.appendChild(mkField("چند بار؟ (۱ تا ۱۰۰)", count));
+    var group = mkInput("@group یا -1001234567890", true);
+    box.appendChild(mkField("گروه (اختیاری — خالی = گروه اسپم زمان‌بندی‌شده)", group));
+    box.appendChild(submitBtn("🔂 شروع تکرار", function(btn){
+      var t = (target.value || "").trim();
+      var c = parseInt(count.value || "0", 10);
+      var g = (group.value || "").trim();
+      if (!t) { toast("❌ اول کاربر رو بده", true); return; }
+      if (!c || c < 1 || c > 100) { toast("❌ تعداد باید بین ۱ تا ۱۰۰ باشه", true); return; }
+      btn.disabled = true; btn.textContent = "⏳ در حال شروع...";
+      api("repeat", {target: t, count: c, group: g}).then(function(res){
+        btn.disabled = false; btn.textContent = "🔂 شروع تکرار";
+        if (res && res.ok) {
+          toast("✅ " + (res.message || "شروع شد"));
+          haptic("success");
+        } else toast("❌ " + ((res && res.error) || "خطا"), true);
+      }).catch(function(){ btn.disabled = false; btn.textContent = "🔂 شروع تکرار"; toast("❌ خطا در اتصال", true); });
+    }));
+    host.appendChild(box);
+  }
+
+  function buildSystem(sec, host){
+    var box = manageBox("⚙️ سیستم");
+    var status = document.createElement("p");
+    status.className = "list-empty";
+    status.id = "sysStatus";
+    status.textContent = "در حال بررسی وضعیت سیستم...";
+    box.appendChild(status);
+    var on = submitBtn("✅ روشن کردن سیستم", function(btn){
+      btn.disabled = true;
+      api("set_system", {status: 1}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) { toast("✅ " + (res.message || "انجام شد")); haptic("success"); loadSysStatus(); loadStats(); }
+        else toast("❌ " + ((res && res.error) || "خطا"), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+    });
+    box.appendChild(on);
+    var off = document.createElement("button");
+    off.className = "btn-ghost";
+    off.textContent = "⛔ خاموش کردن سیستم";
+    off.addEventListener("click", function(){
+      off.disabled = true;
+      api("set_system", {status: 0}).then(function(res){
+        off.disabled = false;
+        if (res && res.ok) { toast("✅ " + (res.message || "انجام شد")); haptic("success"); loadSysStatus(); loadStats(); }
+        else toast("❌ " + ((res && res.error) || "خطا"), true);
+      }).catch(function(){ off.disabled = false; toast("❌ خطا در اتصال", true); });
+    });
+    box.appendChild(off);
+    host.appendChild(box);
+    loadSysStatus();
   }
   function loadSysStatus(){
     api("stats", {}).then(function(res){
@@ -637,71 +914,274 @@
       if (!el) return;
       if (res && res.ok && res.stats) {
         el.textContent = res.stats.system === 1 ? "وضعیت فعلی: ✅ سیستم روشنه" : "وضعیت فعلی: ⛔ سیستم خاموشه";
-      } else {
-        el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
-      }
+      } else el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
     }).catch(function(){
       var el = $("sysStatus");
       if (el) el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
     });
   }
-  function submitSystem(status, btn){
+
+  /* ---------- token section: batch entry + loading box ---------- */
+  function buildToken(sec, host){
+    var box = manageBox("➕ ست توکن");
+    var note = document.createElement("p");
+    note.className = "list-empty";
+    note.textContent = "توکن‌ها رو دستی وارد کن — هر توکن توی یه خط. بعد از زدن «ست توکن»، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.";
+    box.appendChild(note);
+    var input = mkTextarea("123456:ABC-DEF...\n789012:GHI-JKL...");
+    input.style.direction = "ltr";
+    input.style.textAlign = "left";
+    box.appendChild(mkField("توکن ربات‌های رله", input));
+    var submit = submitBtn("🤖 ست توکن", function(btn){ submitTokens(btn, input, sec); });
+    box.appendChild(submit);
+    // The loading box: appears under the button while tokens are
+    // being set, showing each bot one by one as it validates.
+    var tokenBox = document.createElement("div");
+    tokenBox.className = "token-box";
+    tokenBox.id = "tokenBox";
+    tokenBox.style.display = "none";
+    box.appendChild(tokenBox);
+    host.appendChild(box);
+    var listHost = document.createElement("div");
+    host.appendChild(listHost);
+    sec._listHost = listHost;
+    reloadList(sec);
+  }
+  function tokenRowContent(bot, tokenId){
+    // Returns the inner content of a token row: photo + name + delete.
+    var frag = document.createDocumentFragment();
+    frag.appendChild(avatarEl(bot.first_name || bot.username || "?", bot.id ? ("photo.php?bot=" + bot.id) : null));
+    var main = document.createElement("div");
+    main.className = "lr-main";
+    var n = document.createElement("div");
+    n.className = "lr-name";
+    n.textContent = (bot.first_name || "") + (bot.username ? " @" + bot.username : "");
+    var s = document.createElement("div");
+    s.className = "lr-sub";
+    s.textContent = bot.username ? "@" + bot.username : ("ID: " + bot.id);
+    main.appendChild(n);
+    main.appendChild(s);
+    frag.appendChild(main);
+    if (tokenId) {
+      frag.appendChild(delButton("حذف توکن", function(){
+        api("del_token", {id: tokenId}).then(function(res){
+          if (res && res.ok) { toast("✅ توکن حذف شد"); haptic("success"); reloadList(currentSection); loadStats(); }
+          else toast("❌ " + ((res && res.error) || "خطا"), true);
+        }).catch(function(){ toast("❌ خطا در اتصال", true); });
+      }));
+    }
+    return frag;
+  }
+  function submitTokens(btn, input, sec){
+    var lines = (input.value || "").split("\n").map(function(s){ return s.trim(); }).filter(function(s){ return s !== ""; });
+    // Dedupe, keep order.
+    lines = lines.filter(function(v, i){ return lines.indexOf(v) === i; });
+    if (!lines.length) { toast("❌ اول توکن رو بنویس", true); return; }
     btn.disabled = true;
-    api("set_system", {status: status}).then(function(res){
-      btn.disabled = false;
-      if (res && res.ok) {
-        toast("✅ " + (res.message || "انجام شد"));
-        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
-        loadSysStatus();
+    btn.textContent = "⏳ در حال ست کردن...";
+    var box = $("tokenBox");
+    box.style.display = "";
+    box.innerHTML = "";
+    var head = document.createElement("div");
+    head.className = "token-box-head";
+    head.textContent = "🤖 در حال ست کردن " + lines.length + " توکن...";
+    box.appendChild(head);
+    var okCount = 0;
+    function next(i){
+      if (i >= lines.length) {
+        btn.disabled = false;
+        btn.textContent = "🤖 ست توکن";
+        head.textContent = "✅ " + okCount + " از " + lines.length + " توکن ست شد";
+        input.value = "";
+        reloadList(sec);
         loadStats();
-      } else {
-        toast("❌ " + ((res && res.error) || "خطا"), true);
+        return;
       }
-    }).catch(function(){
-      btn.disabled = false;
-      toast("❌ خطا در اتصال", true);
+      var row = document.createElement("div");
+      row.className = "token-row";
+      var spin = document.createElement("span");
+      spin.className = "tk-spin";
+      var name = document.createElement("div");
+      name.className = "lr-main";
+      var n = document.createElement("div");
+      n.className = "lr-name";
+      n.textContent = "در حال بررسی توکن " + (i + 1) + " از " + lines.length + "...";
+      name.appendChild(n);
+      row.appendChild(spin);
+      row.appendChild(name);
+      box.appendChild(row);
+      api("add_token", {token: lines[i]}).then(function(res){
+        if (res && res.ok) {
+          okCount++;
+          row.innerHTML = "";
+          row.appendChild(tokenRowContent(res.bot || {}, res.token_id || 0));
+          haptic("success");
+        } else {
+          row.classList.add("err");
+          row.innerHTML = "";
+          var ico = document.createElement("span");
+          ico.className = "tk-ico";
+          ico.textContent = "❌";
+          var nm = document.createElement("div");
+          nm.className = "lr-main";
+          var nn = document.createElement("div");
+          nn.className = "lr-name";
+          nn.textContent = "توکن " + (i + 1) + " — " + ((res && res.error) || "خطا");
+          nm.appendChild(nn);
+          row.appendChild(ico);
+          row.appendChild(nm);
+        }
+        next(i + 1);
+      }).catch(function(){
+        row.classList.add("err");
+        row.innerHTML = "";
+        var ico2 = document.createElement("span");
+        ico2.className = "tk-ico";
+        ico2.textContent = "❌";
+        var nm2 = document.createElement("div");
+        nm2.className = "lr-main";
+        var nn2 = document.createElement("div");
+        nn2.className = "lr-name";
+        nn2.textContent = "توکن " + (i + 1) + " — خطا در اتصال";
+        nm2.appendChild(nn2);
+        row.appendChild(ico2);
+        row.appendChild(nm2);
+        next(i + 1);
+      });
+    }
+    next(0);
+  }
+
+  /* ---------- admin section: add + per-admin permissions ---------- */
+  function buildAdmin(sec, host){
+    var box = manageBox("➕ مدیر جدید");
+    var input = mkInput(sec.ph, true);
+    box.appendChild(mkField(sec.label, input));
+    box.appendChild(submitBtn("✅ ثبت کن", function(btn){
+      var val = (input.value || "").trim();
+      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      btn.disabled = true;
+      api(sec.action, {target: val}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast("✅ " + (res.message || "ثبت شد"));
+          haptic("success");
+          input.value = "";
+          reloadList(sec);
+          loadStats();
+        } else toast("❌ " + ((res && res.error) || "خطا"), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+    }));
+    host.appendChild(box);
+    var listHost = document.createElement("div");
+    host.appendChild(listHost);
+    sec._listHost = listHost;
+    reloadList(sec);
+  }
+  function renderAdminList(sec, res){
+    var host = sec._listHost;
+    host.innerHTML = "";
+    listHeading(host, sec.listTitle);
+    if (!res.admins || !res.admins.length) { listEmpty(host); return; }
+    var note = document.createElement("p");
+    note.className = "perm-note";
+    note.textContent = "برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.";
+    host.appendChild(note);
+    res.admins.forEach(function(a){
+      var card = document.createElement("div");
+      card.className = "manage";
+      card.style.marginBottom = "12px";
+      var row = document.createElement("div");
+      row.style.display = "flex";
+      row.style.alignItems = "center";
+      row.style.gap = "11px";
+      row.appendChild(avatarEl(a.first_name || a.username || "?", null));
+      var main = document.createElement("div");
+      main.className = "lr-main";
+      var n = document.createElement("div");
+      n.className = "lr-name";
+      n.textContent = personLabel(a);
+      main.appendChild(n);
+      row.appendChild(main);
+      row.appendChild(delButton("حذف مدیر", function(){
+        api("del_admin", {target: String(a.user_id)}).then(function(r){
+          if (r && r.ok) { toast("✅ مدیر حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
+          else toast("❌ " + ((r && r.error) || "خطا"), true);
+        }).catch(function(){ toast("❌ خطا در اتصال", true); });
+      }));
+      card.appendChild(row);
+      var grid = document.createElement("div");
+      grid.className = "perm-grid";
+      Object.keys(res.keys).forEach(function(k){
+        var allowed = a.permissions && a.permissions[k] !== false;
+        var chip = document.createElement("button");
+        chip.className = "perm-chip " + (allowed ? "on" : "off");
+        chip.textContent = (allowed ? "✓ " : "✗ ") + res.keys[k];
+        chip.addEventListener("click", function(){
+          chip.disabled = true;
+          api("set_permission", {admin_id: a.user_id, key: k, allowed: !allowed}).then(function(r){
+            if (r && r.ok) { toast("✅ ثبت شد"); haptic("success"); reloadList(sec); }
+            else { chip.disabled = false; toast("❌ " + ((r && r.error) || "خطا"), true); }
+          }).catch(function(){ chip.disabled = false; toast("❌ خطا در اتصال", true); });
+        });
+        grid.appendChild(chip);
+      });
+      card.appendChild(grid);
+      host.appendChild(card);
     });
   }
 
-  function submitSheet(){
-    if (!currentMenu) return;
-    var btn = $("sheetSubmit");
-    var payload;
-    if (currentMenu.repeat) {
-      var target = ($("sheetTarget").value || "").trim();
-      var count = parseInt($("sheetCount").value || "0", 10);
-      var group = ($("sheetGroup").value || "").trim();
-      if (!target) { toast("❌ اول کاربر رو بده", true); return; }
-      if (!count || count < 1 || count > 100) { toast("❌ تعداد باید بین ۱ تا ۱۰۰ باشه", true); return; }
-      payload = {target: target, count: count, group: group};
-    } else {
-      var input = $("sheetInput");
-      var val = (input.value || "").trim();
-      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
-      payload = currentMenu.action === "add_text" ? {text: val} : {target: val};
-      if (currentMenu.action === "add_token") payload = {token: val};
+  /* ---------- lists ---------- */
+  function reloadList(sec){
+    if (!sec || !sec._listHost || !initData) return;
+    if (sec.kind === "admin") {
+      api("get_permissions", {}).then(function(res){
+        if (res && res.ok) renderAdminList(sec, res);
+      }).catch(function(){});
+      return;
     }
-    btn.disabled = true; btn.textContent = "⏳ در حال ثبت...";
-    api(currentMenu.action, payload).then(function(res){
-      btn.disabled = false; btn.textContent = currentMenu.repeat ? "🔂 شروع تکرار" : "✅ ثبت کن";
-      if (res && res.ok) {
-        toast("✅ " + (res.message || "ثبت شد"));
-        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
-        if (currentMenu.repeat) {
-          closeSheet();
+    if (!sec.list) return;
+    api("lists", {}).then(function(res){
+      if (!res || !res.ok || !res.lists) return;
+      var items = res.lists[sec.list] || [];
+      var host = sec._listHost;
+      host.innerHTML = "";
+      listHeading(host, sec.listTitle || "فعلی‌ها");
+      if (!items.length) { listEmpty(host); return; }
+      items.forEach(function(it){
+        var row;
+        if (sec.list === "texts") {
+          row = listRow(avatarEl("📝", null), it.text, "متن #" + it.id, delButton("حذف", function(){
+            api("del_text", {id: it.id}).then(function(r){
+              if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
+              else toast("❌ " + ((r && r.error) || "خطا"), true);
+            }).catch(function(){ toast("❌ خطا در اتصال", true); });
+          }));
+        } else if (sec.list === "tokens") {
+          row = document.createElement("div");
+          row.className = "list-row";
+          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || "ربات"}, it.id));
+          var lbl = row.querySelector(".lr-sub");
+          if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "");
+        } else if (sec.list === "spam_targets") {
+          row = listRow(avatarEl(it.first_name || it.username || "?", null), personLabel(it), "تارگت اسپم", delButton("حذف", function(){
+            api("del_spam_target", {id: it.id}).then(function(r){
+              if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
+              else toast("❌ " + ((r && r.error) || "خطا"), true);
+            }).catch(function(){ toast("❌ خطا در اتصال", true); });
+          }));
         } else {
-          var input2 = $("sheetInput");
-          if (input2) input2.value = "";
-          if (currentMenu.list) { $("sheetList").innerHTML = ""; loadSheetList(currentMenu); }
+          var target = it.username ? "@" + it.username : String(it.user_id);
+          row = listRow(avatarEl(it.first_name || it.username || "?", null), personLabel(it), "", delButton("حذف", function(){
+            api(sec.delAction, {target: target}).then(function(r){
+              if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
+              else toast("❌ " + ((r && r.error) || "خطا"), true);
+            }).catch(function(){ toast("❌ خطا در اتصال", true); });
+          }));
         }
-        loadStats();
-      } else {
-        toast("❌ " + ((res && res.error) || "خطا"), true);
-      }
-    }).catch(function(){
-      btn.disabled = false; btn.textContent = currentMenu.repeat ? "🔂 شروع تکرار" : "✅ ثبت کن";
-      toast("❌ خطا در اتصال", true);
-    });
+        host.appendChild(row);
+      });
+    }).catch(function(){});
   }
 
   /* ---------- live stats strip ---------- */
@@ -761,6 +1241,7 @@
         if (res && res.ok) {
           myRole = res.role || "user";
           if (res.user) {
+            meData = res.user;
             if (res.user.first_name) {
               var full = res.user.first_name + (res.user.last_name ? " " + res.user.last_name : "");
               $("profileName").textContent = full;

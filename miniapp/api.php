@@ -235,7 +235,12 @@ switch ($action) {
         if (!$added) {
             apiOut(["ok" => false, "error" => "این توکن قبلاً ثبت شده."]);
         }
-        apiOut(["ok" => true, "message" => "توکن ثبت شد: @" . ($me["username"] ?? $me["id"])]);
+        // Return the new row id + bot info so the frontend can show
+        // the bot (name + photo) with a working delete button right away.
+        global $db;
+        $newId = 0;
+        try { $newId = (int)$db->lastInsertId(); } catch (Exception $e) {}
+        apiOut(["ok" => true, "message" => "توکن ثبت شد: @" . ($me["username"] ?? $me["id"]), "token_id" => $newId, "bot" => ["id" => (int)$me["id"], "username" => $me["username"] ?? "", "first_name" => $me["first_name"] ?? ""]]);
 
     case "add_spam_target":
         if (!$isAdm) {
@@ -329,6 +334,80 @@ switch ($action) {
         setSystem($status);
         apiOut(["ok" => true, "message" => $status === 1 ? "✅ سیستم روشن شد." : "⛔ سیستم خاموش شد.", "system" => $status]);
 
+    case "del_owner":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $target = resolveTarget($input["target"] ?? "");
+        if (!$target) apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
+        if ((int)$target["id"] === (int)OWNER_ID) apiOut(["ok" => false, "error" => "مالک اصلی رو نمی‌شه حذف کرد."], 400);
+        removeOwner((int)$target["id"]);
+        apiOut(["ok" => true]);
+
+    case "del_admin":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $target = resolveTarget($input["target"] ?? "");
+        if (!$target) apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
+        if ((int)$target["id"] === (int)OWNER_ID) apiOut(["ok" => false, "error" => "مالک اصلی رو نمی‌شه حذف کرد."], 400);
+        removeAdmin((int)$target["id"]);
+        apiOut(["ok" => true]);
+
+    case "del_enemy":
+        if (!$isAdm) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $target = resolveTarget($input["target"] ?? "");
+        if (!$target) apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
+        removeEnemy((int)$target["id"]);
+        apiOut(["ok" => true]);
+
+    case "del_text":
+        if (!$isAdm) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $id = (int)($input["id"] ?? 0);
+        if ($id <= 0) apiOut(["ok" => false, "error" => "آیدی نامعتبر."], 400);
+        deleteEnemyText($id);
+        apiOut(["ok" => true]);
+
+    case "del_token":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $id = (int)($input["id"] ?? 0);
+        if ($id <= 0) apiOut(["ok" => false, "error" => "آیدی نامعتبر."], 400);
+        deleteBotToken($id);
+        apiOut(["ok" => true]);
+
+    case "del_spam_target":
+        if (!$isAdm) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $id = (int)($input["id"] ?? 0);
+        if ($id <= 0) apiOut(["ok" => false, "error" => "آیدی نامعتبر."], 400);
+        deleteSpamTarget($id);
+        apiOut(["ok" => true]);
+
+    case "get_permissions":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        // DB admins + static (hardcoded) admins, merged and deduped.
+        // The main owner is excluded — owners always have access.
+        $byId = [];
+        foreach (getAdmins() as $a) {
+            $byId[(int)$a["user_id"]] = ["user_id" => (int)$a["user_id"], "username" => $a["username"] ?? "", "first_name" => $a["first_name"] ?? ""];
+        }
+        foreach (getStaticAdminIds() as $sid) {
+            $sid = (int)$sid;
+            if ($sid === (int)OWNER_ID || isset($byId[$sid])) continue;
+            $u = getTelegramUser($sid);
+            $byId[$sid] = ["user_id" => $sid, "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? ""];
+        }
+        $admins = [];
+        foreach ($byId as $a) {
+            $a["permissions"] = getAdminPermissions($a["user_id"]);
+            $admins[] = $a;
+        }
+        apiOut(["ok" => true, "keys" => adminPermissionKeys(), "admins" => $admins]);
+
+    case "set_permission":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $adminId = (int)($input["admin_id"] ?? 0);
+        $key = $input["key"] ?? "";
+        $allowed = !empty($input["allowed"]);
+        if ($adminId <= 0 || $adminId === (int)OWNER_ID) apiOut(["ok" => false, "error" => "مدیر نامعتبر."], 400);
+        if (!setAdminPermission($adminId, $key, $allowed)) apiOut(["ok" => false, "error" => "دستور نامعتبر."], 400);
+        apiOut(["ok" => true]);
+
     case "lists":
         if (!$isAdm) {
             apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
@@ -352,11 +431,11 @@ switch ($action) {
         // Tokens are NEVER sent raw — only the masked label + username.
         $tokens = [];
         foreach (getBotTokens() as $tk) {
-            $tokens[] = ["id" => (int)$tk["id"], "username" => $tk["bot_username"] ?? "", "label" => maskToken($tk["token"] ?? "")];
+            $tokens[] = ["id" => (int)$tk["id"], "bot_id" => (int)($tk["bot_id"] ?? 0), "username" => $tk["bot_username"] ?? "", "label" => maskToken($tk["token"] ?? "")];
         }
         $spamTargets = [];
         foreach (getSpamTargets() as $st) {
-            $spamTargets[] = ["user_id" => (int)$st["user_id"], "username" => $st["username"] ?? "", "first_name" => $st["first_name"] ?? ""];
+            $spamTargets[] = ["id" => (int)$st["id"], "user_id" => (int)$st["user_id"], "username" => $st["username"] ?? "", "first_name" => $st["first_name"] ?? ""];
         }
         $stickers = [];
         foreach (getAllMedia("sticker") as $m) {
