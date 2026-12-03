@@ -36,9 +36,9 @@
   .bg{position:fixed;inset:0;z-index:0;pointer-events:none;
     background:url("home-bg.jpg") center top/cover no-repeat;}
   .bg::after{content:"";position:absolute;inset:0;
-    background:linear-gradient(180deg,rgba(21,8,38,.68) 0%,rgba(21,8,38,.80) 55%,rgba(21,8,38,.92) 100%);}
+    background:linear-gradient(180deg,rgba(21,8,38,.55) 0%,rgba(21,8,38,.68) 55%,rgba(21,8,38,.88) 100%);}
   body::before,body::after{
-    content:"";position:fixed;border-radius:50%;filter:blur(90px);opacity:.5;pointer-events:none;z-index:0;
+    content:"";position:fixed;border-radius:50%;filter:blur(90px);opacity:.42;pointer-events:none;z-index:0;
   }
   body::before{width:340px;height:340px;background:#7e22ce;top:-90px;right:-90px;animation:drift 14s ease-in-out infinite alternate}
   body::after{width:300px;height:300px;background:#4c1d95;bottom:-110px;left:-80px;animation:drift 18s ease-in-out infinite alternate-reverse}
@@ -123,6 +123,19 @@
   }
   .hero p{color:var(--muted);font-size:14px;margin-top:6px;line-height:1.8}
   .hero p b{color:var(--neon)}
+
+  /* ---------- live stats strip ---------- */
+  .stats{display:flex;flex-wrap:wrap;gap:8px;margin:0 2px 20px;animation:fadeUp .6s .1s ease both}
+  .stat-chip{
+    display:flex;align-items:center;gap:6px;
+    padding:8px 13px;border-radius:99px;
+    background:rgba(168,85,247,.14);border:1px solid rgba(168,85,247,.35);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    font-size:13px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.3);
+  }
+  .stat-chip b{color:#fff;font-size:14px}
+  .stat-chip.sys-on{border-color:rgba(74,222,128,.5);background:rgba(74,222,128,.12)}
+  .stat-chip.sys-off{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.12)}
 
   .cmd-group{margin-bottom:22px;animation:fadeUp .6s ease both}
   .cmd-group h2{
@@ -282,6 +295,7 @@
       <h1>TEROR</h1>
       <p>ربات اتکر گروه 😈 — روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
     </div>
+    <div class="stats" id="stats" style="display:none"></div>
     <div id="commands"></div>
   </main>
 </div>
@@ -315,23 +329,31 @@
   var myRole = "user"; // main_owner | owner | admin | user
   var roleFa = {main_owner:"👑 اونر اصلی", owner:"👑 مالک", admin:"🛡️ مدیر", user:"👤 کاربر"};
 
+  /* Home command groups — same order as the bot's 💠 COMMANDS menu. */
   var GROUPS = [
     {t:"👑 مالک‌ها", items:[[".setowner","تنظیم مالک"],[".delowner","حذف مالک"],[".owners","لیست مالک‌ها"]]},
-    {t:"👥 مدیران", items:[[".setadmin","تنظیم مدیر"],[".deladmin","حذف مدیر"],[".admins","لیست مدیران"],[".deladmins","حذف همه مدیران"]]},
-    {t:"👥 دشمنان", items:[[".setenemy","تنظیم دشمن"],[".unenemy","حذف دشمن"],[".enemy list","لیست دشمنان"],[".enemy on","روشن کردن دشمن"],[".enemy off","خاموش کردن دشمن"]]},
-    {t:"📝 متن‌ها", items:[[".text add TEXT","اضافه کردن متن"],[".text list","لیست متن‌ها"],[".text del X","حذف متن"]]},
+    {t:"👑 مدیران", items:[[".setadmin","تنظیم مدیر"],[".deladmin","حذف مدیر"],[".admins","لیست مدیران"],[".deladmins","حذف همه مدیران"]]},
+    {t:"🤖 توکن‌ها", items:[[".settoken TOKEN","ست توکن"],[".tokens","لیست توکن‌ها"],[".testtokens","تست توکن‌ها"],[".deltoken X","حذف توکن"]]},
     {t:"🔁 اسپم", items:[[".spam X TEXT","اسپم متن"],[".spam X استیکر N","اسپم استیکر"],[".spam X گیف N","اسپم گیف"],[".spam X متن N","اسپم متن سیو‌شده"],[".spam enemy X TEXT","اسپم دشمن"]]},
     {t:"🔂 تکرار", items:[[".repeat X @username","تکرار تگ"],[".repeat enemy X","تکرار دشمن"]]},
+    {t:"👥 دشمنان", items:[[".setenemy","تنظیم دشمن"],[".unenemy","حذف دشمن"],[".enemy list","لیست دشمنان"],[".enemy on","روشن کردن دشمن"],[".enemy off","خاموش کردن دشمن"]]},
+    {t:"📝 متن‌ها", items:[[".text add TEXT","اضافه کردن متن"],[".text list","لیست متن‌ها"],[".text del X","حذف متن"]]},
     {t:"🎭 استیکر و گیف", items:[[".سیو استیکر","سیو استیکر"],[".سیو گیف","سیو گیف"],[".استیکرها","لیست استیکرها"],[".گیف‌ها","لیست گیف‌ها"]]},
-    {t:"🤖 توکن‌ها", items:[[".settoken TOKEN","ست توکن"],[".tokens","لیست توکن‌ها"],[".testtokens","تست توکن‌ها"],[".deltoken X","حذف توکن"]]},
     {t:"⚙️ سیستم", items:[[".system on","روشن کردن سیستم"],[".system off","خاموش کردن سیستم"],[".panel","باز کردن پنل"]]}
   ];
 
+  /* Drawer sections — same order and names as the bot's 💠 COMMANDS menu.
+     Each section opens the matching management form (or view). */
   var MENU = [
-    {id:"owner", icon:"👑", title:"تنظیم اونر", sub:"دسترسی کامل اونر به یک کاربر", roles:["main_owner"], action:"add_owner", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"owners"},
-    {id:"admin", icon:"🛡️", title:"تنظیم مدیر", sub:"اضافه کردن مدیر", roles:["main_owner","owner"], action:"add_admin", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"admins"},
-    {id:"enemy", icon:"😈", title:"تنظیم دشمن", sub:"اضافه کردن دشمن", roles:["main_owner","owner","admin"], action:"add_enemy", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"enemies"},
-    {id:"text", icon:"📝", title:"اضافه کردن متن", sub:"متن جدید برای TEXTS", roles:["main_owner","owner","admin"], action:"add_text", label:"متن", ph:"متن رو اینجا بنویس...", list:"texts", textarea:true}
+    {id:"owner", icon:"👑", title:"مالک‌ها", sub:"تنظیم مالک جدید", roles:["main_owner"], action:"add_owner", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"owners", listTitle:"مالک‌های فعلی"},
+    {id:"admin", icon:"👑", title:"مدیران", sub:"تنظیم مدیر جدید", roles:["main_owner","owner"], action:"add_admin", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"admins", listTitle:"مدیرهای فعلی"},
+    {id:"token", icon:"🤖", title:"توکن‌ها", sub:"ست کردن توکن رله", roles:["main_owner","owner"], action:"add_token", label:"توکن ربات رله", ph:"123456:ABC-DEF...", list:"tokens", listTitle:"توکن‌های فعلی"},
+    {id:"spam", icon:"🔁", title:"اسپم", sub:"اضافه کردن تارگت اسپم", roles:["main_owner","owner","admin"], action:"add_spam_target", label:"یوزرنیم یا آیدی تارگت", ph:"@username یا 123456789", list:"spam_targets", listTitle:"تارگت‌های اسپم"},
+    {id:"repeat", icon:"🔂", title:"تکرار", sub:"تگ کردن کاربر با متن‌ها", roles:["main_owner","owner","admin"], action:"repeat", repeat:true},
+    {id:"enemy", icon:"👥", title:"دشمنان", sub:"تنظیم دشمن جدید", roles:["main_owner","owner","admin"], action:"add_enemy", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789", list:"enemies", listTitle:"دشمن‌های فعلی"},
+    {id:"text", icon:"📝", title:"متن‌ها", sub:"اضافه کردن متن جدید", roles:["main_owner","owner","admin"], action:"add_text", label:"متن", ph:"متن رو اینجا بنویس...", list:"texts", listTitle:"متن‌های فعلی", textarea:true},
+    {id:"media", icon:"🎭", title:"استیکر و گیف", sub:"استیکرها و گیف‌های سیو‌شده", roles:["main_owner","owner","admin"], action:null, view:"media"},
+    {id:"system", icon:"⚙️", title:"سیستم", sub:"روشن / خاموش کردن ربات", roles:["main_owner","owner","admin"], action:"set_system", system:true}
   ];
 
   var $ = function(id){ return document.getElementById(id); };
@@ -347,6 +369,7 @@
 
   function copyText(text){
     function done(){ toast("📋 کپی شد: " + text); }
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred("light");
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function(){ fallbackCopy(text); done(); });
     } else { fallbackCopy(text); done(); }
@@ -428,7 +451,19 @@
 
   /* ---------- drawer ---------- */
   var drawer = $("drawer"), overlay = $("overlay"), burger = $("hamburger");
+  function refreshRole(cb){
+    if (!initData) { if (cb) cb(); return; }
+    api("me", {}).then(function(res){
+      if (res && res.ok) { myRole = res.role || myRole; renderRole(); }
+      if (cb) cb();
+    }).catch(function(){ if (cb) cb(); });
+  }
   function openDrawer(){
+    // Re-check the role when opening, in case the boot call raced or
+    // failed transiently — the menu must never stay locked for an owner.
+    if (myRole === "user" && initData) {
+      refreshRole(function(){ renderMenu(); });
+    }
     renderMenu();
     drawer.classList.add("open"); overlay.classList.add("show"); burger.classList.add("open");
     if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred("light");
@@ -459,6 +494,19 @@
 
   /* ---------- form sheet ---------- */
   var sheet = $("sheet"), currentMenu = null;
+  function mkInput(id, type, ph, ltr){
+    var input = document.createElement("input");
+    input.id = id;
+    input.type = type || "text";
+    input.placeholder = ph || "";
+    if (ltr) { input.setAttribute("dir", "ltr"); input.style.textAlign = "left"; }
+    return input;
+  }
+  function mkLabel(text){
+    var label = document.createElement("label");
+    label.textContent = text;
+    return label;
+  }
   function openSheet(m){
     currentMenu = m;
     closeDrawer();
@@ -466,84 +514,225 @@
     $("sheetSub").textContent = m.sub;
     var body = $("sheetBody");
     body.innerHTML = "";
-    var label = document.createElement("label");
-    label.textContent = m.label;
-    body.appendChild(label);
-    var input;
-    if (m.textarea) {
-      input = document.createElement("textarea");
-      input.id = "sheetInput";
-      input.placeholder = m.ph;
+    if (m.view === "media") {
+      // View-only: saved stickers + gifs, with a hint how to save more.
+      var hint = document.createElement("p");
+      hint.className = "sheet-sub";
+      hint.textContent = "برای سیو کردن، روی استیکر یا گیف ریپلای کن و دستور .سیو استیکر یا .سیو گیف رو تو گروه بفرست.";
+      body.appendChild(hint);
+    } else if (m.system) {
+      var status = document.createElement("p");
+      status.className = "sheet-sub";
+      status.id = "sysStatus";
+      status.textContent = "در حال بررسی وضعیت سیستم...";
+      body.appendChild(status);
+      var on = document.createElement("button");
+      on.className = "btn-primary";
+      on.textContent = "✅ روشن کردن سیستم";
+      on.addEventListener("click", function(){ submitSystem(1, on); });
+      body.appendChild(on);
+      var off = document.createElement("button");
+      off.className = "btn-ghost";
+      off.textContent = "⛔ خاموش کردن سیستم";
+      off.addEventListener("click", function(){ submitSystem(0, off); });
+      body.appendChild(off);
+      loadSysStatus();
+    } else if (m.repeat) {
+      body.appendChild(mkLabel("یوزرنیم یا آیدی کاربر"));
+      body.appendChild(mkInput("sheetTarget", "text", "@username یا 123456789", true));
+      body.appendChild(mkLabel("چند بار؟ (۱ تا ۱۰۰)"));
+      var count = mkInput("sheetCount", "number", "10", true);
+      count.min = "1"; count.max = "100"; count.value = "10";
+      body.appendChild(count);
+      body.appendChild(mkLabel("گروه (اختیاری — خالی = گروه اسپم زمان‌بندی‌شده)"));
+      body.appendChild(mkInput("sheetGroup", "text", "@group یا -1001234567890", true));
+      var submit = document.createElement("button");
+      submit.className = "btn-primary";
+      submit.id = "sheetSubmit";
+      submit.textContent = "🔂 شروع تکرار";
+      submit.addEventListener("click", submitSheet);
+      body.appendChild(submit);
     } else {
-      input = document.createElement("input");
-      input.id = "sheetInput";
-      input.type = "text";
-      input.placeholder = m.ph;
-      input.setAttribute("dir", "ltr");
-      input.style.textAlign = "left";
+      body.appendChild(mkLabel(m.label));
+      var input;
+      if (m.textarea) {
+        input = document.createElement("textarea");
+        input.id = "sheetInput";
+        input.placeholder = m.ph;
+      } else {
+        input = mkInput("sheetInput", "text", m.ph, true);
+      }
+      body.appendChild(input);
+      var submit2 = document.createElement("button");
+      submit2.className = "btn-primary";
+      submit2.id = "sheetSubmit";
+      submit2.textContent = "✅ ثبت کن";
+      submit2.addEventListener("click", submitSheet);
+      body.appendChild(submit2);
+      setTimeout(function(){ input.focus(); }, 380);
     }
-    body.appendChild(input);
-    var submit = document.createElement("button");
-    submit.className = "btn-primary";
-    submit.id = "sheetSubmit";
-    submit.textContent = "✅ ثبت کن";
-    submit.addEventListener("click", submitSheet);
-    body.appendChild(submit);
     $("sheetList").innerHTML = "";
     sheet.classList.add("open");
-    loadSheetList(m);
-    setTimeout(function(){ input.focus(); }, 380);
+    if (m.list) loadSheetList(m);
+    if (m.view === "media") loadMediaLists();
   }
   function closeSheet(){ sheet.classList.remove("open"); currentMenu = null; }
   $("sheetClose").addEventListener("click", closeSheet);
 
+  function chip(host, text){
+    var c = document.createElement("span");
+    c.className = "mini-chip";
+    c.textContent = text;
+    host.appendChild(c);
+  }
+  function listHeading(host, title){
+    var h = document.createElement("h4");
+    h.textContent = title;
+    host.appendChild(h);
+  }
+  function listEmpty(host){
+    var e = document.createElement("div");
+    e.className = "mini-empty";
+    e.textContent = "هنوز چیزی ثبت نشده.";
+    host.appendChild(e);
+  }
+  function personLabel(it){
+    return (it.first_name || "") + (it.username ? " @" + it.username : "") + " (" + it.user_id + ")";
+  }
   function loadSheetList(m){
     if (!initData) return;
     api("lists", {}).then(function(res){
       if (!res || !res.ok || !res.lists) return;
       var items = res.lists[m.list] || [];
       var host = $("sheetList");
-      var titles = {owners:"مالک‌های فعلی", admins:"مدیرهای فعلی", enemies:"دشمن‌های فعلی", texts:"متن‌های فعلی"};
-      var h = document.createElement("h4");
-      h.textContent = titles[m.list] || "فعلی‌ها";
-      host.appendChild(h);
-      if (!items.length) {
-        var e = document.createElement("div");
-        e.className = "mini-empty";
-        e.textContent = "هنوز چیزی ثبت نشده.";
-        host.appendChild(e);
-        return;
-      }
+      if (!host) return;
+      listHeading(host, m.listTitle || "فعلی‌ها");
+      if (!items.length) { listEmpty(host); return; }
       items.forEach(function(it){
-        var chip = document.createElement("span");
-        chip.className = "mini-chip";
-        chip.textContent = it.text ? it.text : ((it.first_name || "") + (it.username ? " @" + it.username : "") + " (" + it.user_id + ")");
-        host.appendChild(chip);
+        if (m.list === "texts") chip(host, it.text);
+        else if (m.list === "tokens") chip(host, "🤖 @" + (it.username || it.id) + " — " + it.label);
+        else chip(host, personLabel(it));
       });
     }).catch(function(){});
   }
-
-  function submitSheet(){
-    if (!currentMenu) return;
-    var input = $("sheetInput");
-    var val = (input.value || "").trim();
-    if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
-    var btn = $("sheetSubmit");
-    btn.disabled = true; btn.textContent = "⏳ در حال ثبت...";
-    var payload = currentMenu.action === "add_text" ? {text: val} : {target: val};
-    api(currentMenu.action, payload).then(function(res){
-      btn.disabled = false; btn.textContent = "✅ ثبت کن";
+  function loadMediaLists(){
+    if (!initData) return;
+    api("lists", {}).then(function(res){
+      if (!res || !res.ok || !res.lists) return;
+      var host = $("sheetList");
+      if (!host) return;
+      var stickers = res.lists.stickers || [];
+      var gifs = res.lists.gifs || [];
+      listHeading(host, "استیکرها (" + stickers.length + ")");
+      if (!stickers.length) listEmpty(host);
+      stickers.forEach(function(s){ chip(host, "استیکر " + s.id + (s.emoji ? " " + s.emoji : "")); });
+      listHeading(host, "گیف‌ها (" + gifs.length + ")");
+      if (!gifs.length) listEmpty(host);
+      gifs.forEach(function(g){ chip(host, "گیف " + g.id); });
+    }).catch(function(){});
+  }
+  function loadSysStatus(){
+    api("stats", {}).then(function(res){
+      var el = $("sysStatus");
+      if (!el) return;
+      if (res && res.ok && res.stats) {
+        el.textContent = res.stats.system === 1 ? "وضعیت فعلی: ✅ سیستم روشنه" : "وضعیت فعلی: ⛔ سیستم خاموشه";
+      } else {
+        el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
+      }
+    }).catch(function(){
+      var el = $("sysStatus");
+      if (el) el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
+    });
+  }
+  function submitSystem(status, btn){
+    btn.disabled = true;
+    api("set_system", {status: status}).then(function(res){
+      btn.disabled = false;
       if (res && res.ok) {
-        toast("✅ " + (res.message || "ثبت شد"));
-        input.value = "";
-        loadSheetList(currentMenu);
+        toast("✅ " + (res.message || "انجام شد"));
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+        loadSysStatus();
+        loadStats();
       } else {
         toast("❌ " + ((res && res.error) || "خطا"), true);
       }
     }).catch(function(){
-      btn.disabled = false; btn.textContent = "✅ ثبت کن";
+      btn.disabled = false;
       toast("❌ خطا در اتصال", true);
     });
+  }
+
+  function submitSheet(){
+    if (!currentMenu) return;
+    var btn = $("sheetSubmit");
+    var payload;
+    if (currentMenu.repeat) {
+      var target = ($("sheetTarget").value || "").trim();
+      var count = parseInt($("sheetCount").value || "0", 10);
+      var group = ($("sheetGroup").value || "").trim();
+      if (!target) { toast("❌ اول کاربر رو بده", true); return; }
+      if (!count || count < 1 || count > 100) { toast("❌ تعداد باید بین ۱ تا ۱۰۰ باشه", true); return; }
+      payload = {target: target, count: count, group: group};
+    } else {
+      var input = $("sheetInput");
+      var val = (input.value || "").trim();
+      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      payload = currentMenu.action === "add_text" ? {text: val} : {target: val};
+      if (currentMenu.action === "add_token") payload = {token: val};
+    }
+    btn.disabled = true; btn.textContent = "⏳ در حال ثبت...";
+    api(currentMenu.action, payload).then(function(res){
+      btn.disabled = false; btn.textContent = currentMenu.repeat ? "🔂 شروع تکرار" : "✅ ثبت کن";
+      if (res && res.ok) {
+        toast("✅ " + (res.message || "ثبت شد"));
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+        if (currentMenu.repeat) {
+          closeSheet();
+        } else {
+          var input2 = $("sheetInput");
+          if (input2) input2.value = "";
+          if (currentMenu.list) { $("sheetList").innerHTML = ""; loadSheetList(currentMenu); }
+        }
+        loadStats();
+      } else {
+        toast("❌ " + ((res && res.error) || "خطا"), true);
+      }
+    }).catch(function(){
+      btn.disabled = false; btn.textContent = currentMenu.repeat ? "🔂 شروع تکرار" : "✅ ثبت کن";
+      toast("❌ خطا در اتصال", true);
+    });
+  }
+
+  /* ---------- live stats strip ---------- */
+  function loadStats(){
+    var host = $("stats");
+    if (!initData) return;
+    api("stats", {}).then(function(res){
+      if (!res || !res.ok || !res.stats) { host.style.display = "none"; return; }
+      var s = res.stats;
+      host.innerHTML = "";
+      var items = [
+        ["👑", "مالک", s.owners],
+        ["👥", "دشمن", s.enemies],
+        ["📝", "متن", s.texts],
+        ["🤖", "توکن", s.tokens]
+      ];
+      items.forEach(function(it){
+        var c = document.createElement("span");
+        c.className = "stat-chip";
+        c.textContent = it[0] + " " + it[1] + " ";
+        var b = document.createElement("b");
+        b.textContent = it[2];
+        c.appendChild(b);
+        host.appendChild(c);
+      });
+      var sys = document.createElement("span");
+      sys.className = "stat-chip " + (s.system === 1 ? "sys-on" : "sys-off");
+      sys.textContent = s.system === 1 ? "🟢 سیستم روشن" : "🔴 سیستم خاموش";
+      host.appendChild(sys);
+      host.style.display = "flex";
+    }).catch(function(){ host.style.display = "none"; });
   }
 
   /* ---------- boot ---------- */
@@ -584,10 +773,22 @@
               av.textContent = ""; av.appendChild(img);
             }
           }
+          loadStats();
+        } else {
+          // Show the real server error instead of silently locking
+          // everything as "user" — the user must see WHY access failed.
+          var err = (res && res.error) || "احراز هویت ناموفق";
+          toast("❌ " + err, true);
+          $("profileSub").textContent = "⚠️ " + err;
         }
         renderRole();
         reveal();
-      }).catch(function(){ renderRole(); reveal(); });
+      }).catch(function(){
+        toast("❌ خطا در اتصال به سرور", true);
+        $("profileSub").textContent = "⚠️ خطا در اتصال به سرور — دوباره باز کن";
+        renderRole();
+        reveal();
+      });
     } else {
       renderRole();
       reveal();
