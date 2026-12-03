@@ -16,6 +16,14 @@ $text = trim($message["text"] ?? "");
 $chat_id = $message["chat"]["id"];
 $message_id = $message["message_id"];
 
+// Per-admin command permissions (mini app toggles). Non-owner
+// admins without the permission for this command's section get a
+// denial and the command never runs. Plain (non-command) text
+// returns a null key and passes through (scheduler-text states).
+if (!enforceCommandPermission($text, $message["from"]["id"] ?? 0, $chat_id)) {
+    return;
+}
+
 // Read the admin state once; all state branches below reuse this value.
 $state = getAdminState($message["from"]["id"]);
 

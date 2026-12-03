@@ -30,6 +30,18 @@ function isOwner($user_id)
     return false;
 }
 
+function getStaticAdminIds()
+{
+    return [
+        OWNER_ID,
+        8280083249,
+        8182242056,
+        8966326173,
+        8507731793,
+        7167723099
+    ];
+}
+
 function isAdmin($user_id)
 {
     $user_id = (int)$user_id;
@@ -39,14 +51,7 @@ function isAdmin($user_id)
         return true;
     }
 
-    $admins = [
-        OWNER_ID,
-        8280083249,
-        8182242056,
-        8966326173,
-        8507731793,
-        7167723099
-    ];
+    $admins = getStaticAdminIds();
 
     if (in_array($user_id, $admins)) {
         return true;

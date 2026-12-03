@@ -15,13 +15,33 @@ $message_id = $message["message_id"];
 
 if (($text === "/start" || str_starts_with($text, "/start ")) && ($message["chat"]["type"] ?? "") === "private") {
 
+    $greetName = trim($message["from"]["first_name"] ?? "");
     bot("sendMessage", [
         "chat_id" => $chat_id,
         "text" =>
-"『 👑 𝗧𝗘𝗥𝗢𝗥 』
+"درود " . ($greetName ? htmlspecialchars($greetName) . " " : "") . "👋
 
-به ربات اتکر گروه خوش اومدی 😈
+『 👑 𝗧𝗘𝗥𝗢𝗥 』
+ربات اتکر گروه 😈
 دشمن رو تگ کن، بقیه‌ش با منه!
+
+👥 <b>دشمن‌ها</b>
+جواب خودکار به پیام دشمن با متن‌های ذخیره‌شده
+
+🔁 <b>اسپم</b>
+اسپم چرخشی با ربات اصلی + ربات‌های رله
+
+📢 <b>اسپم زمان‌بندی‌شده</b>
+تگ دشمن سر وقت، از پنل تنظیم می‌شه
+
+🎭 <b>استیکر و گیف</b>
+سیو کن، بعد اسپم کن روی تارگت
+
+🔂 <b>تکرار</b>
+تگ کردن کاربر با متن‌های TEXTS
+
+🤖 <b>توکن‌ها</b>
+ربات‌های رله برای اسپم و جواب دشمن
 
 همه‌ی دستورات و تنظیمات رو از دکمه‌ی HELP ببین 👇",
         "parse_mode" => "HTML",
@@ -70,8 +90,16 @@ START / WELCOME (admin only)
 
 if ($text === "" || $text[0] !== ".") {
     return;
-}  
-  
+}
+
+// Per-admin command permissions (mini app toggles). Non-owner
+// admins without the permission for this command's section get a
+// denial and the command never runs. Owners and commands with no
+// permission key pass through.
+if (!enforceCommandPermission($text, $message["from"]["id"] ?? 0, $chat_id)) {
+    return;
+}
+
 /*
 ====================
 EMERGENCY STOP

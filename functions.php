@@ -2098,6 +2098,114 @@ function validateBotToken($token)
 
 
 
+/* ============================================================
+   PER-ADMIN COMMAND PERMISSIONS (managed from the mini app)
+   Keys = the command sections. No row for an admin+key means
+   ALLOWED (default open — restrictions are opt-in, so nothing
+   breaks for existing admins). Owners always have access.
+   ============================================================ */
+function adminPermissionKeys()
+{
+    return [
+        "enemy"  => "👥 دشمنان",
+        "spam"   => "🔁 اسپم",
+        "repeat" => "🔂 تکرار",
+        "text"   => "📝 متن‌ها",
+        "token"  => "🤖 توکن‌ها",
+        "system" => "⚙️ سیستم",
+        "media"  => "🎭 استیکر و گیف",
+    ];
+}
+
+// Map a dot-command to its permission key (null = no permission
+// needed: owner-only commands, .panel, .stop, /start, .help).
+// Order matters: more specific prefixes first (.testtokens before
+// .text, .enemy system before .system).
+function commandPermissionKey($text)
+{
+    $t = trim($text ?? "");
+    if ($t === "" || $t[0] !== ".") return null;
+    $map = [
+        ".settoken" => "token", ".ست توکن" => "token",
+        ".deltokens" => "token", ".حذف توکن‌ها" => "token",
+        ".حذف توکن ها" => "token", ".deltoken" => "token",
+        ".حذف توکن" => "token", ".tokens" => "token",
+        ".توکن‌ها" => "token", ".توکن ها" => "token",
+        ".testtokens" => "token", ".تست توکن‌ها" => "token",
+        ".تست توکن ها" => "token",
+        ".spam" => "spam", ".اسپم" => "spam",
+        ".replay" => "repeat", ".تکرار دشمن" => "repeat",
+        ".تکرار" => "repeat", ".repeat" => "repeat",
+        ".setenemy" => "enemy", ".تنظیم دشمن" => "enemy",
+        ".unenemy" => "enemy", ".حذف دشمن" => "enemy",
+        ".enemy" => "enemy", ".دشمن" => "enemy",
+        ".text" => "text", ".اضافه متن" => "text",
+        ".savesticker" => "media", ".سیو استیکر" => "media",
+        ".savegif" => "media", ".سیو گیف" => "media",
+        ".استیکرها" => "media", ".گیف‌ها" => "media",
+        ".گیف ها" => "media",
+        ".system" => "system", ".سیستم" => "system",
+    ];
+    foreach ($map as $prefix => $key) {
+        if (str_starts_with($t, $prefix)) return $key;
+    }
+    return null;
+}
+
+function hasCommandPermission($userId, $key)
+{
+    if (isOwner((int)$userId)) return true;
+    global $db;
+    try {
+        $stmt = $db->prepare("SELECT allowed FROM admin_permissions WHERE admin_id = ? AND perm_key = ? LIMIT 1");
+        $stmt->execute([(int)$userId, $key]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return true; // default open
+        return (int)$row["allowed"] === 1;
+    } catch (Exception $e) {
+        return true;
+    }
+}
+
+function getAdminPermissions($adminId)
+{
+    global $db;
+    $out = [];
+    foreach (array_keys(adminPermissionKeys()) as $k) $out[$k] = true;
+    try {
+        $stmt = $db->prepare("SELECT perm_key, allowed FROM admin_permissions WHERE admin_id = ?");
+        $stmt->execute([(int)$adminId]);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $out[$r["perm_key"]] = (int)$r["allowed"] === 1;
+        }
+    } catch (Exception $e) {}
+    return $out;
+}
+
+function setAdminPermission($adminId, $key, $allowed)
+{
+    global $db;
+    if (!isset(adminPermissionKeys()[$key])) return false;
+    $stmt = $db->prepare("INSERT OR REPLACE INTO admin_permissions(admin_id, perm_key, allowed) VALUES(?, ?, ?)");
+    return $stmt->execute([(int)$adminId, $key, $allowed ? 1 : 0]);
+}
+
+// Returns false (and sends a denial) when a non-owner admin runs a
+// command of a section they have no permission for. Call it right
+// after the isAdmin gate in a handler file; it is a no-op for
+// commands with no permission key and for owners.
+function enforceCommandPermission($text, $userId, $chatId)
+{
+    $key = commandPermissionKey($text);
+    if ($key === null) return true;
+    if (hasCommandPermission($userId, $key)) return true;
+    bot("sendMessage", [
+        "chat_id" => $chatId,
+        "text" => "⛔ دسترسی به این دستور رو نداری.",
+    ]);
+    return false;
+}
+
 function maskToken($token)
 {
     if (strlen($token) <= 10) {

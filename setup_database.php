@@ -341,6 +341,22 @@ CREATE TABLE IF NOT EXISTS owners(
 
 /*
 ====================
+PER-ADMIN COMMAND PERMISSIONS (mini app toggles, Edit 10)
+No row for an admin+key means ALLOWED (default open).
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS admin_permissions(
+    admin_id INTEGER,
+    perm_key TEXT,
+    allowed INTEGER DEFAULT 1,
+    PRIMARY KEY(admin_id, perm_key)
+)
+");
+
+/*
+====================
 RELAY BOT TOKENS (added with .settoken / .ست توکن, max 10)
 ====================
 */
