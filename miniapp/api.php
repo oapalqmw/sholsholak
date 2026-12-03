@@ -68,7 +68,16 @@ function validateInitData($initData)
     $variants[] = $noSig;
     $variants[] = $data;
 
-    $secret = hash_hmac("sha256", "WebAppData", TOKEN, true);
+    // Telegram's documented order: the literal "WebAppData" is the HMAC
+    // KEY and the bot token is the MESSAGE:
+    //   secret = HMAC_SHA256(key="WebAppData", message=bot_token)
+    // PHP's hash_hmac($algo, $data, $key) takes the message as $data
+    // and the key as $key — so data=TOKEN, key="WebAppData".
+    // Swapping them produces a digest that never matches a real
+    // Telegram initData. (This was the Edit 8 bug: the server used the
+    // swapped order, so EVERY real login failed with 401, while the
+    // e2e fixture — which duplicated the same swap — still passed.)
+    $secret = hash_hmac("sha256", TOKEN, "WebAppData", true);
     $ok = false;
     foreach ($variants as $fields) {
         ksort($fields);
