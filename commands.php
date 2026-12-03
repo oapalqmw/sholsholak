@@ -56,9 +56,12 @@ if (($text === "/start" || str_starts_with($text, "/start ")) && ($message["chat
                 ],
                 [
                     [
-                        // Opens the mini app. "primary" = blue.
+                        // Opens the mini app via the bot's own t.me link
+                        // (t.me/<bot>?startapp) — Telegram opens the Mini
+                        // App itself, so the server domain never shows
+                        // to users. "primary" = blue.
                         "text" => "Mini App",
-                        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/"],
+                        "url" => "https://t.me/teror6449bot?startapp",
                         "style" => "primary"
                     ]
                 ]

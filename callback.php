@@ -1286,7 +1286,7 @@ if($data == "start_main"){
                 [
                     [
                         "text"=>"Mini App",
-                        "web_app"=>["url"=>"https://sholsholak-production.up.railway.app/miniapp/"],
+                        "url"=>"https://t.me/teror6449bot?startapp",
                         "style"=>"primary"
                     ]
                 ]
