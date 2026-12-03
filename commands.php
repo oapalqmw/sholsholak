@@ -59,10 +59,11 @@ if ($text === "/start" || str_starts_with($text, "/start ")) {
             "inline_keyboard" => [
                 [
                     [
-                        // Telegram has no button colors; the green heart
-                        // marks the green HELP button.
+                        // Bot API 9.4 (9 Feb 2026): real button colors.
+                        // "success" = green. Older clients show it plain.
                         "text" => "💚 HELP",
-                        "callback_data" => "help_main"
+                        "callback_data" => "help_main",
+                        "style" => "success"
                     ]
                 ]
             ]

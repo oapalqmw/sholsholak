@@ -1274,7 +1274,8 @@ if($data == "start_main"){
                 [
                     [
                         "text"=>"💚 HELP",
-                        "callback_data"=>"help_main"
+                        "callback_data"=>"help_main",
+                        "style"=>"success"
                     ]
                 ]
 
