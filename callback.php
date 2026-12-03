@@ -1098,8 +1098,48 @@ if($data == "help_commands"){
   
 🛠 𝗣𝗔𝗡𝗘𝗟  
   
-<code>.panel</code>  
-<code>.پنل</code>",  
+<code>.panel</code>
+<code>.پنل</code>
+
+━━━━━━━━━━━━━━
+
+👑 مالک‌ها
+
+<code>.setowner</code>
+<code>.تنظیم مالک</code>
+
+<code>.delowner</code>
+<code>.حذف مالک</code>
+
+<code>.owners</code>
+<code>.مالک ها</code>
+
+━━━━━━━━━━━━━━
+
+🤖 توکن‌ها
+
+<code>.testtokens</code>
+<code>.تست توکن ها</code>
+
+━━━━━━━━━━━━━━
+
+🔂 تکرار
+
+<code>.repeat X @username</code>
+<code>.تکرار X @username</code>
+
+تگ کردن کاربر با متن‌های TEXTS
+
+━━━━━━━━━━━━━━
+
+🎭 استیکر و گیف
+
+<code>.سیو استیکر</code>
+<code>.سیو گیف</code>
+
+<code>.اسپم X استیکر N</code>
+<code>.اسپم X گیف N</code>
+<code>.اسپم X متن N</code>",  
   
         "reply_markup"=>json_encode([  
             "inline_keyboard"=>[  
@@ -1118,6 +1158,133 @@ if($data == "help_commands"){
   
     return;  
 }
+
+
+/*
+====================
+HELP MAIN (from /start HELP button)
+Full help: every section of the bot, in one place.
+====================
+*/
+
+if($data == "help_main"){
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+
+        "text"=>
+"『 💚 𝗛𝗘𝗟𝗣 』
+
+『 👑 𝗧𝗘𝗥𝗢𝗥 』 — ربات اتکر گروه 😈
+
+━━━━━━━━━━━━━━
+
+👥 <b>دشمن‌ها</b>
+دشمن رو با <code>.تنظیم دشمن</code> ثبت کن؛ ربات به پیام‌هاش با متن‌های TEXTS جواب می‌ده — به نوبت با ربات اصلی و ربات‌های رله.
+<code>.تکرار دشمن X</code> همون متن‌ها رو X بار روی پیام دشمن ریپلای می‌کنه.
+
+📝 <b>متن‌ها (TEXTS)</b>
+متن‌های جواب دشمن این‌جان. <code>.text add TEXT</code> اضافه می‌کنه، <code>.text list</code> لیست می‌کنه، <code>.text del X</code> حذف می‌کنه.
+
+🔁 <b>اسپم</b>
+<code>.spam X TEXT</code> — X بار متن رو می‌فرسته. <code>.spam X استیکر N</code> / <code>.گیف N</code> / <code>.متن N</code> استیکر، گیف یا متن سیو‌شده رو روی پیام تارگت ریپلای می‌کنه. هر ربات ۵ پیام می‌فرسته، بعد نوبت ربات بعدیه.
+
+🔂 <b>تکرار</b>
+<code>.تکرار X @username</code> — کاربر رو X بار با متن‌های TEXTS تگ می‌کنه، چرخشی با همه ربات‌ها.
+
+📢 <b>اسپم زمان‌بندی‌شده</b>
+از پنل (📢 SPAM) روشن می‌شه: متن + تارگت + فاصله زمانی. سر وقت خودش تارگت رو تگ می‌کنه، هر بار با یه ربات متفاوت.
+
+🎭 <b>استیکر و گیف</b>
+روی استیکر/گیف ریپلای کن و <code>.سیو استیکر</code> / <code>.سیو گیف</code> رو بفرست. <code>.استیکرها</code> و <code>.گیف‌ها</code> لیست می‌کنن، <code>.حذف استیکر N</code> / <code>.حذف استیکرها</code> حذف می‌کنن.
+
+🤖 <b>توکن‌ها (ربات‌های رله)</b>
+<code>.settoken TOKEN</code> ربات رله اضافه می‌کنه (یا چند توکن رو زیر هم بنویس و روشون <code>.ست توکن</code> رو بفرست). <code>.تست توکن ها</code> چک می‌کنه هر ربات توی گروه هست یا نه. <code>.توکن ها</code> لیست، <code>.حذف توکن</code> حذف.
+
+👑 <b>مالک‌ها و مدیرها</b>
+اونر اصلی با <code>.تنظیم مالک</code> (ریپلای روی شخص) به بقیه دسترسی کامل اونر رو می‌ده — ست توکن، تست توکن و همه دستورای اونر. <code>.حذف مالک</code> دسترسی رو می‌گیره. <code>.تنظیم مدیر</code> مدیر اضافه می‌کنه (دستورای معمولی، بدون دستورای اونر).
+
+⚙️ <b>سیستم</b>
+<code>.system on/off</code> کل ربات رو روشن/خاموش می‌کنه. <code>.panel</code> پنل شیشه‌ای رو باز می‌کنه.",
+
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"🔙 BACK",
+                        "callback_data"=>"start_main",
+                        "style"=>"danger"
+                    ]
+                ]
+
+            ]
+        ])
+    ]);
+
+    return;
+}
+
+
+
+/*
+====================
+START MAIN (back to the /start welcome)
+====================
+*/
+
+if($data == "start_main"){
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "parse_mode"=>"HTML",
+
+        "text"=>
+"『 👑 𝗧𝗘𝗥𝗢𝗥 』
+
+ربات اتکر گروه 😈
+دشمن رو تگ کن، بقیه‌ش با منه!
+
+👥 <b>دشمن‌ها</b>
+جواب خودکار به پیام دشمن با متن‌های ذخیره‌شده — به نوبت با همه ربات‌ها
+
+🔁 <b>اسپم</b>
+اسپم چرخشی با ربات اصلی + ربات‌های رله (هر ربات ۵ پیام)
+
+📢 <b>اسپم زمان‌بندی‌شده</b>
+تگ دشمن سر وقت، از پنل تنظیم می‌شه
+
+🎭 <b>استیکر و گیف</b>
+سیو کن، بعد اسپم کن روی تارگت
+
+🔂 <b>تکرار</b>
+تگ کردن کاربر با متن‌های TEXTS
+
+🤖 <b>توکن‌ها</b>
+ربات‌های رله برای اسپم و جواب دشمن
+
+دستورات کامل رو از دکمه HELP ببین 👇",
+
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"💚 HELP",
+                        "callback_data"=>"help_main"
+                    ]
+                ]
+
+            ]
+        ])
+    ]);
+
+    return;
+}
+
 
 /*  
 ====================  

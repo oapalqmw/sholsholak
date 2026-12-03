@@ -117,18 +117,15 @@ if (($enemy["enabled"] ?? 1) == 0) {
 
 /*
 ====================
-CHECK DELAY
+NO DELAY GATE ANY MORE
 ====================
+
+The old per-enemy delay skipped rapid messages (of 3 fast messages
+only the 1st got a reply). Replies now rotate across the bots instead
+(see SEND REPLY below), so every enemy message gets an answer and the
+load is spread over the main bot + relay bots, exactly like .spam.
+The delay setting is kept in the database but no longer drops replies.
 */
-
-$delay = (int)$enemy["delay"];
-
-$lastReply = (int)$enemy["last_reply"];
-
-
-if ((time() - $lastReply) < $delay) {
-    return;
-}
 
 
 /*
@@ -155,13 +152,31 @@ SEND REPLY
 parse_mode=HTML می‌فرستیم.
 */
 
-bot("sendMessage",[
-    "chat_id"=>$chat_id,
-    "text"=>$text,
-    "parse_mode"=>"HTML",
-    "disable_web_page_preview"=>true,
-    "reply_to_message_id"=>$message_id
-]);
+// Rotate the reply across the main bot + relay token bots, exactly
+// like .spam: enemy message 1 answered by the main bot, message 2 by
+// relay 1, message 3 by relay 2, then back to the main bot. The
+// rotation key is reply_count, which is bumped on every attempt below,
+// so a failed send does not stick the rotation on one bot.
+$senders = [null];
+foreach (getBotTokens() as $relayToken) {
+    $senders[] = $relayToken;
+}
+$senderIndex = ((int)($enemy["reply_count"] ?? 0)) % count($senders);
+$sender = $senders[$senderIndex];
+
+$replyData = [
+    "chat_id" => $chat_id,
+    "text" => $text,
+    "parse_mode" => "HTML",
+    "disable_web_page_preview" => true,
+    "reply_to_message_id" => $message_id
+];
+
+if ($sender === null) {
+    bot("sendMessage", $replyData);
+} else {
+    botWithToken($sender["token"], "sendMessage", $replyData);
+}
 
 
 

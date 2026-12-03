@@ -212,6 +212,20 @@ VALUES
 )
 ");
 
+
+// Rotation counter for the scheduled spam sender (main + relay bots
+// take turns, like .spam). Added after the scheduler table.
+try {
+
+    $db->exec("
+        ALTER TABLE scheduler
+        ADD COLUMN send_count INTEGER DEFAULT 0
+    ");
+
+}catch(Exception $e){
+
+}
+
 /*
 ====================
 SPAM TARGETS
@@ -298,6 +312,25 @@ ADMINS (added with .setadmin / .تنظیم مدیر)
 
 $db->exec("
 CREATE TABLE IF NOT EXISTS admins(
+    user_id INTEGER UNIQUE,
+    username TEXT,
+    first_name TEXT,
+    added_by INTEGER,
+    created_at INTEGER
+)
+");
+
+
+/*
+====================
+OWNERS (added with .setowner / .تنظیم مالک)
+Only the main owner (OWNER_ID) can add/remove them. DB owners pass
+isOwner(), so all owner-only commands open for them.
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS owners(
     user_id INTEGER UNIQUE,
     username TEXT,
     first_name TEXT,

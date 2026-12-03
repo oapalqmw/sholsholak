@@ -52,11 +52,38 @@ if ($shouldCleanupUpdates) {
     $db->exec("DELETE FROM processed_updates WHERE processed_at < " . (time() - 604800));
 }
 
-require_once "commands.php";
-require_once "texts.php";
-require_once "reply.php";
-require_once "panel.php";
-require_once "callback.php";
+// Scheduled spam self-trigger: no external cron needed. Exits after one
+// cheap SELECT unless the scheduler is enabled and its delay has passed.
+runScheduledSpam();
+
+// Speed fast-path: in big groups most messages are from users the bot
+// does not care about. If the sender is not an owner/admin/enemy and
+// the message is not a command, skip loading the (large) handler files
+// entirely — they would all return without doing anything anyway.
+$messageForGate = $update["message"] ?? null;
+$skipHandlers = false;
+if (is_array($messageForGate) && empty($messageForGate["from"]["is_bot"])) {
+    $gateText = trim($messageForGate["text"] ?? "");
+    $isCommand = $gateText !== "" && ($gateText[0] === "." || $gateText[0] === "/");
+    if (!$isCommand) {
+        $gateUserId = (int)($messageForGate["from"]["id"] ?? 0);
+        if (!isAdmin($gateUserId)) {
+            $stmt = $db->prepare("SELECT 1 FROM enemies WHERE user_id = ? AND enabled = 1 LIMIT 1");
+            $stmt->execute([$gateUserId]);
+            if (!$stmt->fetchColumn()) {
+                $skipHandlers = true;
+            }
+        }
+    }
+}
+
+if (!$skipHandlers) {
+    require_once "commands.php";
+    require_once "texts.php";
+    require_once "reply.php";
+    require_once "panel.php";
+    require_once "callback.php";
+}
 
 
 ?>

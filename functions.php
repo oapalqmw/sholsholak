@@ -915,6 +915,19 @@ function showCommandsMenu($chat_id, $message_id)
 
 ╭ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ╮
 
+👑 <b>مالک‌ها</b>
+
+<code>.setowner</code>
+<code>.تنظیم مالک</code>
+
+<code>.delowner</code>
+<code>.حذف مالک</code>
+
+<code>.owners</code>
+<code>.مالک ها</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+
 👑 <b>مدیران</b>
 
 <code>.setadmin</code>
@@ -963,6 +976,13 @@ function showCommandsMenu($chat_id, $message_id)
 
 <code>.spam X گیف N</code>
 <code>.spam X متن N</code>
+
+🔂 <b>تکرار</b>
+
+<code>.repeat X @username</code>
+<code>.تکرار X @username</code>
+
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 
@@ -1777,6 +1797,98 @@ function deleteAllBotTokens()
 
 
 
+
+/*
+====================
+OWNERS (dynamic, added with .setowner / .تنظیم مالک)
+====================
+*/
+
+function ownerExists($user_id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        SELECT user_id
+        FROM owners
+        WHERE user_id = ?
+        LIMIT 1
+    ");
+
+    $stmt->execute([
+        $user_id
+    ]);
+
+    return (bool)$stmt->fetch(PDO::FETCH_ASSOC);
+}
+
+
+
+function addOwner($user_id, $username, $first_name, $added_by)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        INSERT OR IGNORE INTO owners
+        (
+            user_id,
+            username,
+            first_name,
+            added_by,
+            created_at
+        )
+        VALUES
+        (
+            ?,
+            ?,
+            ?,
+            ?,
+            ?
+        )
+    ");
+
+    return $stmt->execute([
+        $user_id,
+        $username,
+        $first_name,
+        $added_by,
+        time()
+    ]);
+}
+
+
+
+function removeOwner($user_id)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        DELETE FROM owners
+        WHERE user_id = ?
+    ");
+
+    return $stmt->execute([
+        $user_id
+    ]);
+}
+
+
+
+function getAllOwners()
+{
+    global $db;
+
+    $stmt = $db->query("
+        SELECT *
+        FROM owners
+        ORDER BY created_at ASC
+    ");
+
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+
+
 /*
 ====================
 SAVED MEDIA (stickers + gifs)
@@ -2111,6 +2223,154 @@ function updateSchedulerLastSend()
 }  
   
   
+
+/*
+====================
+SCHEDULED SPAM (scheduler table, panel SPAM section)
+Shared by the webhook self-trigger (index.php) and cron_spam.php.
+====================
+*/
+
+function buildTargetMentions($targets)
+{
+    // One clickable mention per target, exactly like Telegram builds
+    // it when you @ someone: username shown as @username, or the
+    // first name when there is no username, both linking tg://user?id=.
+    $mentions = [];
+
+    foreach ($targets as $target) {
+        $user_id    = (int)($target["user_id"] ?? 0);
+        $username   = ltrim(trim($target["username"] ?? ""), "@");
+        $first_name = trim($target["first_name"] ?? "");
+
+        if ($user_id <= 0) {
+            continue;
+        }
+
+        $first_name_esc = htmlspecialchars($first_name, ENT_QUOTES | ENT_HTML5, "UTF-8");
+        $username_esc   = htmlspecialchars($username,   ENT_QUOTES | ENT_HTML5, "UTF-8");
+
+        if ($username !== "") {
+            $display = "@" . $username_esc;
+        } elseif ($first_name !== "") {
+            $display = $first_name_esc;
+        } else {
+            $display = "User";
+        }
+
+        $mentions[] =
+            '<a href="tg://user?id=' . $user_id . '">'
+            . $display
+            . '</a>';
+    }
+
+    return $mentions;
+}
+
+
+
+function runScheduledSpam()
+{
+    // Sends one scheduled mention-spam message when it is due.
+    // Returns true when a message was sent, false otherwise.
+    // Safe to call on every webhook update and from cron: it exits
+    // fast unless the scheduler is enabled AND its delay has passed.
+    global $db;
+
+    $scheduler = getScheduler();
+    if (!$scheduler) {
+        return false;
+    }
+
+    if ((int)($scheduler["enabled"] ?? 0) !== 1) {
+        return false;
+    }
+
+    $text = trim($scheduler["text"] ?? "");
+    if ($text === "") {
+        return false;
+    }
+
+    $delay = (int)($scheduler["delay"] ?? 60);
+    if ($delay < 60) {
+        $delay = 60;
+    }
+
+    $lastSend = (int)($scheduler["last_send"] ?? 0);
+    if ((time() - $lastSend) < $delay) {
+        return false;
+    }
+
+    $targets = getSpamTargets();
+    if (!$targets) {
+        return false;
+    }
+
+    $mentions = buildTargetMentions($targets);
+    if (!$mentions) {
+        return false;
+    }
+
+    // Target chat: the scheduler's own chat_id first, spam_settings
+    // as a fallback (older panel flows stored it there).
+    $chat_id = $scheduler["chat_id"] ?? null;
+    if (!$chat_id) {
+        $stmt = $db->query("
+            SELECT chat_id
+            FROM spam_settings
+            WHERE id = 1
+            LIMIT 1
+        ");
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $chat_id = $row["chat_id"] ?? null;
+    }
+    if (!$chat_id) {
+        return false;
+    }
+
+    // Claim this slot BEFORE sending, so a concurrent cron run or a
+    // second webhook tick cannot send the same scheduled message twice.
+    updateSchedulerLastSend();
+
+    $finalText = $text . "\n\n" . implode("\n", $mentions);
+
+    // Rotate the sender across the main bot + relay token bots,
+    // exactly like .spam: each scheduled firing goes out from the
+    // next bot in turn, so every relay bot takes part.
+    $senders = [null];
+    foreach (getBotTokens() as $relayToken) {
+        $senders[] = $relayToken;
+    }
+    $senderIndex = ((int)($scheduler["send_count"] ?? 0)) % count($senders);
+    $sender = $senders[$senderIndex];
+
+    $data = [
+        "chat_id" => $chat_id,
+        "text" => $finalText,
+        "parse_mode" => "HTML",
+        "disable_web_page_preview" => true
+    ];
+
+    $result = ($sender === null)
+        ? bot("sendMessage", $data)
+        : botWithToken($sender["token"], "sendMessage", $data);
+
+    if (!empty($result["ok"])) {
+        // Advance the rotation only when the send landed.
+        $stmt = $db->prepare("
+            UPDATE scheduler
+            SET send_count = send_count + 1
+            WHERE id = 1
+        ");
+        $stmt->execute();
+        return true;
+    }
+
+    return false;
+}
+
+
+
 /*  
 ====================  
 SPAM TARGETS  

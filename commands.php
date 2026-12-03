@@ -13,15 +13,69 @@ if(!isAdmin($message["from"]["id"] ?? 0)){
   
 $text = trim($message["text"] ?? "");
 
+$chat_id = $message["chat"]["id"];
+
+$message_id = $message["message_id"];
+
 // All command handlers in this file use dot-prefixed commands.
 // Ignore ordinary messages before touching SQLite.
+/*
+====================
+START / WELCOME (admin only)
+====================
+*/
+
+if ($text === "/start" || str_starts_with($text, "/start ")) {
+
+    bot("sendMessage", [
+        "chat_id" => $chat_id,
+        "text" =>
+"『 👑 𝗧𝗘𝗥𝗢𝗥 』
+
+ربات اتکر گروه 😈
+دشمن رو تگ کن، بقیه‌ش با منه!
+
+👥 <b>دشمن‌ها</b>
+جواب خودکار به پیام دشمن با متن‌های ذخیره‌شده — به نوبت با همه ربات‌ها
+
+🔁 <b>اسپم</b>
+اسپم چرخشی با ربات اصلی + ربات‌های رله (هر ربات ۵ پیام)
+
+📢 <b>اسپم زمان‌بندی‌شده</b>
+تگ دشمن سر وقت، از پنل تنظیم می‌شه
+
+🎭 <b>استیکر و گیف</b>
+سیو کن، بعد اسپم کن روی تارگت
+
+🔂 <b>تکرار</b>
+تگ کردن کاربر با متن‌های TEXTS
+
+🤖 <b>توکن‌ها</b>
+ربات‌های رله برای اسپم و جواب دشمن
+
+دستورات کامل رو از دکمه HELP ببین 👇",
+        "parse_mode" => "HTML",
+        "reply_markup" => json_encode([
+            "inline_keyboard" => [
+                [
+                    [
+                        // Telegram has no button colors; the green heart
+                        // marks the green HELP button.
+                        "text" => "💚 HELP",
+                        "callback_data" => "help_main"
+                    ]
+                ]
+            ]
+        ])
+    ]);
+
+    return;
+}
+
+
 if ($text === "" || $text[0] !== ".") {
     return;
 }  
-  
-$chat_id = $message["chat"]["id"];  
-  
-$message_id = $message["message_id"];  
   
 /*
 ====================
@@ -1109,6 +1163,245 @@ if ($text == ".admins" || $text == ".مدیران") {
 
     return;
 }
+
+/*
+====================
+SET OWNER (MAIN owner only)
+Reply to someone (or @username/id) to give them full owner access:
+settoken, testtokens, setadmin, panel settings, everything the
+main owner can do. They are stored in the owners table.
+====================
+*/
+
+if (
+    $text == ".setowner" ||
+    $text == ".تنظیم مالک" ||
+    str_starts_with($text, ".setowner ") ||
+    str_starts_with($text, ".تنظیم مالک ")
+) {
+
+    if (!isMainOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر اصلی می‌تونه مالک تنظیم کنه.");
+        return;
+    }
+
+    $targetUser = null;
+
+    if (isset($message["reply_to_message"])) {
+
+        $targetUser = $message["reply_to_message"]["from"];
+
+    } else {
+
+        if (str_starts_with($text, ".setowner")) {
+            $target = trim(substr($text, strlen(".setowner")));
+        } else {
+            $target = trim(substr($text, strlen(".تنظیم مالک")));
+        }
+
+        if ($target == "") {
+            adminMessage(
+                $chat_id,
+                "❌ روی پیام شخص ریپلای کن یا یوزرنیم/آیدی بده.\n\nمثال:\n.setowner @username\n.setowner 123456789"
+            );
+            return;
+        }
+
+        if (str_starts_with($target, "@")) {
+            $target = $target;
+        } elseif (is_numeric($target)) {
+            $target = (string)$target;
+        } else {
+            $target = "@".$target;
+        }
+
+        $targetUser = getTelegramUser($target);
+
+        if (!$targetUser) {
+            adminMessage(
+                $chat_id,
+                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
+            );
+            return;
+        }
+    }
+
+    $user_id = $targetUser["id"];
+    $username = $targetUser["username"] ?? "";
+    $first_name = $targetUser["first_name"] ?? "Unknown";
+
+    if ((int)$user_id === (int)OWNER_ID) {
+        adminMessage($chat_id, "👑 این شخص خودش اونر اصلیه.");
+        return;
+    }
+
+    if (ownerExists($user_id)) {
+        adminMessage(
+            $chat_id,
+            "⚠️ این شخص قبلاً مالکه.\n\n👤 {$first_name}\n🆔 {$user_id}"
+        );
+        return;
+    }
+
+    addOwner(
+        $user_id,
+        $username,
+        $first_name,
+        $message["from"]["id"]
+    );
+
+    $displayUsername = !empty($username)
+        ? "@".$username
+        : "-";
+
+    adminMessageAndDeleteCommand(
+        $chat_id,
+        "✅ مالک ثبت شد.\n\n".
+        "👤 {$first_name}\n".
+        "🔗 {$displayUsername}\n".
+        "🆔 {$user_id}\n\n".
+        "👑 حالا همه دستورای اونر (ست توکن، تست توکن و...) واسش بازه.",
+        $message_id
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+DELETE OWNER (MAIN owner only)
+====================
+*/
+
+if (
+    $text == ".delowner" ||
+    $text == ".حذف مالک" ||
+    str_starts_with($text, ".delowner ") ||
+    str_starts_with($text, ".حذف مالک ")
+) {
+
+    if (!isMainOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر اصلی می‌تونه مالک حذف کنه.");
+        return;
+    }
+
+    $targetUser = null;
+
+    if (isset($message["reply_to_message"])) {
+
+        $targetUser = $message["reply_to_message"]["from"];
+
+    } else {
+
+        if (str_starts_with($text, ".delowner")) {
+            $target = trim(substr($text, strlen(".delowner")));
+        } else {
+            $target = trim(substr($text, strlen(".حذف مالک")));
+        }
+
+        if ($target == "") {
+            adminMessage(
+                $chat_id,
+                "❌ روی پیام شخص ریپلای کن یا یوزرنیم/آیدی بده.\n\nمثال:\n.delowner @username\n.delowner 123456789"
+            );
+            return;
+        }
+
+        if (str_starts_with($target, "@")) {
+            $target = $target;
+        } elseif (is_numeric($target)) {
+            $target = (string)$target;
+        } else {
+            $target = "@".$target;
+        }
+
+        $targetUser = getTelegramUser($target);
+
+        if (!$targetUser) {
+            adminMessage(
+                $chat_id,
+                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
+            );
+            return;
+        }
+    }
+
+    $user_id = $targetUser["id"];
+    $username = $targetUser["username"] ?? "";
+    $first_name = $targetUser["first_name"] ?? "Unknown";
+
+    if ((int)$user_id === (int)OWNER_ID) {
+        adminMessage($chat_id, "❌ نمی‌تونی اونر اصلی رو حذف کنی.");
+        return;
+    }
+
+    if (!ownerExists($user_id)) {
+        adminMessage(
+            $chat_id,
+            "⚠️ این شخص مالک نیست.\n\n👤 {$first_name}\n🆔 {$user_id}"
+        );
+        return;
+    }
+
+    removeOwner($user_id);
+
+    $displayUsername = !empty($username)
+        ? "@".$username
+        : "-";
+
+    adminMessageAndDeleteCommand(
+        $chat_id,
+        "✅ مالک حذف شد.\n\n".
+        "👤 {$first_name}\n".
+        "🔗 {$displayUsername}\n".
+        "🆔 {$user_id}",
+        $message_id
+    );
+
+    return;
+}
+
+
+
+/*
+====================
+LIST OWNERS
+====================
+*/
+
+if ($text == ".owners" || $text == ".مالک ها" || $text == ".مالک‌ها") {
+
+    if (!isOwner($message["from"]["id"] ?? 0)) {
+        adminMessage($chat_id, "❌ فقط اونر می‌تونه مالک‌ها رو ببینه.");
+        return;
+    }
+
+    $owners = getAllOwners();
+
+    $lines = [];
+    $lines[] = "👑 اونر اصلی:\n🆔 " . OWNER_ID;
+
+    if (!$owners) {
+        $lines[] = "\n— مالک دیگه‌ای ثبت نشده.";
+    } else {
+        $lines[] = "";
+        foreach ($owners as $owner) {
+            $name = $owner["first_name"] ?? "Unknown";
+            $uname = !empty($owner["username"]) ? " @" . $owner["username"] : "";
+            $lines[] = "👤 {$name}{$uname}\n🆔 {$owner["user_id"]}";
+        }
+    }
+
+    adminMessage(
+        $chat_id,
+        "👑 مالک‌ها:\n\n" . implode("\n", $lines)
+    );
+
+    return;
+}
+
 
 
 
@@ -2249,36 +2542,227 @@ if(
     }
     clearLongOperationStop();
 
-    for($i = 0; $i < $count; $i++){
-
-        if(isLongOperationStopRequested()){
-            break;
-        }
-
-        $replyText = getRandomEnemyText();
-
-
-        if(!$replyText){
-            break;
-        }
-
-
-        bot("sendMessage",[
-            "chat_id"=>$chat_id,
-            "text"=>$replyText,
-            "parse_mode"=>"HTML",
-            "disable_web_page_preview"=>true,
-            "reply_to_message_id" =>
-                $message["reply_to_message"]["message_id"]
-        ]);
-
+        // Rotation across main + relay bots, exactly like .spam:
+    // 5-message turns, cycling senders in order, 1s between turns.
+    $senders = [null];
+    foreach (getBotTokens() as $relayToken) {
+        $senders[] = $relayToken;
     }
+
+    $remaining = $count;
+    $turn = 0;
+
+    while ($remaining > 0) {
+
+        if (isLongOperationStopRequested()) {
+            break;
+        }
+
+        $chunk = min(5, $remaining);
+        $senderIndex = $turn % count($senders);
+        $sender = $senders[$senderIndex];
+
+        if ($turn > 0) {
+            sleep(1);
+            if (isLongOperationStopRequested()) {
+                break;
+            }
+        }
+
+        for ($i = 0; $i < $chunk; $i++) {
+
+            if (isLongOperationStopRequested()) {
+                break 2;
+            }
+
+            $replyText = getRandomEnemyText();
+
+            if (!$replyText) {
+                break 2;
+            }
+
+            $data = [
+                "chat_id" => $chat_id,
+                "text" => $replyText,
+                "parse_mode" => "HTML",
+                "disable_web_page_preview" => true,
+                "reply_to_message_id" =>
+                    $message["reply_to_message"]["message_id"]
+            ];
+
+            if ($sender === null) {
+                bot("sendMessage", $data);
+            } else {
+                botWithToken($sender["token"], "sendMessage", $data);
+            }
+        }
+
+        $remaining -= $chunk;
+        $turn++;
+    }
+
 
 
     releaseLongOperationLock($operationLock);
 
     return;
 }
+
+/*
+====================
+REPEAT TAG: .تکرار 10 @username  /  .repeat 10 @username
+Tags a user N times with the saved TEXTS (enemy_texts), rotating
+across the main bot + relay bots in 5-message turns, like .spam.
+Each bot sends 5, then the next bot takes over. Texts cycle through
+the TEXTS list in order. @username in the args wins; without it,
+reply to the target's message instead.
+====================
+*/
+
+if (
+    str_starts_with($text, ".تکرار ") ||
+    str_starts_with($text, ".repeat ")
+) {
+
+    $cmd = str_starts_with($text, ".تکرار")
+        ? ".تکرار"
+        : ".repeat";
+
+    $args = trim(substr($text, strlen($cmd)));
+
+    $targetTag = "";
+    if (preg_match('/@([A-Za-z0-9_]{5,})/u', $args, $m)) {
+        $targetTag = "@" . $m[1];
+        $args = trim(str_replace($m[0], "", $args));
+    }
+
+    $targetUser = null;
+    if ($targetTag === "" && isset($message["reply_to_message"])) {
+        $targetUser = $message["reply_to_message"]["from"];
+    }
+
+    if ($targetTag === "" && $targetUser === null) {
+        adminMessage(
+            $chat_id,
+            "❌ یوزرنیم تارگت رو بده یا روی پیامش ریپلای کن.\n\nمثال:\n.تکرار 10 @username"
+        );
+        return;
+    }
+
+    if (!is_numeric($args) || (int)$args < 1) {
+        adminMessage(
+            $chat_id,
+            "❌ مثال:\n.تکرار 10 @username"
+        );
+        return;
+    }
+
+    $count = min((int)$args, 1000);
+
+    // Mention: plain @username when given, else a clickable
+    // tg://user?id= link on the first name (same as scheduled spam).
+    if ($targetTag !== "") {
+        $mention = $targetTag;
+    } else {
+        $uid = (int)($targetUser["id"] ?? 0);
+        $uname = ltrim(trim($targetUser["username"] ?? ""), "@");
+        $fname = htmlspecialchars(trim($targetUser["first_name"] ?? "User"), ENT_QUOTES | ENT_HTML5, "UTF-8");
+        $display = $uname !== ""
+            ? "@" . htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5, "UTF-8")
+            : $fname;
+        $mention = '<a href="tg://user?id=' . $uid . '">' . $display . '</a>';
+    }
+
+    // In reply mode the tags also land as replies on their message.
+    $repeatReplyTo = isset($message["reply_to_message"])
+        ? (int)$message["reply_to_message"]["message_id"]
+        : null;
+
+    $texts = getEnemyTexts();
+    if (!$texts) {
+        adminMessage(
+            $chat_id,
+            "❌ هنوز متنی ثبت نشده.\n\nاول با .text add متن اضافه کن."
+        );
+        return;
+    }
+
+    bot("deleteMessage", [
+        "chat_id" => $chat_id,
+        "message_id" => $message_id
+    ]);
+
+    $operationLock = acquireLongOperationLock();
+    if ($operationLock === false) {
+        adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
+        return;
+    }
+    clearLongOperationStop();
+
+    // Rotation across main + relay bots, exactly like .spam.
+    $senders = [null];
+    foreach (getBotTokens() as $relayToken) {
+        $senders[] = $relayToken;
+    }
+
+    $remaining = $count;
+    $turn = 0;
+    $textIndex = 0;
+    $textCount = count($texts);
+
+    while ($remaining > 0) {
+
+        if (isLongOperationStopRequested()) {
+            break;
+        }
+
+        $chunk = min(5, $remaining);
+        $senderIndex = $turn % count($senders);
+        $sender = $senders[$senderIndex];
+
+        if ($turn > 0) {
+            sleep(1);
+            if (isLongOperationStopRequested()) {
+                break;
+            }
+        }
+
+        for ($i = 0; $i < $chunk; $i++) {
+
+            if (isLongOperationStopRequested()) {
+                break 2;
+            }
+
+            $row = $texts[$textIndex % $textCount];
+            $textIndex++;
+
+            $data = [
+                "chat_id" => $chat_id,
+                "text" => $row["text"] . "\n" . $mention,
+                "parse_mode" => "HTML",
+                "disable_web_page_preview" => true
+            ];
+
+            if ($repeatReplyTo !== null) {
+                $data["reply_to_message_id"] = $repeatReplyTo;
+            }
+
+            if ($sender === null) {
+                bot("sendMessage", $data);
+            } else {
+                botWithToken($sender["token"], "sendMessage", $data);
+            }
+        }
+
+        $remaining -= $chunk;
+        $turn++;
+    }
+
+    releaseLongOperationLock($operationLock);
+
+    return;
+}
+
 
 
 ?>
