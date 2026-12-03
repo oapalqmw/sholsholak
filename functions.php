@@ -2371,6 +2371,88 @@ function runScheduledSpam()
 
 
 
+
+/*
+====================
+SCHEDULED SPAM WATCHDOG (code-only cron)
+====================
+
+The loop in cron_loop.php is the scheduler's clock: it calls
+runScheduledSpam() every 60s even when the group is quiet, so a
+scheduled firing lands on time instead of waiting for the next
+message to arrive. ensureCronLoop() spawns it detached from the
+webhook; the loop is cheap (one SELECT per cycle while idle) and
+shares the same database, so no Railway cron service, no external
+cron service and no dashboard setup are needed.
+
+Liveness is checked via /proc (no posix extension needed) and the
+PID file lives next to the database, so a container restart leaves
+a stale PID and the next webhook request respawns the loop.
+*/
+
+function cronLoopPidFile()
+{
+    $dbPath = getenv("DB_PATH") ?: __DIR__ . "/attack.db";
+    return dirname($dbPath) . "/cron_loop.pid";
+}
+
+function cronLoopIsAlive($pid)
+{
+    $pid = (int)$pid;
+    if ($pid <= 0) {
+        return false;
+    }
+    return file_exists("/proc/" . $pid);
+}
+
+function ensureCronLoop()
+{
+    // Only the web server spawns the loop. Plain CLI runs
+    // (cron_spam.php, cron_loop.php itself) must not respawn it.
+    // php -S reports sapi "cli" too, but it sets SERVER_SOFTWARE;
+    // a plain CLI run does not.
+    if (empty($_SERVER["SERVER_SOFTWARE"])) {
+        return;
+    }
+    if (!function_exists("shell_exec")) {
+        return;
+    }
+
+    $pidFile = cronLoopPidFile();
+    $lockFile = $pidFile . ".lock";
+    $lock = @fopen($lockFile, "c");
+    if (!$lock) {
+        return;
+    }
+    if (!flock($lock, LOCK_EX)) {
+        fclose($lock);
+        return;
+    }
+
+    $oldPid = (int)@file_get_contents($pidFile);
+    if ($oldPid > 0 && cronLoopIsAlive($oldPid)) {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+        return; // already running
+    }
+
+    // Spawn detached: it outlives this request. The loop re-reads
+    // the DB every cycle, so scheduler changes apply without a
+    // restart. CRON_LOOP_CMD is a test-only override (default php).
+    $phpCmd = getenv("CRON_LOOP_CMD") ?: "php";
+    $script = __DIR__ . "/cron_loop.php";
+    $cmd = "nohup " . $phpCmd . " " . escapeshellarg($script) . " > /dev/null 2>&1 & echo $!";
+    $out = @shell_exec($cmd);
+    $pid = (int)trim((string)$out);
+    if ($pid > 0) {
+        @file_put_contents($pidFile, (string)$pid);
+    }
+
+    flock($lock, LOCK_UN);
+    fclose($lock);
+}
+
+
 /*  
 ====================  
 SPAM TARGETS  

@@ -56,6 +56,11 @@ if ($shouldCleanupUpdates) {
 // cheap SELECT unless the scheduler is enabled and its delay has passed.
 runScheduledSpam();
 
+// Code-only cron: make sure the background loop (cron_loop.php) is
+// alive, so scheduled spam also fires on time when the group is
+// quiet and no update arrives. Cheap no-op when it already runs.
+ensureCronLoop();
+
 // Speed fast-path: in big groups most messages are from users the bot
 // does not care about. If the sender is not an owner/admin/enemy and
 // the message is not a command, skip loading the (large) handler files

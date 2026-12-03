@@ -6,11 +6,16 @@ if(!$callback){
     return;  
 }  
   
-if(!isAdmin($callback["from"]["id"] ?? 0)){  
+$data = $callback["data"] ?? "";  
+  
+// /start HELP flow is public: anyone who got the welcome (including
+// non-admins in a private chat) may open HELP and go back to it.
+// Every other callback stays admin-only.
+$isPublicCallback = ($data === "help_main" || $data === "start_main");  
+  
+if(!$isPublicCallback && !isAdmin($callback["from"]["id"] ?? 0)){  
     return;  
 }  
-  
-$data = $callback["data"] ?? "";  
   
 $chat_id = $callback["message"]["chat"]["id"];  
 $message_id = $callback["message"]["message_id"];  
@@ -57,60 +62,60 @@ if($data == "panel_back"){
 
 𝗖𝗵𝗼𝗼𝘀𝗲 𝗮 𝘀𝗲𝗰𝘁𝗶𝗼𝗻 👇",  
   
-        "reply_markup"=>json_encode([  
-            "inline_keyboard"=>[  
-  
-                [  
-                    [  
-                        "text"=>"👥 𝗘𝗡𝗘𝗠𝗜𝗘𝗦",  
-                        "callback_data"=>"panel_enemies",  
-                        "style"=>"success"  
-                    ],  
-                    [  
-                        "text"=>"📝 𝗧𝗘𝗫𝗧𝗦",  
-                        "callback_data"=>"panel_texts",  
-                        "style"=>"success"  
-                    ]  
-                ],  
-  
-                [  
-                    [  
-                        "text"=>"📢 𝗦𝗣𝗔𝗠",  
-                        "callback_data"=>"panel_spam",  
-                        "style"=>"success"  
-                    ]  
-                ],  
-  
-                [  
-                    [  
-                        "text"=>"📊 𝗦𝗧𝗔𝗧𝗜𝗦𝗧𝗜𝗖𝗦",  
-                        "callback_data"=>"panel_stats",  
-                        "style"=>"primary"  
-                    ],  
-                    [  
-                        "text"=>"📖 𝗛𝗘𝗟𝗣",  
-                        "callback_data"=>"panel_help",  
-                        "style"=>"primary"  
-                    ]  
-                ],  
-  
-                [  
-                    [  
-                        "text"=>"⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦",  
-                        "callback_data"=>"panel_settings",  
-                        "style"=>"primary"  
-                    ]  
-                ],  
-  
-                [  
-                    [  
-                        "text"=>"☑️ 𝗖𝗟𝗢𝗦𝗘",  
-                        "callback_data"=>"panel_close",  
-                        "style"=>"danger"  
-                    ]  
-                ]  
-  
-            ]  
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[
+
+                [
+                    [
+                        "text"=>"👥 𝗘𝗡𝗘𝗠𝗜𝗘𝗦",
+                        "callback_data"=>"panel_enemies",
+                        "style"=>"success"
+                    ],
+                    [
+                        "text"=>"📝 𝗧𝗘𝗫𝗧𝗦",
+                        "callback_data"=>"panel_texts",
+                        "style"=>"success"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"📢 𝗦𝗣𝗔𝗠",
+                        "callback_data"=>"panel_spam",
+                        "style"=>"success"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"📊 𝗦𝗧𝗔𝗧𝗜𝗦𝗧𝗜𝗖𝗦",
+                        "callback_data"=>"panel_stats",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"📖 𝗛𝗘𝗟𝗣",
+                        "callback_data"=>"panel_help",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦",
+                        "callback_data"=>"panel_settings",
+                        "style"=>"primary"
+                    ]
+                ],
+
+                [
+                    [
+                        "text"=>"☑️ 𝗖𝗟𝗢𝗦𝗘",
+                        "callback_data"=>"panel_close",
+                        "style"=>"danger"
+                    ]
+                ]
+
+            ]
         ])  
     ]);  
   
@@ -1175,7 +1180,7 @@ if($data == "help_main"){
         "parse_mode"=>"HTML",
 
         "text"=>
-"『 💚 𝗛𝗘𝗟𝗣 』
+"『 𝗛𝗘𝗟𝗣 』
 
 『 👑 𝗧𝗘𝗥𝗢𝗥 』 — ربات اتکر گروه 😈
 
@@ -1273,9 +1278,16 @@ if($data == "start_main"){
 
                 [
                     [
-                        "text"=>"💚 HELP",
+                        "text"=>"HELP",
                         "callback_data"=>"help_main",
                         "style"=>"success"
+                    ]
+                ],
+                [
+                    [
+                        "text"=>"Mini App",
+                        "web_app"=>["url"=>"https://sholsholak-production.up.railway.app/miniapp/"],
+                        "style"=>"primary"
                     ]
                 ]
 

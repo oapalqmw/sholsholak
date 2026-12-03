@@ -6,26 +6,14 @@ if (!$message) {
     return;  
 }  
   
-if(!isAdmin($message["from"]["id"] ?? 0)){  
-    return;  
-}  
-  
-  
 $text = trim($message["text"] ?? "");
 
 $chat_id = $message["chat"]["id"];
 
 $message_id = $message["message_id"];
 
-// All command handlers in this file use dot-prefixed commands.
-// Ignore ordinary messages before touching SQLite.
-/*
-====================
-START / WELCOME (admin only)
-====================
-*/
 
-if ($text === "/start" || str_starts_with($text, "/start ")) {
+if (($text === "/start" || str_starts_with($text, "/start ")) && ($message["chat"]["type"] ?? "") === "private") {
 
     bot("sendMessage", [
         "chat_id" => $chat_id,
@@ -61,9 +49,17 @@ if ($text === "/start" || str_starts_with($text, "/start ")) {
                     [
                         // Bot API 9.4 (9 Feb 2026): real button colors.
                         // "success" = green. Older clients show it plain.
-                        "text" => "💚 HELP",
+                        "text" => "HELP",
                         "callback_data" => "help_main",
                         "style" => "success"
+                    ]
+                ],
+                [
+                    [
+                        // Opens the mini app. "primary" = blue.
+                        "text" => "Mini App",
+                        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/"],
+                        "style" => "primary"
                     ]
                 ]
             ]
@@ -72,6 +68,19 @@ if ($text === "/start" || str_starts_with($text, "/start ")) {
 
     return;
 }
+
+if(!isAdmin($message["from"]["id"] ?? 0)){  
+    return;  
+}  
+  
+  
+// All command handlers in this file use dot-prefixed commands.
+// Ignore ordinary messages before touching SQLite.
+/*
+====================
+START / WELCOME (admin only)
+====================
+*/
 
 
 if ($text === "" || $text[0] !== ".") {
