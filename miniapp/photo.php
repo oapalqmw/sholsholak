@@ -1,31 +1,57 @@
 <?php
-// Profile-photo proxy for the mini app (Edit 10).
+// Profile-photo proxy for the mini app (Edit 10/11).
 //
-// The frontend shows each relay bot's name + profile photo next to
-// its "حذف توکن" button. A photo URL from getFile contains the bot
-// token, so it must NEVER be sent to the client — this endpoint
-// downloads the bytes server-side (with the MAIN bot token, which
-// may fetch any user's profile photos) and streams them out.
+// The frontend shows each relay bot's and each registered person's
+// name + profile photo next to their delete/enable buttons. A photo
+// URL from getFile contains the bot token, so it must NEVER be sent
+// to the client — this endpoint downloads the bytes server-side
+// (with the MAIN bot token, which may fetch any user's profile
+// photos) and streams them out.
 //
-// GET ?bot=<bot_id> — only the main bot or a relay bot from the DB.
-// Anything else (or no photo) -> 404; the frontend falls back to an
-// initial-letter avatar.
+// GET ?bot=<bot_id> (a relay bot) or ?user=<user_id> (a person).
+// A user photo is served only for people the bot knows: DB owners,
+// DB admins, enemies or spam targets — never for an arbitrary id.
+// Anything else (unknown id, or no photo) -> 404; the frontend falls
+// back to an initial-letter avatar.
 
 require_once __DIR__ . "/../config.php";
 require_once __DIR__ . "/../database.php";
 require_once __DIR__ . "/../security.php";
 require_once __DIR__ . "/../functions.php";
 
-$botId = (int)($_GET["bot"] ?? 0);
-if ($botId <= 0) {
+$targetId = (int)($_GET["bot"] ?? $_GET["user"] ?? 0);
+$isBot = isset($_GET["bot"]);
+if ($targetId <= 0) {
     http_response_code(404);
     exit;
 }
 
-$allowed = ($botId === (int)BOT_ID);
-if (!$allowed) {
-    foreach (getBotTokens() as $tk) {
-        if ((int)($tk["bot_id"] ?? 0) === $botId) {
+$allowed = false;
+if ($isBot) {
+    $allowed = ($targetId === (int)BOT_ID);
+    if (!$allowed) {
+        foreach (getBotTokens() as $tk) {
+            if ((int)($tk["bot_id"] ?? 0) === $targetId) {
+                $allowed = true;
+                break;
+            }
+        }
+        if (!$allowed) {
+            foreach (getAllBotTokens() as $tk) {
+                if ((int)($tk["bot_id"] ?? 0) === $targetId) {
+                    $allowed = true;
+                    break;
+                }
+            }
+        }
+    }
+} else {
+    // Only people registered in the bot's own tables.
+    global $db;
+    foreach (["owners", "admins", "enemies", "spam_targets"] as $table) {
+        $stmt = $db->prepare("SELECT 1 FROM $table WHERE user_id = ? LIMIT 1");
+        $stmt->execute([$targetId]);
+        if ($stmt->fetchColumn()) {
             $allowed = true;
             break;
         }
@@ -36,7 +62,7 @@ if (!$allowed) {
     exit;
 }
 
-$photos = bot("getUserProfilePhotos", ["user_id" => $botId, "limit" => 1]);
+$photos = bot("getUserProfilePhotos", ["user_id" => $targetId, "limit" => 1]);
 $fileId = $photos["result"]["photos"][0][0]["file_id"] ?? null;
 if (!$fileId) {
     http_response_code(404);

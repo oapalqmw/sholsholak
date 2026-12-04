@@ -378,34 +378,41 @@ switch ($action) {
         deleteSpamTarget($id);
         apiOut(["ok" => true]);
 
+    case "set_token_enabled":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $id = (int)($input["id"] ?? 0);
+        $enabled = !empty($input["enabled"]);
+        if ($id <= 0) apiOut(["ok" => false, "error" => "آیدی نامعتبر."], 400);
+        setBotTokenEnabled($id, $enabled);
+        apiOut(["ok" => true, "enabled" => $enabled]);
+
     case "get_permissions":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
-        // DB admins + static (hardcoded) admins, merged and deduped.
-        // The main owner is excluded — owners always have access.
-        $byId = [];
-        foreach (getAdmins() as $a) {
-            $byId[(int)$a["user_id"]] = ["user_id" => (int)$a["user_id"], "username" => $a["username"] ?? "", "first_name" => $a["first_name"] ?? ""];
-        }
-        foreach (getStaticAdminIds() as $sid) {
-            $sid = (int)$sid;
-            if ($sid === (int)OWNER_ID || isset($byId[$sid])) continue;
-            $u = getTelegramUser($sid);
-            $byId[$sid] = ["user_id" => $sid, "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? ""];
+        // Already scoped by the server: the main owner gets all DB
+        // owners + all DB admins; an added owner gets only the admins
+        // they added. Hardcoded (static) admins are NOT listed — the
+        // bot's own .admins only shows DB-registered admins.
+        $scope = getPermissionScope($uid);
+        $owners = [];
+        foreach ($scope["owners"] as $o) {
+            $owners[] = ["user_id" => (int)$o["user_id"], "username" => $o["username"] ?? "", "first_name" => $o["first_name"] ?? "", "permissions" => $o["permissions"]];
         }
         $admins = [];
-        foreach ($byId as $a) {
-            $a["permissions"] = getAdminPermissions($a["user_id"]);
-            $admins[] = $a;
+        foreach ($scope["admins"] as $a) {
+            $admins[] = ["user_id" => (int)$a["user_id"], "username" => $a["username"] ?? "", "first_name" => $a["first_name"] ?? "", "permissions" => $a["permissions"]];
         }
-        apiOut(["ok" => true, "keys" => adminPermissionKeys(), "admins" => $admins]);
+        apiOut(["ok" => true, "keys" => adminPermissionKeys(), "owners" => $owners, "admins" => $admins, "is_main_owner" => $isMain]);
 
     case "set_permission":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
-        $adminId = (int)($input["admin_id"] ?? 0);
+        $targetId = (int)($input["user_id"] ?? $input["admin_id"] ?? 0);
         $key = $input["key"] ?? "";
         $allowed = !empty($input["allowed"]);
-        if ($adminId <= 0 || $adminId === (int)OWNER_ID) apiOut(["ok" => false, "error" => "مدیر نامعتبر."], 400);
-        if (!setAdminPermission($adminId, $key, $allowed)) apiOut(["ok" => false, "error" => "دستور نامعتبر."], 400);
+        if ($targetId <= 0) apiOut(["ok" => false, "error" => "مدیر نامعتبر."], 400);
+        // Ownership rule: the main owner may edit anyone (except
+        // himself); an added owner may edit only the admins THEY added.
+        if (!canEditPermissions($uid, $targetId)) apiOut(["ok" => false, "error" => "فقط مالک اصلی یا مالکی که این مدیر رو اضافه کرده می‌تونه دسترسی‌هاش رو تغییر بده."], 403);
+        if (!setAdminPermission($targetId, $key, $allowed)) apiOut(["ok" => false, "error" => "دستور نامعتبر."], 400);
         apiOut(["ok" => true]);
 
     case "lists":
@@ -429,9 +436,11 @@ switch ($action) {
             $texts[] = ["id" => (int)$t["id"], "text" => strip_tags($t["text"] ?? "")];
         }
         // Tokens are NEVER sent raw — only the masked label + username.
+        // All tokens (incl. disabled ones) so the mini app can show
+        // and re-enable them; getBotTokens() only returns enabled ones.
         $tokens = [];
-        foreach (getBotTokens() as $tk) {
-            $tokens[] = ["id" => (int)$tk["id"], "bot_id" => (int)($tk["bot_id"] ?? 0), "username" => $tk["bot_username"] ?? "", "label" => maskToken($tk["token"] ?? "")];
+        foreach (getAllBotTokens() as $tk) {
+            $tokens[] = ["id" => (int)$tk["id"], "bot_id" => (int)($tk["bot_id"] ?? 0), "username" => $tk["bot_username"] ?? "", "label" => maskToken($tk["token"] ?? ""), "enabled" => (int)($tk["enabled"] ?? 1) === 1];
         }
         $spamTargets = [];
         foreach (getSpamTargets() as $st) {

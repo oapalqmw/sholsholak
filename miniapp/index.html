@@ -53,10 +53,10 @@
     transition:opacity .6s ease,visibility .6s;
   }
   #loader.hide{opacity:0;visibility:hidden}
-  /* The logo is bright purple on pure black — mix-blend-mode:screen
-     makes the black transparent so it floats on the castle bg. */
+  /* The logo PNG is truly transparent (black removed) — it floats
+     cleanly on the castle bg, no blend-mode tricks. */
   .loader-logo-img{
-    width:270px;max-width:78vw;height:auto;mix-blend-mode:screen;
+    width:270px;max-width:78vw;height:auto;
     filter:drop-shadow(0 0 22px rgba(168,85,247,.8));
     animation:logoPulse 1.6s ease-in-out infinite;
   }
@@ -117,7 +117,7 @@
   main{padding:18px 16px calc(28px + env(safe-area-inset-bottom))}
   .hero{margin:6px 2px 20px;animation:fadeUp .6s ease both;text-align:center}
   .hero-logo{
-    width:300px;max-width:84vw;height:auto;mix-blend-mode:screen;
+    width:300px;max-width:84vw;height:auto;
     filter:drop-shadow(0 0 18px rgba(168,85,247,.5));
   }
   .hero p{color:var(--muted);font-size:14px;margin-top:10px;line-height:1.8}
@@ -372,7 +372,7 @@
 
 <!-- loading -->
 <div id="loader">
-  <img src="logo.jpg" class="loader-logo-img" alt="TEROR">
+  <img src="logo.png" class="loader-logo-img" alt="TEROR">
   <div class="loader-ring"></div>
   <div class="loader-bar"><i></i></div>
   <div class="loader-text">در حال بارگذاری مینی اپ...</div>
@@ -396,7 +396,7 @@
     <!-- home view -->
     <div id="view-home">
       <div class="hero">
-        <img src="logo.jpg" class="hero-logo" alt="TEROR">
+        <img src="logo.png" class="hero-logo" alt="TEROR">
         <p>ربات اتکر گروه 😈 — روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
       </div>
       <div class="stats" id="stats" style="display:none"></div>
@@ -465,9 +465,9 @@
   /* Section pages — each drawer item opens its own page (title +
      commands in order + the management UI). `group` points at GROUPS. */
   var SECTIONS = [
-    {id:"owner", icon:"👑", title:"مالک‌ها", sub:"مالک جدید اضافه کن، مالک‌ها رو ببین و حذف کن.", roles:["main_owner"], group:0, kind:"person", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:"مالک‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
+    {id:"owner", icon:"👑", title:"مالک‌ها", sub:"مالک جدید اضافه کن، مالک‌ها رو ببین و حذف کن و دسترسی‌هاشون رو تغییر بده.", roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:"مالک‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
     {id:"admin", icon:"👑", title:"مدیران", sub:"مدیر اضافه کن و برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه.", roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:"مدیرهای فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
-    {id:"token", icon:"🤖", title:"توکن‌ها", sub:"توکن ربات‌های رله رو دستی وارد کن — موقع ست شدن، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.", roles:["main_owner","owner"], group:2, kind:"token"},
+    {id:"token", icon:"🤖", title:"توکن‌ها", sub:"توکن ربات‌های رله رو دستی وارد کن — موقع ست شدن، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.", roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:"توکن‌های فعلی"},
     {id:"spam", icon:"🔁", title:"اسپم", sub:"تارگت اسپم اضافه کن و تارگت‌ها رو مدیریت کن.", roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:"تارگت‌های اسپم", label:"یوزرنیم یا آیدی تارگت", ph:"@username یا 123456789"},
     {id:"repeat", icon:"🔂", title:"تکرار", sub:"یه کاربر رو با متن‌ها تگ کن.", roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
     {id:"enemy", icon:"👥", title:"دشمنان", sub:"دشمن جدید اضافه کن، دشمن‌ها رو ببین و حذف کن.", roles:["main_owner","owner","admin"], group:5, kind:"person", action:"add_enemy", delAction:"del_enemy", list:"enemies", listTitle:"دشمن‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
@@ -795,7 +795,8 @@
     else if (sec.kind === "token") buildToken(sec, host);
     else if (sec.kind === "repeat") buildRepeat(sec, host);
     else if (sec.kind === "system") buildSystem(sec, host);
-    else if (sec.kind === "admin") buildAdmin(sec, host);
+    else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", "حذف مدیر");
+    else if (sec.kind === "owner") buildPermSection(sec, host, "owners", "del_owner", "حذف مالک");
   }
 
   function buildPerson(sec, host){
@@ -947,8 +948,10 @@
     sec._listHost = listHost;
     reloadList(sec);
   }
-  function tokenRowContent(bot, tokenId){
-    // Returns the inner content of a token row: photo + name + delete.
+  function tokenRowContent(bot, tokenId, enabled){
+    // Returns the inner content of a token row: photo + name +
+    // enable/disable toggle (not a delete — it just turns the bot
+    // off/on) + delete button.
     var frag = document.createDocumentFragment();
     frag.appendChild(avatarEl(bot.first_name || bot.username || "?", bot.id ? ("photo.php?bot=" + bot.id) : null));
     var main = document.createElement("div");
@@ -963,6 +966,25 @@
     main.appendChild(s);
     frag.appendChild(main);
     if (tokenId) {
+      var toggle = document.createElement("button");
+      toggle.className = "lr-del";
+      toggle.style.borderColor = enabled === false ? "rgba(74,222,128,.45)" : "rgba(248,113,113,.4)";
+      toggle.style.color = enabled === false ? "var(--green)" : "var(--danger)";
+      toggle.style.background = enabled === false ? "rgba(74,222,128,.1)" : "rgba(248,113,113,.12)";
+      toggle.textContent = enabled === false ? "▶️ فعال" : "⏸ غیرفعال";
+      toggle.addEventListener("click", function(e){
+        e.stopPropagation();
+        toggle.disabled = true;
+        api("set_token_enabled", {id: tokenId, enabled: enabled === false}).then(function(res){
+          if (res && res.ok) {
+            toast("✅ " + (enabled === false ? "بات فعال شد" : "بات غیرفعال شد"));
+            haptic("success");
+            reloadList(currentSection);
+            loadStats();
+          } else { toggle.disabled = false; toast("❌ " + ((res && res.error) || "خطا"), true); }
+        }).catch(function(){ toggle.disabled = false; toast("❌ خطا در اتصال", true); });
+      });
+      frag.appendChild(toggle);
       frag.appendChild(delButton("حذف توکن", function(){
         api("del_token", {id: tokenId}).then(function(res){
           if (res && res.ok) { toast("✅ توکن حذف شد"); haptic("success"); reloadList(currentSection); loadStats(); }
@@ -1052,9 +1074,11 @@
     next(0);
   }
 
-  /* ---------- admin section: add + per-admin permissions ---------- */
-  function buildAdmin(sec, host){
-    var box = manageBox("➕ مدیر جدید");
+  /* ---------- owners/admins section: add + per-person permissions ----------
+     The server already scopes the list: the main owner sees all owners
+     + all admins; an added owner sees only the admins THEY added. */
+  function buildPermSection(sec, host, listKey, delAction, delLabel){
+    var box = manageBox("➕ اضافه کردن");
     var input = mkInput(sec.ph, true);
     box.appendChild(mkField(sec.label, input));
     box.appendChild(submitBtn("✅ ثبت کن", function(btn){
@@ -1076,18 +1100,24 @@
     var listHost = document.createElement("div");
     host.appendChild(listHost);
     sec._listHost = listHost;
+    sec._permListKey = listKey;
+    sec._permDelAction = delAction;
+    sec._permDelLabel = delLabel;
     reloadList(sec);
   }
-  function renderAdminList(sec, res){
+  function renderPermList(sec, res){
     var host = sec._listHost;
     host.innerHTML = "";
+    var items = res[sec._permListKey] || [];
     listHeading(host, sec.listTitle);
-    if (!res.admins || !res.admins.length) { listEmpty(host); return; }
+    if (!items.length) { listEmpty(host); return; }
     var note = document.createElement("p");
     note.className = "perm-note";
-    note.textContent = "برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.";
+    note.textContent = sec.kind === "owner"
+      ? "برای هر مالک مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه."
+      : "برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.";
     host.appendChild(note);
-    res.admins.forEach(function(a){
+    items.forEach(function(a){
       var card = document.createElement("div");
       card.className = "manage";
       card.style.marginBottom = "12px";
@@ -1095,7 +1125,7 @@
       row.style.display = "flex";
       row.style.alignItems = "center";
       row.style.gap = "11px";
-      row.appendChild(avatarEl(a.first_name || a.username || "?", null));
+      row.appendChild(avatarEl(a.first_name || a.username || "?", "photo.php?user=" + a.user_id));
       var main = document.createElement("div");
       main.className = "lr-main";
       var n = document.createElement("div");
@@ -1103,9 +1133,9 @@
       n.textContent = personLabel(a);
       main.appendChild(n);
       row.appendChild(main);
-      row.appendChild(delButton("حذف مدیر", function(){
-        api("del_admin", {target: String(a.user_id)}).then(function(r){
-          if (r && r.ok) { toast("✅ مدیر حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
+      row.appendChild(delButton(sec._permDelLabel, function(){
+        api(sec._permDelAction, {target: String(a.user_id)}).then(function(r){
+          if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
           else toast("❌ " + ((r && r.error) || "خطا"), true);
         }).catch(function(){ toast("❌ خطا در اتصال", true); });
       }));
@@ -1119,7 +1149,7 @@
         chip.textContent = (allowed ? "✓ " : "✗ ") + res.keys[k];
         chip.addEventListener("click", function(){
           chip.disabled = true;
-          api("set_permission", {admin_id: a.user_id, key: k, allowed: !allowed}).then(function(r){
+          api("set_permission", {user_id: a.user_id, key: k, allowed: !allowed}).then(function(r){
             if (r && r.ok) { toast("✅ ثبت شد"); haptic("success"); reloadList(sec); }
             else { chip.disabled = false; toast("❌ " + ((r && r.error) || "خطا"), true); }
           }).catch(function(){ chip.disabled = false; toast("❌ خطا در اتصال", true); });
@@ -1134,9 +1164,9 @@
   /* ---------- lists ---------- */
   function reloadList(sec){
     if (!sec || !sec._listHost || !initData) return;
-    if (sec.kind === "admin") {
+    if (sec.kind === "admin" || sec.kind === "owner") {
       api("get_permissions", {}).then(function(res){
-        if (res && res.ok) renderAdminList(sec, res);
+        if (res && res.ok) renderPermList(sec, res);
       }).catch(function(){});
       return;
     }
@@ -1160,11 +1190,12 @@
         } else if (sec.list === "tokens") {
           row = document.createElement("div");
           row.className = "list-row";
-          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || "ربات"}, it.id));
+          if (it.enabled === false) row.style.opacity = ".55";
+          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || "ربات"}, it.id, it.enabled !== false));
           var lbl = row.querySelector(".lr-sub");
-          if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "");
+          if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "") + (it.enabled === false ? " — ⛔ غیرفعال" : "");
         } else if (sec.list === "spam_targets") {
-          row = listRow(avatarEl(it.first_name || it.username || "?", null), personLabel(it), "تارگت اسپم", delButton("حذف", function(){
+          row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), "تارگت اسپم", delButton("حذف", function(){
             api("del_spam_target", {id: it.id}).then(function(r){
               if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
               else toast("❌ " + ((r && r.error) || "خطا"), true);
@@ -1172,7 +1203,7 @@
           }));
         } else {
           var target = it.username ? "@" + it.username : String(it.user_id);
-          row = listRow(avatarEl(it.first_name || it.username || "?", null), personLabel(it), "", delButton("حذف", function(){
+          row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), "", delButton("حذف", function(){
             api(sec.delAction, {target: target}).then(function(r){
               if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
               else toast("❌ " + ((r && r.error) || "خطا"), true);
