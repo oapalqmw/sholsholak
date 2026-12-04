@@ -104,23 +104,14 @@ function validateInitData($initData)
     return $user;
 }
 
+// Edit 13: target resolution lives in functions.php as
+// resolveTargetUser() — it NEVER fails on a @username, it returns
+// kind "username" for unresolvable ones (stored as pending).
+// The old local resolveTarget() returned false and the add flows
+// answered 404 "کاربر پیدا نشد" — that is the bug Ali reported.
 function resolveTarget($target)
 {
-    $target = trim((string)$target);
-    if ($target === "") {
-        return false;
-    }
-
-    if (str_starts_with($target, "@")) {
-        // keep as-is
-    } elseif (is_numeric($target)) {
-        // keep as-is
-    } else {
-        $target = "@" . $target;
-    }
-
-    $user = getTelegramUser($target);
-    return $user ?: false;
+    return resolveTargetUser($target);
 }
 
 $input = json_decode(file_get_contents("php://input"), true);
@@ -137,6 +128,12 @@ if ($user === false) {
 }
 
 $uid = (int)$user["id"];
+// Edit 13: a pending-by-username admin/owner/enemy opening the
+// mini app is migrated to the real table right here, so their
+// role in THIS request is already the real one. The user is also
+// remembered in known_users for future @username resolution.
+rememberUser($user);
+migratePendingUser($user);
 $isMain = isMainOwner($uid);
 $isOwn = isOwner($uid);
 $isAdm = isAdmin($uid);
@@ -183,9 +180,17 @@ switch ($action) {
         if (!$isMain) {
             apiOut(["ok" => false, "error" => "فقط اونر اصلی می‌تونه مالک تنظیم کنه."], 403);
         }
-        $target = resolveTarget($input["target"] ?? "");
+        $target = resolveTargetUser($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
+            apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
+        }
+        if ($target["kind"] === "username") {
+            $pendName = $target["username"];
+            if (pendingUserExists("owner", $pendName)) {
+                apiOut(["ok" => false, "error" => "این یوزرنیم قبلاً به‌عنوان مالک در انتظار ثبت شده."]);
+            }
+            addPendingUser("owner", $pendName, $uid);
+            apiOut(["ok" => true, "pending" => true, "message" => "⏳ @{$pendName} به‌عنوان مالک در انتظار ثبت شد — به محض اینکه کاربر با ربات کار کنه، مالک می‌شه."]);
         }
         if ((int)$target["id"] === (int)OWNER_ID) {
             apiOut(["ok" => false, "error" => "این شخص خودش اونر اصلیه."]);
@@ -200,9 +205,17 @@ switch ($action) {
         if (!$isOwn) {
             apiOut(["ok" => false, "error" => "فقط اونر می‌تونه مدیر تنظیم کنه."], 403);
         }
-        $target = resolveTarget($input["target"] ?? "");
+        $target = resolveTargetUser($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
+            apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
+        }
+        if ($target["kind"] === "username") {
+            $pendName = $target["username"];
+            if (pendingUserExists("admin", $pendName)) {
+                apiOut(["ok" => false, "error" => "این یوزرنیم قبلاً به‌عنوان مدیر در انتظار ثبت شده."]);
+            }
+            addPendingUser("admin", $pendName, $uid);
+            apiOut(["ok" => true, "pending" => true, "message" => "⏳ @{$pendName} به‌عنوان مدیر در انتظار ثبت شد — به محض اینکه کاربر با ربات کار کنه، مدیر می‌شه."]);
         }
         if ((int)$target["id"] === (int)OWNER_ID) {
             apiOut(["ok" => false, "error" => "این شخص خودش اونره."]);
@@ -246,9 +259,17 @@ switch ($action) {
         if (!$isAdm) {
             apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه تارگت اسپم اضافه کنه."], 403);
         }
-        $target = resolveTarget($input["target"] ?? "");
+        $target = resolveTargetUser($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
+            apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
+        }
+        if ($target["kind"] === "username") {
+            $pendName = $target["username"];
+            if (pendingUserExists("spam", $pendName)) {
+                apiOut(["ok" => false, "error" => "این یوزرنیم قبلاً به‌عنوان تارگت اسپم در انتظار ثبت شده."]);
+            }
+            addPendingUser("spam", $pendName, $uid);
+            apiOut(["ok" => true, "pending" => true, "message" => "⏳ تارگت اسپم ثبت شد: @{$pendName} — تا وقتی آیدیش معلوم بشه با یوزرنیم منشن می‌شه."]);
         }
         addSpamTarget((int)$target["id"], $target["username"] ?? "", $target["first_name"] ?? "Unknown", $uid);
         apiOut(["ok" => true, "message" => "تارگت اسپم اضافه شد: " . ($target["first_name"] ?? "")]);
@@ -257,10 +278,12 @@ switch ($action) {
         if (!$isAdm) {
             apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه تکرار بفرسته."], 403);
         }
-        $target = resolveTarget($input["target"] ?? "");
+        $target = resolveTargetUser($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
+            apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
         }
+        // kind "username" (unresolvable @id) still works: the job is
+        // spawned with user_id 0 and mentions "@username" text.
         $count = (int)($input["count"] ?? 0);
         if ($count < 5 || $count > 1000) {
             apiOut(["ok" => false, "error" => "تعداد باید بین ۵ تا ۱۰۰۰ باشه."]);
@@ -300,7 +323,7 @@ switch ($action) {
             . " " . escapeshellarg((string)$count)
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
-        $msg = "تکرار شروع شد: " . $count . " بار برای " . ($target["first_name"] ?? "");
+        $msg = "تکرار شروع شد: " . $count . " بار برای " . ($target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? ""));
         if ($groupRaw !== "") {
             $msg .= " (گروه: " . $chatId . ")";
         }
@@ -310,9 +333,17 @@ switch ($action) {
         if (!$isAdm) {
             apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه دشمن تنظیم کنه."], 403);
         }
-        $target = resolveTarget($input["target"] ?? "");
+        $target = resolveTargetUser($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
+            apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
+        }
+        if ($target["kind"] === "username") {
+            $pendName = $target["username"];
+            if (pendingUserExists("enemy", $pendName)) {
+                apiOut(["ok" => false, "error" => "این یوزرنیم قبلاً به‌عنوان دشمن در انتظار ثبت شده."]);
+            }
+            addPendingUser("enemy", $pendName, $uid);
+            apiOut(["ok" => true, "pending" => true, "message" => "⏳ @{$pendName} به‌عنوان دشمن در انتظار ثبت شد — به محض اینکه کاربر با ربات کار کنه، دشمن می‌شه."]);
         }
         if (enemyExists((int)$target["id"])) {
             apiOut(["ok" => false, "error" => "این شخص قبلاً دشمنه."]);
@@ -345,24 +376,39 @@ switch ($action) {
 
     case "del_owner":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
-        $target = resolveTarget($input["target"] ?? "");
-        if (!$target) apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
+        $rawTarget = trim((string)($input["target"] ?? ""));
+        if ($rawTarget !== "" && !is_numeric($rawTarget) && pendingUserExists("owner", ltrim($rawTarget, "@"))) {
+            removePendingUser("owner", ltrim($rawTarget, "@"));
+            apiOut(["ok" => true]);
+        }
+        $target = resolveTargetUser($rawTarget);
+        if (!$target || $target["kind"] !== "id") apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
         if ((int)$target["id"] === (int)OWNER_ID) apiOut(["ok" => false, "error" => "مالک اصلی رو نمی‌شه حذف کرد."], 400);
         removeOwner((int)$target["id"]);
         apiOut(["ok" => true]);
 
     case "del_admin":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
-        $target = resolveTarget($input["target"] ?? "");
-        if (!$target) apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
+        $rawTarget = trim((string)($input["target"] ?? ""));
+        if ($rawTarget !== "" && !is_numeric($rawTarget) && pendingUserExists("admin", ltrim($rawTarget, "@"))) {
+            removePendingUser("admin", ltrim($rawTarget, "@"));
+            apiOut(["ok" => true]);
+        }
+        $target = resolveTargetUser($rawTarget);
+        if (!$target || $target["kind"] !== "id") apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
         if ((int)$target["id"] === (int)OWNER_ID) apiOut(["ok" => false, "error" => "مالک اصلی رو نمی‌شه حذف کرد."], 400);
         removeAdmin((int)$target["id"]);
         apiOut(["ok" => true]);
 
     case "del_enemy":
         if (!$isAdm) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
-        $target = resolveTarget($input["target"] ?? "");
-        if (!$target) apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
+        $rawTarget = trim((string)($input["target"] ?? ""));
+        if ($rawTarget !== "" && !is_numeric($rawTarget) && pendingUserExists("enemy", ltrim($rawTarget, "@"))) {
+            removePendingUser("enemy", ltrim($rawTarget, "@"));
+            apiOut(["ok" => true]);
+        }
+        $target = resolveTargetUser($rawTarget);
+        if (!$target || $target["kind"] !== "id") apiOut(["ok" => false, "error" => "کاربر پیدا نشد."], 400);
         removeEnemy((int)$target["id"]);
         apiOut(["ok" => true]);
 
@@ -382,6 +428,11 @@ switch ($action) {
 
     case "del_spam_target":
         if (!$isAdm) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $rawUname = trim((string)($input["username"] ?? ""));
+        if ($rawUname !== "" && pendingUserExists("spam", ltrim($rawUname, "@"))) {
+            removePendingUser("spam", ltrim($rawUname, "@"));
+            apiOut(["ok" => true]);
+        }
         $id = (int)($input["id"] ?? 0);
         if ($id <= 0) apiOut(["ok" => false, "error" => "آیدی نامعتبر."], 400);
         deleteSpamTarget($id);
@@ -404,11 +455,11 @@ switch ($action) {
         $scope = getPermissionScope($uid);
         $owners = [];
         foreach ($scope["owners"] as $o) {
-            $owners[] = ["user_id" => (int)$o["user_id"], "username" => $o["username"] ?? "", "first_name" => $o["first_name"] ?? "", "permissions" => $o["permissions"]];
+            $owners[] = ["user_id" => (int)$o["user_id"], "username" => $o["username"] ?? "", "first_name" => $o["first_name"] ?? "", "permissions" => $o["permissions"], "pending" => !empty($o["pending"])];
         }
         $admins = [];
         foreach ($scope["admins"] as $a) {
-            $admins[] = ["user_id" => (int)$a["user_id"], "username" => $a["username"] ?? "", "first_name" => $a["first_name"] ?? "", "permissions" => $a["permissions"]];
+            $admins[] = ["user_id" => (int)$a["user_id"], "username" => $a["username"] ?? "", "first_name" => $a["first_name"] ?? "", "permissions" => $a["permissions"], "pending" => !empty($a["pending"])];
         }
         apiOut(["ok" => true, "keys" => adminPermissionKeys(), "owners" => $owners, "admins" => $admins, "is_main_owner" => $isMain]);
 
@@ -432,13 +483,22 @@ switch ($action) {
         foreach (getAllOwners() as $o) {
             $owners[] = ["user_id" => (int)$o["user_id"], "username" => $o["username"] ?? "", "first_name" => $o["first_name"] ?? ""];
         }
+        foreach (getPendingUsers("owner") as $po) {
+            $owners[] = ["user_id" => 0, "username" => $po["username"], "first_name" => "", "pending" => true];
+        }
         $admins = [];
         foreach (getAdmins() as $a) {
             $admins[] = ["user_id" => (int)$a["user_id"], "username" => $a["username"] ?? "", "first_name" => $a["first_name"] ?? ""];
         }
+        foreach (getPendingUsers("admin") as $pa) {
+            $admins[] = ["user_id" => 0, "username" => $pa["username"], "first_name" => "", "pending" => true];
+        }
         $enemies = [];
         foreach (getEnemies() as $e) {
             $enemies[] = ["user_id" => (int)$e["user_id"], "username" => $e["username"] ?? "", "first_name" => $e["first_name"] ?? ""];
+        }
+        foreach (getPendingUsers("enemy") as $pe) {
+            $enemies[] = ["user_id" => 0, "username" => $pe["username"], "first_name" => "", "pending" => true];
         }
         $texts = [];
         foreach (getEnemyTexts() as $t) {
@@ -452,8 +512,8 @@ switch ($action) {
             $tokens[] = ["id" => (int)$tk["id"], "bot_id" => (int)($tk["bot_id"] ?? 0), "username" => $tk["bot_username"] ?? "", "label" => maskToken($tk["token"] ?? ""), "enabled" => (int)($tk["enabled"] ?? 1) === 1];
         }
         $spamTargets = [];
-        foreach (getSpamTargets() as $st) {
-            $spamTargets[] = ["id" => (int)$st["id"], "user_id" => (int)$st["user_id"], "username" => $st["username"] ?? "", "first_name" => $st["first_name"] ?? ""];
+        foreach (getAllSpamTargets() as $st) {
+            $spamTargets[] = ["id" => (int)$st["id"], "user_id" => (int)$st["user_id"], "username" => $st["username"] ?? "", "first_name" => $st["first_name"] ?? "", "pending" => !empty($st["pending"])];
         }
         $stickers = [];
         foreach (getAllMedia("sticker") as $m) {

@@ -757,6 +757,7 @@
     return av;
   }
   function personLabel(it){
+    if (it.pending) return "⏳ @" + (it.username || "?") + " (در انتظار ثبت نهایی)";
     return (it.first_name || "") + (it.username ? " @" + it.username : "") + " (" + it.user_id + ")";
   }
   function delButton(label, onClick){
@@ -1134,12 +1135,20 @@
       main.appendChild(n);
       row.appendChild(main);
       row.appendChild(delButton(sec._permDelLabel, function(){
-        api(sec._permDelAction, {target: String(a.user_id)}).then(function(r){
+        api(sec._permDelAction, {target: a.pending ? "@" + a.username : String(a.user_id)}).then(function(r){
           if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
           else toast("❌ " + ((r && r.error) || "خطا"), true);
         }).catch(function(){ toast("❌ خطا در اتصال", true); });
       }));
       card.appendChild(row);
+      if (a.pending) {
+        var pendNote = document.createElement("p");
+        pendNote.className = "perm-note";
+        pendNote.textContent = "⏳ در انتظار ثبت نهایی — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، آیدیش ثبت می‌شه و دسترسی‌هاش قابل تنظیم می‌شن.";
+        card.appendChild(pendNote);
+        host.appendChild(card);
+        return;
+      }
       var grid = document.createElement("div");
       grid.className = "perm-grid";
       Object.keys(res.keys).forEach(function(k){
@@ -1196,7 +1205,8 @@
           if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "") + (it.enabled === false ? " — ⛔ غیرفعال" : "");
         } else if (sec.list === "spam_targets") {
           row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), "تارگت اسپم", delButton("حذف", function(){
-            api("del_spam_target", {id: it.id}).then(function(r){
+            var payload = it.pending ? {username: it.username} : {id: it.id};
+            api("del_spam_target", payload).then(function(r){
               if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
               else toast("❌ " + ((r && r.error) || "خطا"), true);
             }).catch(function(){ toast("❌ خطا در اتصال", true); });
