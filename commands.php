@@ -2723,12 +2723,34 @@ if (
         }
         $args = trim(str_replace($m[0], "", $args));
     }
+    // No-username target written as @FirstName: if the bot has met
+    // someone with that name (known_users), tag THEM for real —
+    // "@Amir" as plain text would never link anywhere.
+    if ($targetTag !== "") {
+        $byName = findKnownUserByName(ltrim($targetTag, "@"));
+        if ($byName) {
+            $targetId = (int)$byName["id"];
+            $targetTag = "";
+        }
+    }
     if ($targetTag === "" && $targetId === 0) {
         foreach (preg_split('/\s+/', $args, -1, PREG_SPLIT_NO_EMPTY) as $tok) {
             if (ctype_digit($tok) && (int)$tok > 1000) {
                 $targetId = (int)$tok;
                 $args = trim(str_replace($tok, "", $args));
                 break;
+            }
+        }
+    }
+    if ($targetTag === "" && $targetId === 0) {
+        foreach (preg_split('/\s+/', $args, -1, PREG_SPLIT_NO_EMPTY) as $tok) {
+            if (!ctype_digit($tok)) {
+                $byName = findKnownUserByName($tok);
+                if ($byName) {
+                    $targetId = (int)$byName["id"];
+                    $args = trim(str_replace($tok, "", $args));
+                    break;
+                }
             }
         }
     }
@@ -2741,7 +2763,7 @@ if (
     if ($targetTag === "" && $targetId === 0 && $targetUser === null) {
         adminMessage(
             $chat_id,
-            "❌ یوزرنیم یا آیدی تارگت رو بده یا روی پیامش ریپلای کن.\n\nمثال:\n.تکرار 10 @username\n.تکرار 10 123456789"
+            "❌ یوزرنیم یا آیدی تارگت رو بده یا روی پیامش ریپلای کن.\n\nمثال:\n.تکرار 10 @username\n.تکرار 10 123456789\n.تکرار 10 Amir"
         );
         return;
     }

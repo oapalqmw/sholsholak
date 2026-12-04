@@ -758,6 +758,96 @@ function findKnownUser($target)
     }
 }
 
+/*
+Finds a user the bot has already met (known_users) by FIRST NAME —
+for targets with no @username at all (e.g. ".تکرار 10 Amir").
+A username match wins over a first-name match; on ties the most
+recently seen user wins. Returns the known_users row or false.
+*/
+/*
+Parses a Telegram chat/message link into [chat_id, message_id]:
+- https://t.me/c/1234567890/123 -> chat -1001234567890, msg 123
+- https://t.me/groupname/123   -> chat @groupname, msg 123
+- https://t.me/c/1234567890    -> chat -1001234567890, no msg
+- https://t.me/groupname       -> chat @groupname, no msg
+- @groupname / -100123... / 1234567890 (bare number -> -100...)
+Returns ["chat_id" => int|string, "message_id" => int|null] or false.
+*/
+function parseChatLink($link)
+{
+    $raw = trim((string)$link);
+    if ($raw === "") {
+        return false;
+    }
+    $raw = preg_replace('#^https?://#i', '', $raw);
+    $raw = trim($raw, "/");
+    if (preg_match('#^t\.me/#i', $raw)) {
+        $raw = substr($raw, 5);
+    }
+    $parts = array_values(array_filter(explode("/", $raw), function ($p) {
+        return $p !== "";
+    }));
+    if (count($parts) === 0 || count($parts) > 3) {
+        return false;
+    }
+    if (strtolower($parts[0]) === "c") {
+        // t.me/c/<chat digits>[/<msg id>]
+        if (!isset($parts[1]) || !ctype_digit($parts[1])) {
+            return false;
+        }
+        $chatId = (int)("-100" . $parts[1]);
+        $msgId = null;
+        if (isset($parts[2])) {
+            if (!ctype_digit($parts[2])) {
+                return false;
+            }
+            $msgId = (int)$parts[2];
+        }
+        return ["chat_id" => $chatId, "message_id" => $msgId];
+    }
+    $seg = ltrim($parts[0], "@");
+    if (preg_match('/^-?\d+$/', $seg)) {
+        // Bare numeric id: -100... as-is, or a positive number missing
+        // the -100 prefix (same convention as the repeat form).
+        $chatId = str_starts_with($seg, "-") ? (int)$seg : (int)("-100" . $seg);
+    } elseif (preg_match('/^[A-Za-z0-9_]{4,}$/', $seg)) {
+        $chatId = "@" . $seg;
+    } else {
+        return false;
+    }
+    $msgId = null;
+    if (isset($parts[1])) {
+        if (!ctype_digit($parts[1])) {
+            return false;
+        }
+        $msgId = (int)$parts[1];
+    }
+    return ["chat_id" => $chatId, "message_id" => $msgId];
+}
+
+function findKnownUserByName($name)
+{
+    global $db;
+    $name = trim((string)$name);
+    if ($name === "" || !isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("SELECT user_id AS id, username, first_name FROM known_users WHERE LOWER(username) = LOWER(?) ORDER BY last_seen DESC LIMIT 1");
+        $stmt->execute([$name]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            return $row;
+        }
+        $stmt = $db->prepare("SELECT user_id AS id, username, first_name FROM known_users WHERE LOWER(first_name) = LOWER(?) ORDER BY last_seen DESC LIMIT 1");
+        $stmt->execute([$name]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: false;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
 function rememberUser($from)
 {
     global $db;
@@ -936,6 +1026,10 @@ function resolveTargetUser($input)
             $u = getTelegramUser($name);
             return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "کاربر"];
         }
+        $byName = findKnownUserByName($name);
+        if ($byName) {
+            return ["kind" => "id", "id" => (int)$byName["id"], "username" => $byName["username"] ?? "", "first_name" => $byName["first_name"] ?? "Unknown"];
+        }
         $u = getTelegramUser("@" . $name);
         if ($u) {
             return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "Unknown"];
@@ -946,7 +1040,13 @@ function resolveTargetUser($input)
         $u = getTelegramUser($raw);
         return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "کاربر"];
     }
-    // Bare username without @.
+    // Bare username without @ — or a first name (no-username target).
+    // known_users first (local, and a met user beats a stranger's
+    // @username that merely spells the same).
+    $byName = findKnownUserByName($raw);
+    if ($byName) {
+        return ["kind" => "id", "id" => (int)$byName["id"], "username" => $byName["username"] ?? "", "first_name" => $byName["first_name"] ?? "Unknown"];
+    }
     $u = getTelegramUser("@" . $raw);
     if ($u) {
         return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "Unknown"];
@@ -1207,6 +1307,56 @@ function setDelay($delay)
 function systemStatus()  
 {  
     return getSettings()["system"];  
+}  
+  
+  
+/*
+====================
+MINI APP APPEARANCE SETTINGS (Edit 17)
+Per-Telegram-user: lang (fa/en), theme (purple/blue/black),
+bg (terror/previous). Unknown values fall back to defaults.
+====================
+*/
+
+function getUserSettings($userId)
+{
+    global $db;
+    $defaults = ["lang" => "fa", "theme" => "purple", "bg" => "terror"];
+    if (!isset($db)) {
+        return $defaults;
+    }
+    try {
+        $stmt = $db->prepare("SELECT lang, theme, bg FROM user_settings WHERE user_id = ? LIMIT 1");
+        $stmt->execute([(int)$userId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return $defaults;
+        }
+        return [
+            "lang" => ($row["lang"] === "en") ? "en" : "fa",
+            "theme" => in_array($row["theme"], ["purple", "blue", "black"], true) ? $row["theme"] : "purple",
+            "bg" => ($row["bg"] === "previous") ? "previous" : "terror",
+        ];
+    } catch (Exception $e) {
+        return $defaults;
+    }
+}
+
+function setUserSettings($userId, $lang, $theme, $bg)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    $lang = ($lang === "en") ? "en" : "fa";
+    $theme = in_array($theme, ["purple", "blue", "black"], true) ? $theme : "purple";
+    $bg = ($bg === "previous") ? "previous" : "terror";
+    try {
+        $stmt = $db->prepare("INSERT INTO user_settings (user_id, lang, theme, bg, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang, theme = excluded.theme, bg = excluded.bg, updated_at = excluded.updated_at");
+        return $stmt->execute([(int)$userId, $lang, $theme, $bg, time()]);
+    } catch (Exception $e) {
+        return false;
+    }
 }  
   
   

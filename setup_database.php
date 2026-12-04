@@ -504,5 +504,23 @@ CREATE TABLE IF NOT EXISTS pending_spam_targets(
 )
 ");
 
+/*
+====================
+MINI APP APPEARANCE SETTINGS (Edit 17)
+One row per Telegram user: language (fa/en), theme
+(purple/blue/black), background (terror/previous).
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS user_settings(
+    user_id INTEGER PRIMARY KEY,
+    lang TEXT DEFAULT 'fa',
+    theme TEXT DEFAULT 'purple',
+    bg TEXT DEFAULT 'terror',
+    updated_at INTEGER
+)
+");
+
 echo "Database schema is ready.\n";
 ?>
