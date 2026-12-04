@@ -1249,9 +1249,8 @@ if($data == "start_main"){
         "parse_mode"=>"HTML",
 
         "text"=>
-"درود " . ($greetName ? htmlspecialchars($greetName) . " " : "") . "👋
-
-『 👑 𝗧𝗘𝗥𝗢𝗥 』
+"『 👑 𝗧𝗘𝗥𝗢𝗥 』
+درود " . ($greetName ? htmlspecialchars($greetName) . " " : "") . "👋
 ربات اتکر گروه 😈
 دشمن رو تگ کن، بقیه‌ش با منه!
 

@@ -33,6 +33,13 @@ if (
 
     $chat_id = $message["chat"]["id"];
 
+    // Per-admin command permissions (mini app toggles). This file runs
+    // after commands.php in index.php, so a denial there alone would
+    // not stop this handler — enforce it here too.
+    if (!enforceCommandPermission($text, $message["from"]["id"] ?? 0, $chat_id)) {
+        return;
+    }
+
     $keyboard = [
     "inline_keyboard" => [
 

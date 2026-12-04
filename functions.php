@@ -2108,11 +2108,14 @@ function adminPermissionKeys()
 {
     return [
         "enemy"  => "👥 دشمنان",
+        "enemy_system" => "📢 سیستم دشمن",
         "spam"   => "🔁 اسپم",
+        "spam_enemy" => "🎯 اسپم دشمن",
         "repeat" => "🔂 تکرار",
         "text"   => "📝 متن‌ها",
         "token"  => "🤖 توکن‌ها",
         "system" => "⚙️ سیستم",
+        "panel"  => "💠 پنل",
         "media"  => "🎭 استیکر و گیف",
     ];
 }
@@ -2133,17 +2136,22 @@ function commandPermissionKey($text)
         ".توکن‌ها" => "token", ".توکن ها" => "token",
         ".testtokens" => "token", ".تست توکن‌ها" => "token",
         ".تست توکن ها" => "token",
+        ".spam enemy" => "spam_enemy",
         ".spam" => "spam", ".اسپم" => "spam",
         ".replay" => "repeat", ".تکرار دشمن" => "repeat",
         ".تکرار" => "repeat", ".repeat" => "repeat",
         ".setenemy" => "enemy", ".تنظیم دشمن" => "enemy",
         ".unenemy" => "enemy", ".حذف دشمن" => "enemy",
+        ".enemy system" => "enemy_system", ".enemy delay" => "enemy_system",
+        ".enemy on" => "enemy_system", ".enemy off" => "enemy_system",
+        ".سیستم دشمن" => "enemy_system",
         ".enemy" => "enemy", ".دشمن" => "enemy",
         ".text" => "text", ".اضافه متن" => "text",
         ".savesticker" => "media", ".سیو استیکر" => "media",
         ".savegif" => "media", ".سیو گیف" => "media",
         ".استیکرها" => "media", ".گیف‌ها" => "media",
         ".گیف ها" => "media",
+        ".panel" => "panel", ".پنل" => "panel",
         ".system" => "system", ".سیستم" => "system",
     ];
     foreach ($map as $prefix => $key) {
@@ -2154,7 +2162,9 @@ function commandPermissionKey($text)
 
 function hasCommandPermission($userId, $key)
 {
-    if (isOwner((int)$userId)) return true;
+    // Only the MAIN owner bypasses; added owners are checked against
+    // their own permission rows, exactly like admins.
+    if (isMainOwner((int)$userId)) return true;
     global $db;
     try {
         $stmt = $db->prepare("SELECT allowed FROM admin_permissions WHERE admin_id = ? AND perm_key = ? LIMIT 1");
@@ -2165,6 +2175,67 @@ function hasCommandPermission($userId, $key)
     } catch (Exception $e) {
         return true;
     }
+}
+
+// Can $callerId change the permissions of $targetId?
+// - Main owner: anyone except himself.
+// - Added owner: only the admins THEY added (admins.added_by == them).
+// - Admins: nobody.
+function canEditPermissions($callerId, $targetId)
+{
+    $callerId = (int)$callerId;
+    $targetId = (int)$targetId;
+    if ($targetId <= 0 || $targetId === (int)OWNER_ID) return false;
+    if (isMainOwner($callerId)) return true;
+    if (!isOwner($callerId)) return false;
+    global $db;
+    try {
+        $stmt = $db->prepare("SELECT added_by FROM admins WHERE user_id = ? LIMIT 1");
+        $stmt->execute([$targetId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return false; // target is not a DB admin (e.g. an owner)
+        return (int)($row["added_by"] ?? 0) === $callerId;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// The permission-editing scope for the mini app, already filtered:
+// - Main owner: all DB owners + all DB admins.
+// - Added owner: only the admins they added (owners: none).
+// - Admins: nothing.
+// NOTE: hardcoded (static) admins are NOT listed — the bot's own
+// .admins only shows DB-registered admins, and the mini app must
+// agree with it instead of showing admins when none are registered.
+function getPermissionScope($callerId)
+{
+    $callerId = (int)$callerId;
+    $out = ["owners" => [], "admins" => []];
+    if (!isOwner($callerId)) return $out;
+    if (isMainOwner($callerId)) {
+        foreach (getAllOwners() as $o) {
+            $o["permissions"] = getAdminPermissions((int)$o["user_id"]);
+            $out["owners"][] = $o;
+        }
+        foreach (getAdmins() as $a) {
+            $a["permissions"] = getAdminPermissions((int)$a["user_id"]);
+            $out["admins"][] = $a;
+        }
+        return $out;
+    }
+    foreach (getAdmins() as $a) {
+        if ((int)($a["added_by"] ?? 0) !== $callerId) continue;
+        $a["permissions"] = getAdminPermissions((int)$a["user_id"]);
+        $out["admins"][] = $a;
+    }
+    return $out;
+}
+
+function setBotTokenEnabled($id, $enabled)
+{
+    global $db;
+    $stmt = $db->prepare("UPDATE bot_tokens SET enabled = ? WHERE id = ?");
+    return $stmt->execute([$enabled ? 1 : 0, (int)$id]);
 }
 
 function getAdminPermissions($adminId)

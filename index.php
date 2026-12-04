@@ -83,6 +83,24 @@ if (is_array($messageForGate) && empty($messageForGate["from"]["is_bot"])) {
 }
 
 if (!$skipHandlers) {
+    // Per-admin command permissions (mini app toggles) — central gate.
+    // The handler files also enforce it themselves (and the harness
+    // tests them directly), but a `return` in one required file does
+    // not stop the next one from loading, so the gate must live here
+    // too: a denied command never reaches any handler.
+    $permMsg = $update["message"] ?? null;
+    if (is_array($permMsg) && empty($permMsg["from"]["is_bot"])) {
+        $permText = trim($permMsg["text"] ?? "");
+        $permUser = (int)($permMsg["from"]["id"] ?? 0);
+        if ($permText !== "" && $permText[0] === "." && isAdmin($permUser)) {
+            if (!enforceCommandPermission($permText, $permUser, (int)($permMsg["chat"]["id"] ?? 0))) {
+                $skipHandlers = true;
+            }
+        }
+    }
+}
+
+if (!$skipHandlers) {
     require_once "commands.php";
     require_once "texts.php";
     require_once "reply.php";

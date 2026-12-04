@@ -19,9 +19,8 @@ if (($text === "/start" || str_starts_with($text, "/start ")) && ($message["chat
     bot("sendMessage", [
         "chat_id" => $chat_id,
         "text" =>
-"درود " . ($greetName ? htmlspecialchars($greetName) . " " : "") . "👋
-
-『 👑 𝗧𝗘𝗥𝗢𝗥 』
+"『 👑 𝗧𝗘𝗥𝗢𝗥 』
+درود " . ($greetName ? htmlspecialchars($greetName) . " " : "") . "👋
 ربات اتکر گروه 😈
 دشمن رو تگ کن، بقیه‌ش با منه!
 
