@@ -30,26 +30,20 @@
     overflow-x:hidden;
     min-height:100vh;
   }
-  /* Home background: angel + eclipse, matched to the loader's castle
-     with the same dark-purple treatment so the two screens feel like
-     one app, not two random pictures. */
+  /* Background: the hooded figure + purple moon + chains (terror-bg.jpg).
+     One image for the whole app, loader included; the overlay is kept
+     light so the figure and the moon stay visible behind the cards. */
   .bg{position:fixed;inset:0;z-index:0;pointer-events:none;
-    background:url("home-bg.jpg") center top/cover no-repeat;}
+    background:url("terror-bg.jpg") center top/cover no-repeat;}
   .bg::after{content:"";position:absolute;inset:0;
-    background:linear-gradient(180deg,rgba(21,8,38,.55) 0%,rgba(21,8,38,.68) 55%,rgba(21,8,38,.88) 100%);}
-  body::before,body::after{
-    content:"";position:fixed;border-radius:50%;filter:blur(90px);opacity:.42;pointer-events:none;z-index:0;
-  }
-  body::before{width:340px;height:340px;background:#7e22ce;top:-90px;right:-90px;animation:drift 14s ease-in-out infinite alternate}
-  body::after{width:300px;height:300px;background:#4c1d95;bottom:-110px;left:-80px;animation:drift 18s ease-in-out infinite alternate-reverse}
-  @keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(30px,40px) scale(1.15)}}
+    background:linear-gradient(180deg,rgba(21,8,38,.42) 0%,rgba(21,8,38,.55) 55%,rgba(21,8,38,.78) 100%);}
 
   /* ---------- loader ---------- */
   #loader{
     position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
     background:
-      linear-gradient(rgba(21,8,38,.45),rgba(21,8,38,.72)),
-      url("loading-bg.jpg") center/cover no-repeat;
+      linear-gradient(rgba(21,8,38,.38),rgba(21,8,38,.65)),
+      url("terror-bg.jpg") center/cover no-repeat;
     transition:opacity .6s ease,visibility .6s;
   }
   #loader.hide{opacity:0;visibility:hidden}
