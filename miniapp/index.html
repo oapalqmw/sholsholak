@@ -21,10 +21,22 @@
     --green:#4ade80;
     --radius:18px;
   }
-  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;outline:none!important;touch-action:manipulation}
+  /* Self-hosted fonts: Vazirmatn (all Persian text) + Cinzel Decorative
+     (the English welcome line). Files live in miniapp/fonts/. */
+  @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:400;font-display:swap;src:url("fonts/vazirmatn-arabic-400-normal.woff2") format("woff2");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF,U+200C-200D,U+0640;}
+  @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/vazirmatn-arabic-700-normal.woff2") format("woff2");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF,U+200C-200D,U+0640;}
+  @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:900;font-display:swap;src:url("fonts/vazirmatn-arabic-900-normal.woff2") format("woff2");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF,U+200C-200D,U+0640;}
+  @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:400;font-display:swap;src:url("fonts/vazirmatn-latin-400-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/vazirmatn-latin-700-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:900;font-display:swap;src:url("fonts/vazirmatn-latin-900-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Cinzel Decorative';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/cinzel-decorative-latin-700-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Cinzel Decorative';font-style:normal;font-weight:900;font-display:swap;src:url("fonts/cinzel-decorative-latin-900-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;outline:none!important;touch-action:manipulation}
+  img{-webkit-user-drag:none}
+  input,textarea{user-select:text;-webkit-user-select:text}
   html,body{height:100%}
   body{
-    font-family:-apple-system,'Segoe UI',Tahoma,sans-serif;
+    font-family:'Vazirmatn',-apple-system,'Segoe UI',Tahoma,sans-serif;
     background:var(--bg);
     color:var(--text);
     overflow-x:hidden;
@@ -54,7 +66,7 @@
     filter:drop-shadow(0 0 22px rgba(168,85,247,.8));
     animation:logoPulse 1.6s ease-in-out infinite;
   }
-  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 14px rgba(168,85,247,.6))}50%{transform:scale(1.05);filter:drop-shadow(0 0 30px rgba(168,85,247,1))}}
+  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 18px rgba(168,85,247,.7)) drop-shadow(0 0 44px rgba(126,34,206,.45))}50%{transform:scale(1.05);filter:drop-shadow(0 0 36px rgba(168,85,247,1)) drop-shadow(0 0 70px rgba(126,34,206,.7))}}
   .loader-ring{width:54px;height:54px;border-radius:50%;border:3px solid rgba(168,85,247,.2);border-top-color:var(--violet-light);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   .loader-bar{width:180px;height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
@@ -107,14 +119,39 @@
   .hamburger.open span:nth-child(1){transform:translateY(7.5px) rotate(45deg)}
   .hamburger.open span:nth-child(2){opacity:0}
   .hamburger.open span:nth-child(3){transform:translateY(-7.5px) rotate(-45deg)}
+  .welcome{
+    flex:1;min-width:0;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    font-family:'Cinzel Decorative',serif;font-weight:900;font-size:13.5px;letter-spacing:.5px;
+    background:linear-gradient(135deg,#ffffff,#c084fc);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    animation:welcomeGlow 2.4s ease-in-out infinite;
+  }
+  @keyframes welcomeGlow{0%,100%{filter:drop-shadow(0 0 5px rgba(168,85,247,.55))}50%{filter:drop-shadow(0 0 12px rgba(168,85,247,1))}}
+  .avatar-wrap{position:relative;flex-shrink:0}
+  .online-dot{
+    position:absolute;bottom:1px;right:1px;z-index:2;
+    width:9px;height:9px;border-radius:50%;
+    background:#4ade80;border:2px solid #150826;
+    box-shadow:0 0 8px rgba(74,222,128,.95);
+    animation:blinkDot 1.6s ease-in-out infinite;
+  }
+  @keyframes blinkDot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.7)}}
 
   main{padding:18px 16px calc(28px + env(safe-area-inset-bottom))}
   .hero{margin:6px 2px 20px;animation:fadeUp .6s ease both;text-align:center}
   .hero-logo{
     width:300px;max-width:84vw;height:auto;
-    filter:drop-shadow(0 0 18px rgba(168,85,247,.5));
+    filter:drop-shadow(0 0 26px rgba(168,85,247,.85)) drop-shadow(0 0 60px rgba(126,34,206,.55));
+    animation:heroGlow 2.2s ease-in-out infinite;
   }
-  .hero p{color:var(--muted);font-size:14px;margin-top:10px;line-height:1.8}
+  @keyframes heroGlow{0%,100%{filter:drop-shadow(0 0 18px rgba(168,85,247,.6)) drop-shadow(0 0 44px rgba(126,34,206,.4))}50%{filter:drop-shadow(0 0 34px rgba(168,85,247,1)) drop-shadow(0 0 72px rgba(126,34,206,.7))}}
+  .hero p{
+    margin-top:12px;padding:12px 16px;border-radius:16px;
+    font-size:14px;font-weight:800;line-height:1.9;color:var(--text);
+    background:rgba(168,85,247,.16);border:1px solid rgba(168,85,247,.4);
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    box-shadow:0 8px 28px rgba(0,0,0,.35),0 0 24px rgba(168,85,247,.22) inset;
+  }
   .hero p b{color:var(--neon)}
 
   /* ---------- live stats strip ---------- */
@@ -366,7 +403,7 @@
 
 <!-- loading -->
 <div id="loader">
-  <img src="logo.png" class="loader-logo-img" alt="TEROR">
+  <img src="logo.png" class="loader-logo-img" alt="TEROR" draggable="false">
   <div class="loader-ring"></div>
   <div class="loader-bar"><i></i></div>
   <div class="loader-text">در حال بارگذاری مینی اپ...</div>
@@ -376,13 +413,14 @@
 <div id="app">
   <header>
     <button class="hamburger" id="hamburger" aria-label="منو"><span></span><span></span><span></span></button>
+    <div class="welcome">Welcome to attacker!</div>
     <div class="profile" id="profileBox">
       <div class="profile-meta">
         <div class="profile-name" id="profileName">...</div>
         <div class="profile-sub" id="profileSub"></div>
         <span class="role-badge" id="roleBadge" style="display:none"></span>
       </div>
-      <div class="avatar" id="avatar">T</div>
+      <div class="avatar-wrap"><div class="avatar" id="avatar">T</div><span class="online-dot"></span></div>
     </div>
   </header>
 
@@ -390,8 +428,8 @@
     <!-- home view -->
     <div id="view-home">
       <div class="hero">
-        <img src="logo.png" class="hero-logo" alt="TEROR">
-        <p>ربات اتکر گروه 😈 — روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
+        <img src="logo.png" class="hero-logo" alt="TEROR" draggable="false">
+        <p>روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
       </div>
       <div class="stats" id="stats" style="display:none"></div>
       <div id="commands"></div>
@@ -442,6 +480,12 @@
   var myRole = "user"; // main_owner | owner | admin | user
   var meData = null; // full user object from the server (photo + names)
   var roleFa = {main_owner:"👑 اونر اصلی", owner:"👑 مالک", admin:"🛡️ مدیر", user:"👤 کاربر"};
+
+  /* Long-press protection: nothing in the app shows a copy/download
+     callout — only the command rows copy, on a single tap, via the
+     clipboard API (copyText). Text selection is off app-wide in the
+     CSS, except inside form fields. */
+  document.addEventListener("contextmenu", function(e){ e.preventDefault(); });
 
   /* Home command groups — same order as the bot's 💠 COMMANDS menu.
      (The stickers/gifs group was removed — it had no use in the app.) */
