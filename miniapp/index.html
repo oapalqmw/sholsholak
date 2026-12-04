@@ -7,19 +7,25 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root{
-    --bg:#150826;
-    --bg2:#1e0b3d;
-    --card:rgba(255,255,255,.055);
-    --card-border:rgba(168,85,247,.28);
-    --violet:#a855f7;
-    --violet-light:#c084fc;
-    --violet-deep:#7e22ce;
-    --neon:#d8b4fe;
-    --text:#f3e8ff;
-    --muted:#b8a3d9;
-    --danger:#f87171;
-    --green:#4ade80;
-    --radius:18px;
+    --acc:168,85,247; --acc-solid:#a855f7; --acc-deep:#7e22ce; --acc-deep-rgb:126,34,206;
+    --acc-light:#c084fc; --acc-neon:#d8b4fe; --acc-dark:#4c1d95;
+    --bg:#150826; --bg-rgb:21,8,38;
+    --violet:var(--acc-solid); --violet-dark:var(--acc-deep); --violet-light:var(--acc-light);
+    --neon:var(--acc-neon); --text:#f3e8ff; --muted:#c4b5fd;
+    --border:rgba(var(--acc),.25); --card:rgba(var(--acc),.1);
+    --green:#4ade80; --red:#f87171;
+  }
+  [data-theme="blue"]{
+    --acc:59,130,246; --acc-solid:#3b82f6; --acc-deep:#1d4ed8; --acc-deep-rgb:29,78,216;
+    --acc-light:#93c5fd; --acc-neon:#bfdbfe; --acc-dark:#1e3a8a;
+    --bg:#050b1f; --bg-rgb:5,11,31;
+    --text:#dbeafe; --muted:#bfdbfe;
+  }
+  [data-theme="black"]{
+    --acc:226,232,240; --acc-solid:#e2e8f0; --acc-deep:#94a3b8; --acc-deep-rgb:148,163,184;
+    --acc-light:#f8fafc; --acc-neon:#ffffff; --acc-dark:#334155;
+    --bg:#050505; --bg-rgb:5,5,5;
+    --text:#f1f5f9; --muted:#cbd5e1;
   }
   /* Self-hosted fonts: Vazirmatn (all Persian text) + Cinzel Decorative
      (the English welcome line). Files live in miniapp/fonts/. */
@@ -30,6 +36,9 @@
   @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/vazirmatn-latin-700-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
   @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:900;font-display:swap;src:url("fonts/vazirmatn-latin-900-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
   @font-face{font-family:'Cinzel Decorative';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/cinzel-decorative-latin-700-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Outfit';font-style:normal;font-weight:400;font-display:swap;src:url("fonts/outfit-latin-400-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Outfit';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/outfit-latin-700-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  @font-face{font-family:'Outfit';font-style:normal;font-weight:800;font-display:swap;src:url("fonts/outfit-latin-800-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
   @font-face{font-family:'Cinzel Decorative';font-style:normal;font-weight:900;font-display:swap;src:url("fonts/cinzel-decorative-latin-900-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;outline:none!important;touch-action:manipulation}
   img{-webkit-user-drag:none}
@@ -48,13 +57,13 @@
   .bg{position:fixed;inset:0;z-index:0;pointer-events:none;
     background:url("terror-bg.jpg") center top/cover no-repeat;}
   .bg::after{content:"";position:absolute;inset:0;
-    background:linear-gradient(180deg,rgba(21,8,38,.42) 0%,rgba(21,8,38,.55) 55%,rgba(21,8,38,.78) 100%);}
+    background:linear-gradient(180deg,rgba(var(--bg-rgb),.42) 0%,rgba(var(--bg-rgb),.55) 55%,rgba(var(--bg-rgb),.78) 100%);}
 
   /* ---------- loader ---------- */
   #loader{
     position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
     background:
-      linear-gradient(rgba(21,8,38,.38),rgba(21,8,38,.65)),
+      linear-gradient(rgba(var(--bg-rgb),.38),rgba(var(--bg-rgb),.65)),
       url("terror-bg.jpg") center/cover no-repeat;
     transition:opacity .6s ease,visibility .6s;
   }
@@ -62,12 +71,13 @@
   /* The logo PNG is truly transparent (black removed) — it floats
      cleanly on the castle bg, no blend-mode tricks. */
   .loader-logo-img{
-    width:270px;max-width:78vw;height:auto;
-    filter:drop-shadow(0 0 22px rgba(168,85,247,.8));
+    width:270px;max-width:78vw;aspect-ratio:900/328;
+    background:url("logo.png") center/contain no-repeat;
+    filter:drop-shadow(0 0 22px rgba(var(--acc),.8));
     animation:logoPulse 1.6s ease-in-out infinite;
   }
-  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 18px rgba(168,85,247,.7)) drop-shadow(0 0 44px rgba(126,34,206,.45))}50%{transform:scale(1.05);filter:drop-shadow(0 0 36px rgba(168,85,247,1)) drop-shadow(0 0 70px rgba(126,34,206,.7))}}
-  .loader-ring{width:54px;height:54px;border-radius:50%;border:3px solid rgba(168,85,247,.2);border-top-color:var(--violet-light);animation:spin 1s linear infinite}
+  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 18px rgba(var(--acc),.7)) drop-shadow(0 0 44px rgba(var(--acc-deep-rgb),.45))}50%{transform:scale(1.05);filter:drop-shadow(0 0 36px rgba(var(--acc),1)) drop-shadow(0 0 70px rgba(var(--acc-deep-rgb),.7))}}
+  .loader-ring{width:54px;height:54px;border-radius:50%;border:3px solid rgba(var(--acc),.2);border-top-color:var(--violet-light);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   .loader-bar{width:180px;height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
   .loader-bar i{display:block;height:100%;width:40%;border-radius:99px;background:linear-gradient(90deg,var(--violet),var(--neon));animation:load 1.2s ease-in-out infinite}
@@ -82,9 +92,9 @@
     position:sticky;top:0;z-index:20;
     display:flex;align-items:center;justify-content:space-between;
     padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
-    background:rgba(21,8,38,.75);
+    background:rgba(var(--bg-rgb),.75);
     backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-    border-bottom:1px solid rgba(168,85,247,.18);
+    border-bottom:1px solid rgba(var(--acc),.18);
   }
   .profile{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
   .profile:active{opacity:.75}
@@ -92,20 +102,20 @@
     width:44px;height:44px;border-radius:50%;flex-shrink:0;
     display:flex;align-items:center;justify-content:center;
     font-size:19px;font-weight:800;color:#fff;
-    background:linear-gradient(135deg,#7e22ce,#a855f7);
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
     border:2px solid rgba(216,180,254,.7);
-    box-shadow:0 0 16px rgba(168,85,247,.55);
+    box-shadow:0 0 16px rgba(var(--acc),.55);
     overflow:hidden;
   }
-  .avatar img{width:100%;height:100%;object-fit:cover}
+  .avatar,.pm-avatar,.lr-avatar{background-size:cover;background-position:center;background-repeat:no-repeat}
   .profile-meta{min-width:0}
   .profile-name{font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .profile-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .role-badge{
     display:inline-block;margin-top:3px;padding:2px 9px;border-radius:99px;
     font-size:11px;font-weight:700;
-    background:rgba(168,85,247,.22);color:var(--neon);
-    border:1px solid rgba(168,85,247,.45);
+    background:rgba(var(--acc),.22);color:var(--neon);
+    border:1px solid rgba(var(--acc),.45);
   }
   .role-badge.owner{background:rgba(74,222,128,.14);color:var(--green);border-color:rgba(74,222,128,.4)}
   .hamburger{
@@ -114,24 +124,77 @@
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
     transition:transform .15s ease,background .2s;
   }
-  .hamburger:active{transform:scale(.93);background:rgba(168,85,247,.2)}
+  .hamburger:active{transform:scale(.93);background:rgba(var(--acc),.2)}
   .hamburger span{display:block;width:20px;height:2.5px;border-radius:99px;background:var(--neon);transition:transform .3s ease,opacity .2s}
   .hamburger.open span:nth-child(1){transform:translateY(7.5px) rotate(45deg)}
   .hamburger.open span:nth-child(2){opacity:0}
   .hamburger.open span:nth-child(3){transform:translateY(-7.5px) rotate(-45deg)}
+  /* ---------- appearance settings ---------- */
+  .app-row{margin-bottom:18px}
+  .app-row>label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin-bottom:9px}
+  .lang-seg{
+    position:relative;display:flex;border-radius:99px;padding:4px;
+    background:rgba(255,255,255,.06);border:1px solid var(--border);
+  }
+  .lang-seg .seg-ind{
+    position:absolute;top:4px;bottom:4px;right:4px;width:calc(50% - 4px);border-radius:99px;
+    background:linear-gradient(135deg,var(--violet),var(--violet-dark));
+    box-shadow:0 0 14px rgba(var(--acc),.55);
+    transition:transform .35s cubic-bezier(.34,1.56,.64,1);
+  }
+  .lang-seg button{
+    position:relative;z-index:1;flex:1;padding:9px 0;border:0;background:none;cursor:pointer;
+    font:inherit;font-size:14px;font-weight:800;color:var(--muted);
+    transition:color .25s;
+  }
+  .lang-seg button.sel{color:#fff}
+  .theme-row{display:flex;gap:16px;align-items:center}
+  .theme-dot{
+    width:36px;height:36px;border-radius:50%;cursor:pointer;flex-shrink:0;
+    border:2px solid transparent;transition:transform .2s,border-color .2s,box-shadow .2s;
+  }
+  .theme-dot:active{transform:scale(.88)}
+  .theme-dot.sel{border-color:#fff;transform:scale(1.12)}
+  .theme-dot[data-theme="purple"]{background:radial-gradient(circle at 35% 35%,#d8b4fe,#a855f7 55%,#7e22ce);box-shadow:0 0 16px rgba(168,85,247,.8)}
+  .theme-dot[data-theme="blue"]{background:radial-gradient(circle at 35% 35%,#bfdbfe,#3b82f6 55%,#1d4ed8);box-shadow:0 0 16px rgba(59,130,246,.8)}
+  .theme-dot[data-theme="black"]{background:radial-gradient(circle at 35% 35%,#f8fafc,#94a3b8 55%,#0a0a0a);box-shadow:0 0 16px rgba(226,232,240,.55)}
+  .theme-dot.sel[data-theme="purple"]{box-shadow:0 0 24px rgba(168,85,247,1)}
+  .theme-dot.sel[data-theme="blue"]{box-shadow:0 0 24px rgba(59,130,246,1)}
+  .theme-dot.sel[data-theme="black"]{box-shadow:0 0 24px rgba(226,232,240,.9)}
+  .bg-picks{display:flex;gap:12px}
+  .bg-opt{flex:1;cursor:pointer;border-radius:14px;overflow:hidden;border:2px solid transparent;transition:border-color .2s,transform .2s}
+  .bg-opt:active{transform:scale(.97)}
+  .bg-opt.sel{border-color:var(--acc-solid);box-shadow:0 0 18px rgba(var(--acc),.6)}
+  .bg-opt .thumb{height:112px;background-size:cover;background-position:center}
+  .bg-opt .lbl{padding:8px 4px;font-size:12.5px;font-weight:700;text-align:center;color:var(--text);background:rgba(0,0,0,.35)}
+  .bg-opt .lbl .tick{color:var(--green)}
+  .app-open{
+    display:block;width:100%;text-align:right;padding:13px 14px;border-radius:14px;cursor:pointer;
+    font:inherit;font-size:13.5px;font-weight:700;line-height:1.8;color:var(--text);
+    background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    box-shadow:0 4px 18px rgba(0,0,0,.25);transition:transform .15s;
+  }
+  .app-open:active{transform:scale(.98)}
+  html[lang="en"] .app-open{text-align:left}
+  .app-divider{width:50%;height:1px;margin:2px auto 18px;background:linear-gradient(90deg,transparent,rgba(var(--acc),.7),transparent)}
+  /* English mode: Outfit body + Cinzel headings, left-aligned prose. */
+  html[lang="en"] body{font-family:'Outfit','Vazirmatn',-apple-system,'Segoe UI',sans-serif}
+  html[lang="en"] .section-head h1,html[lang="en"] .cmd-group h2,html[lang="en"] #drawer h2{font-family:'Cinzel Decorative',serif;letter-spacing:.5px}
+  html[lang="en"] .hero p,html[lang="en"] .section-head p,html[lang="en"] .cmd-desc,html[lang="en"] .drawer-sub,html[lang="en"] .list-empty,html[lang="en"] .perm-note{text-align:left}
   .welcome{
     flex:1;min-width:0;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
     font-family:'Cinzel Decorative',serif;font-weight:900;font-size:13.5px;letter-spacing:.5px;
-    background:linear-gradient(135deg,#ffffff,#c084fc);
+    background:linear-gradient(135deg,#ffffff,var(--acc-light));
     -webkit-background-clip:text;background-clip:text;color:transparent;
     animation:welcomeGlow 2.4s ease-in-out infinite;
   }
-  @keyframes welcomeGlow{0%,100%{filter:drop-shadow(0 0 5px rgba(168,85,247,.55))}50%{filter:drop-shadow(0 0 12px rgba(168,85,247,1))}}
+  @keyframes welcomeGlow{0%,100%{filter:drop-shadow(0 0 5px rgba(var(--acc),.55))}50%{filter:drop-shadow(0 0 12px rgba(var(--acc),1))}}
   .avatar-wrap{position:relative;flex-shrink:0}
   .online-dot{
     position:absolute;bottom:1px;right:1px;z-index:2;
     width:9px;height:9px;border-radius:50%;
-    background:#4ade80;border:2px solid #150826;
+    background:#4ade80;border:2px solid var(--bg);
     box-shadow:0 0 8px rgba(74,222,128,.95);
     animation:blinkDot 1.6s ease-in-out infinite;
   }
@@ -140,17 +203,18 @@
   main{padding:18px 16px calc(28px + env(safe-area-inset-bottom))}
   .hero{margin:6px 2px 20px;animation:fadeUp .6s ease both;text-align:center}
   .hero-logo{
-    width:300px;max-width:84vw;height:auto;
-    filter:drop-shadow(0 0 26px rgba(168,85,247,.85)) drop-shadow(0 0 60px rgba(126,34,206,.55));
+    width:300px;max-width:84vw;aspect-ratio:900/328;
+    background:url("logo.png") center/contain no-repeat;
+    filter:drop-shadow(0 0 26px rgba(var(--acc),.85)) drop-shadow(0 0 60px rgba(var(--acc-deep-rgb),.55));
     animation:heroGlow 2.2s ease-in-out infinite;
   }
-  @keyframes heroGlow{0%,100%{filter:drop-shadow(0 0 18px rgba(168,85,247,.6)) drop-shadow(0 0 44px rgba(126,34,206,.4))}50%{filter:drop-shadow(0 0 34px rgba(168,85,247,1)) drop-shadow(0 0 72px rgba(126,34,206,.7))}}
+  @keyframes heroGlow{0%,100%{filter:drop-shadow(0 0 18px rgba(var(--acc),.6)) drop-shadow(0 0 44px rgba(var(--acc-deep-rgb),.4))}50%{filter:drop-shadow(0 0 34px rgba(var(--acc),1)) drop-shadow(0 0 72px rgba(var(--acc-deep-rgb),.7))}}
   .hero p{
     margin-top:12px;padding:12px 16px;border-radius:16px;
     font-size:14px;font-weight:800;line-height:1.9;color:var(--text);
-    background:rgba(168,85,247,.16);border:1px solid rgba(168,85,247,.4);
+    background:rgba(var(--acc),.16);border:1px solid rgba(var(--acc),.4);
     backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
-    box-shadow:0 8px 28px rgba(0,0,0,.35),0 0 24px rgba(168,85,247,.22) inset;
+    box-shadow:0 8px 28px rgba(0,0,0,.35),0 0 24px rgba(var(--acc),.22) inset;
   }
   .hero p b{color:var(--neon)}
 
@@ -159,7 +223,7 @@
   .stat-chip{
     display:flex;align-items:center;gap:6px;
     padding:8px 13px;border-radius:99px;
-    background:rgba(168,85,247,.14);border:1px solid rgba(168,85,247,.35);
+    background:rgba(var(--acc),.14);border:1px solid rgba(var(--acc),.35);
     backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     font-size:13px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.3);
   }
@@ -172,7 +236,7 @@
     font-size:15px;font-weight:800;color:var(--neon);margin-bottom:10px;
     display:flex;align-items:center;gap:8px;
   }
-  .cmd-group h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(168,85,247,.5),transparent)}
+  .cmd-group h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(var(--acc),.5),transparent)}
   .cmd-card{
     background:var(--card);border:1px solid var(--card-border);
     border-radius:var(--radius);overflow:hidden;
@@ -186,11 +250,11 @@
     transition:background .15s ease,transform .12s ease;
   }
   .cmd-row:last-child{border-bottom:none}
-  .cmd-row:active{transform:scale(.985);background:rgba(168,85,247,.14)}
+  .cmd-row:active{transform:scale(.985);background:rgba(var(--acc),.14)}
   .cmd-code{
     font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;font-weight:700;
-    color:#e9d5ff;background:rgba(126,34,206,.35);
-    border:1px solid rgba(168,85,247,.35);
+    color:#e9d5ff;background:rgba(var(--acc-deep-rgb),.35);
+    border:1px solid rgba(var(--acc),.35);
     padding:5px 10px;border-radius:9px;direction:ltr;white-space:nowrap;
   }
   .cmd-desc{font-size:13px;color:var(--muted);text-align:left}
@@ -207,7 +271,13 @@
   .back-btn:active{transform:scale(.95)}
   .section-head{margin:0 2px 18px;animation:fadeUp .5s ease both}
   .section-head h1{font-size:24px;font-weight:900}
-  .section-head p{color:var(--muted);font-size:13.5px;margin-top:5px;line-height:1.8}
+  .section-head p{
+    margin-top:10px;padding:11px 14px;border-radius:14px;
+    color:var(--text);font-size:13.5px;line-height:1.8;
+    background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    box-shadow:0 4px 18px rgba(0,0,0,.25);
+  }
   .manage{
     background:var(--card);border:1px solid var(--card-border);
     border-radius:var(--radius);padding:16px;
@@ -220,17 +290,17 @@
   .manage input,.manage textarea{
     width:100%;padding:13px 14px;border-radius:13px;font-size:15px;font-family:inherit;
     color:var(--text);background:rgba(255,255,255,.07);
-    border:1px solid rgba(168,85,247,.35);
+    border:1px solid rgba(var(--acc),.35);
     transition:border-color .2s,box-shadow .2s;
   }
-  .manage input:focus,.manage textarea:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(168,85,247,.28)}
+  .manage input:focus,.manage textarea:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(var(--acc),.28)}
   .manage textarea{min-height:90px;resize:vertical}
   .manage .field{margin-bottom:12px}
   .btn-primary{
     width:100%;margin-top:6px;padding:14px;border:none;border-radius:14px;cursor:pointer;
     font-size:16px;font-weight:800;font-family:inherit;color:#fff;
-    background:linear-gradient(135deg,#7e22ce,#a855f7);
-    box-shadow:0 6px 22px rgba(168,85,247,.5);
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    box-shadow:0 6px 22px rgba(var(--acc),.5);
     transition:transform .12s ease,filter .2s;
   }
   .btn-primary:active{transform:scale(.97);filter:brightness(1.15)}
@@ -248,15 +318,15 @@
   .list-row{
     display:flex;align-items:center;gap:11px;
     padding:11px 12px;border-radius:14px;margin-bottom:8px;
-    background:rgba(255,255,255,.045);border:1px solid rgba(168,85,247,.2);
+    background:rgba(255,255,255,.045);border:1px solid rgba(var(--acc),.2);
   }
   .lr-avatar{
     width:38px;height:38px;border-radius:50%;flex-shrink:0;position:relative;overflow:hidden;
     display:flex;align-items:center;justify-content:center;
     font-size:16px;font-weight:800;color:#fff;
-    background:linear-gradient(135deg,#7e22ce,#a855f7);
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
   }
-  .lr-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+
   .lr-main{flex:1;min-width:0}
   .lr-name{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .lr-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr;text-align:right}
@@ -267,17 +337,22 @@
     transition:transform .12s ease;
   }
   .lr-del:active{transform:scale(.93)}
-  .list-empty{color:var(--muted);font-size:13px;padding:6px 2px}
+  .list-empty{
+    color:var(--text);font-size:13px;line-height:1.8;
+    padding:10px 14px;border-radius:14px;
+    background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  }
 
   /* ---------- token loading box ---------- */
   .token-box{
     margin-top:14px;border-radius:14px;overflow:hidden;
-    background:rgba(126,34,206,.12);border:1px solid rgba(168,85,247,.4);
-    box-shadow:0 0 24px rgba(168,85,247,.18) inset;
+    background:rgba(var(--acc-deep-rgb),.12);border:1px solid rgba(var(--acc),.4);
+    box-shadow:0 0 24px rgba(var(--acc),.18) inset;
   }
   .token-box-head{
     padding:10px 14px;font-size:13px;font-weight:800;color:var(--neon);
-    border-bottom:1px solid rgba(168,85,247,.25);
+    border-bottom:1px solid rgba(var(--acc),.25);
     display:flex;align-items:center;gap:8px;
   }
   .token-row{
@@ -288,7 +363,7 @@
   .token-row.err .lr-name{color:var(--danger)}
   .tk-spin{
     width:20px;height:20px;flex-shrink:0;border-radius:50%;
-    border:2.5px solid rgba(168,85,247,.25);border-top-color:var(--violet-light);
+    border:2.5px solid rgba(var(--acc),.25);border-top-color:var(--violet-light);
     animation:spin .8s linear infinite;
   }
   .tk-ico{font-size:17px;flex-shrink:0}
@@ -302,7 +377,12 @@
   .perm-chip:active{transform:scale(.93)}
   .perm-chip.on{background:rgba(74,222,128,.13);border-color:rgba(74,222,128,.45);color:var(--green)}
   .perm-chip.off{background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.4);color:var(--danger)}
-  .perm-note{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.7}
+  .perm-note{
+    font-size:12px;color:var(--text);margin-top:10px;line-height:1.7;
+    padding:10px 14px;border-radius:14px;
+    background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  }
 
   /* ---------- drawer ---------- */
   #overlay{
@@ -314,7 +394,7 @@
   #drawer{
     position:fixed;top:0;bottom:0;right:0;z-index:50;width:min(86vw,340px);
     background:linear-gradient(180deg,#221040,#170a2c);
-    border-left:1px solid rgba(168,85,247,.3);
+    border-left:1px solid rgba(var(--acc),.3);
     box-shadow:-12px 0 40px rgba(0,0,0,.5);
     transform:translateX(105%);transition:transform .35s cubic-bezier(.32,.9,.35,1);
     display:flex;flex-direction:column;
@@ -324,7 +404,7 @@
   #drawer.open{transform:none}
   #drawer h2{
     font-size:19px;font-weight:900;margin-bottom:4px;
-    background:linear-gradient(135deg,#f3e8ff,#a855f7);
+    background:linear-gradient(135deg,#f3e8ff,var(--acc-solid));
     -webkit-background-clip:text;background-clip:text;color:transparent;
   }
   #drawer .drawer-sub{color:var(--muted);font-size:12.5px;margin-bottom:18px;line-height:1.7}
@@ -336,7 +416,7 @@
     color:var(--text);font-size:15px;font-weight:700;font-family:inherit;
     transition:transform .12s ease,background .2s;
   }
-  .menu-item:active{transform:scale(.97);background:rgba(168,85,247,.2)}
+  .menu-item:active{transform:scale(.97);background:rgba(var(--acc),.2)}
   .menu-item .mi-ico{font-size:19px}
   .menu-item .mi-chev{margin-inline-start:auto;color:var(--muted);font-size:16px}
   .menu-item.locked{opacity:.45}
@@ -352,7 +432,7 @@
   .pm-card{
     width:100%;max-width:480px;max-height:86vh;overflow-y:auto;
     background:linear-gradient(180deg,#251249,#180b2e);
-    border:1px solid rgba(168,85,247,.35);border-bottom:none;
+    border:1px solid rgba(var(--acc),.35);border-bottom:none;
     border-radius:26px 26px 0 0;
     box-shadow:0 -14px 44px rgba(0,0,0,.6);
     padding:26px 22px calc(24px + env(safe-area-inset-bottom));
@@ -364,21 +444,21 @@
     width:96px;height:96px;border-radius:50%;margin:0 auto 14px;position:relative;overflow:hidden;
     display:flex;align-items:center;justify-content:center;
     font-size:40px;font-weight:800;color:#fff;
-    background:linear-gradient(135deg,#7e22ce,#a855f7);
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
     border:3px solid rgba(216,180,254,.8);
-    box-shadow:0 0 34px rgba(168,85,247,.6);
+    box-shadow:0 0 34px rgba(var(--acc),.6);
   }
-  .pm-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+
   .pm-name{font-size:21px;font-weight:900}
   .pm-role{margin-top:8px}
   .pm-rows{margin-top:20px;text-align:right}
   .pm-row{
     display:flex;align-items:center;justify-content:space-between;gap:10px;
     padding:13px 14px;border-radius:14px;margin-bottom:8px;cursor:pointer;
-    background:rgba(255,255,255,.045);border:1px solid rgba(168,85,247,.2);
+    background:rgba(255,255,255,.045);border:1px solid rgba(var(--acc),.2);
     transition:background .15s ease;
   }
-  .pm-row:active{background:rgba(168,85,247,.16)}
+  .pm-row:active{background:rgba(var(--acc),.16)}
   .pm-row span{font-size:13px;color:var(--muted)}
   .pm-row b{font-size:14px;direction:ltr;unicode-bidi:plaintext}
   .pm-row .pm-copy{font-size:12px;color:var(--neon)}
@@ -387,10 +467,10 @@
   #toast{
     position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;z-index:90;
     transform:translate(-50%,80px);opacity:0;
-    background:rgba(30,11,61,.95);border:1px solid rgba(168,85,247,.5);
+    background:rgba(30,11,61,.95);border:1px solid rgba(var(--acc),.5);
     color:var(--text);font-size:14px;font-weight:700;
     padding:12px 20px;border-radius:99px;white-space:nowrap;
-    box-shadow:0 10px 30px rgba(0,0,0,.55),0 0 20px rgba(168,85,247,.35);
+    box-shadow:0 10px 30px rgba(0,0,0,.55),0 0 20px rgba(var(--acc),.35);
     transition:transform .35s cubic-bezier(.32,.9,.35,1),opacity .3s;
     pointer-events:none;
   }
@@ -403,10 +483,10 @@
 
 <!-- loading -->
 <div id="loader">
-  <img src="logo.png" class="loader-logo-img" alt="TEROR" draggable="false">
+  <div class="loader-logo-img"></div>
   <div class="loader-ring"></div>
   <div class="loader-bar"><i></i></div>
-  <div class="loader-text">در حال بارگذاری مینی اپ...</div>
+  <div class="loader-text" id="loaderText">در حال بارگذاری مینی اپ...</div>
 </div>
 
 <!-- app -->
@@ -428,8 +508,8 @@
     <!-- home view -->
     <div id="view-home">
       <div class="hero">
-        <img src="logo.png" class="hero-logo" alt="TEROR" draggable="false">
-        <p>روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
+        <div class="hero-logo"></div>
+        <p id="heroText">روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.</p>
       </div>
       <div class="stats" id="stats" style="display:none"></div>
       <div id="commands"></div>
@@ -453,8 +533,8 @@
 <!-- drawer -->
 <div id="overlay"></div>
 <aside id="drawer">
-  <h2>☰ منو</h2>
-  <p class="drawer-sub">روی هر بخش بزن تا صفحه‌ی خودش باز بشه — اضافه کردن، دیدن و حذف کردن همه از همون‌جا انجام می‌شه.</p>
+  <h2 id="drawerTitle">☰ منو</h2>
+  <p class="drawer-sub" id="drawerSub">روی هر بخش بزن تا صفحه‌ی خودش باز بشه — اضافه کردن، دیدن و حذف کردن همه از همون‌جا انجام می‌شه.</p>
   <div id="menuItems"></div>
   <button class="btn-ghost" id="drawerClose">بستن ✕</button>
 </aside>
@@ -479,7 +559,223 @@
   var tgUser = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? tg.initDataUnsafe.user : null;
   var myRole = "user"; // main_owner | owner | admin | user
   var meData = null; // full user object from the server (photo + names)
-  var roleFa = {main_owner:"👑 اونر اصلی", owner:"👑 مالک", admin:"🛡️ مدیر", user:"👤 کاربر"};
+
+  /* ---------- i18n + appearance settings (Edit 17) ---------- */
+  var LANG = "fa";
+  var I18N = {
+    fa: {
+      loading: "در حال بارگذاری مینی اپ...",
+      hero: "روی هر دستور بزن تا <b>کپی</b> بشه، بعد تو گروه بفرستش.",
+      guest_name: "مهمان", guest_sub: "مینی اپ رو از داخل تلگرام باز کن",
+      user_tg: "کاربر تلگرام",
+      role_main_owner: "👑 اونر اصلی", role_owner: "👑 مالک", role_admin: "🛡️ مدیر", role_user: "👤 کاربر",
+      drawer_title: "☰ منو",
+      drawer_sub: "روی هر بخش بزن تا صفحه‌ی خودش باز بشه — اضافه کردن، دیدن و حذف کردن همه از همون‌جا انجام می‌شه.",
+      close: "بستن ✕", copied: "📋 کپی شد: ", no_access: "⛔ دسترسی نداری",
+      no_profile: "پروفایلی برای نمایش نیست",
+      locked_prefix: "فقط ", and: " و ",
+      pm_username: "یوزرنیم", pm_id: "آیدی عددی", pm_first: "نام", pm_last: "نام خانوادگی", pm_copy: "کپی",
+      empty: "هنوز چیزی ثبت نشده.", confirm_delete: "حذف بشه؟",
+      err_conn: "خطا در اتصال", err_generic: "خطا",
+      saved: "ثبت شد", deleted: "حذف شد", done: "انجام شد",
+      write_first: "❌ اول یه چیزی بنویس", submit: "✅ ثبت کن",
+      add_new_x: "➕ {x} جدید", add_text: "➕ متن جدید", add_token: "➕ ست توکن", add_new: "➕ اضافه کردن",
+      token_note: "توکن‌ها رو دستی وارد کن — هر توکن توی یه خط. بعد از زدن «ست توکن»، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.",
+      token_field: "توکن ربات‌های رله", set_token_btn: "🤖 ست توکن",
+      token_first: "❌ اول توکن رو بنویس",
+      token_setting: "🤖 در حال ست کردن {n} توکن...", token_setting_btn: "⏳ در حال ست کردن...",
+      token_checking: "در حال بررسی توکن {i} از {n}...",
+      token_done: "✅ {ok} از {n} توکن ست شد",
+      token_err: "توکن {i} — {e}", token_conn_err: "توکن {i} — خطا در اتصال",
+      token_deleted: "توکن حذف شد", token_enable: "▶️ فعال", token_disable: "⏸ غیرفعال",
+      token_enabled: "بات فعال شد", token_disabled: "بات غیرفعال شد",
+      token_del: "حذف توکن", token_disabled_lbl: " — ⛔ غیرفعال", bot_fallback: "ربات",
+      repeat_title: "🔂 تکرار", repeat_user: "یوزرنیم یا آیدی کاربر",
+      repeat_count: "چند بار؟ (۵ تا ۱۰۰۰)",
+      repeat_group: "گروه (اختیاری — خالی = گروه اسپم زمان‌بندی‌شده)",
+      repeat_group_ph: "@group یا -1001234567890",
+      repeat_start: "🔂 شروع تکرار", repeat_starting: "⏳ در حال شروع...",
+      repeat_user_first: "❌ اول کاربر رو بده", count_err: "❌ تعداد باید بین ۵ تا ۱۰۰۰ باشه",
+      repeat_started: "شروع شد",
+      spam_title: "🔁 اسپم", spam_link: "لینک چت", spam_count: "تعداد اسپم (۵ تا ۱۰۰۰)",
+      spam_text: "متن پیام برای ریپلای (اختیاری)",
+      spam_text_ph: "خالی = از متن‌های ذخیره‌شده استفاده می‌شه",
+      spam_start: "▶️ شروع اسپم", spam_link_first: "❌ اول لینک چت رو بده", spam_started: "اسپم شروع شد",
+      sys_title: "⚙️ سیستم", sys_checking: "در حال بررسی وضعیت سیستم...",
+      sys_on_btn: "✅ روشن کردن سیستم", sys_off_btn: "⛔ خاموش کردن سیستم",
+      sys_on: "وضعیت فعلی: ✅ سیستم روشنه", sys_off: "وضعیت فعلی: ⛔ سیستم خاموشه",
+      sys_unread: "وضعیت سیستم رو نتونستم بخونم.",
+      stat_owners: "مالک", stat_enemies: "دشمن", stat_texts: "متن", stat_tokens: "توکن",
+      sys_on_chip: "🟢 سیستم روشن", sys_off_chip: "🔴 سیستم خاموش",
+      perm_note_owner: "برای هر مالک مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.",
+      perm_note_admin: "برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.",
+      pend_note: "⏳ در انتظار ثبت نهایی — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، آیدیش ثبت می‌شه و دسترسی‌هاش قابل تنظیم می‌شن.",
+      pend_label: " (در انتظار ثبت نهایی)",
+      del_admin: "حذف مدیر", del_owner: "حذف مالک", del_generic: "حذف",
+      list_current: "فعلی‌ها", text_row: "متن #", spam_target_row: "تارگت اسپم",
+      app_title: "تنظیمات ظاهری", app_sub: "زبان، تم و بک‌گراند مینی اپ",
+      app_lang: "زبان", app_theme: "تم",
+      app_theme_purple: "بنفش", app_theme_blue: "آبی", app_theme_black: "مشکی",
+      app_bg: "بک‌گراند", app_bg_current: "فعلی (ترور)", app_bg_prev: "قبلی (فرشته)",
+      app_save: "💾 ذخیره تنظیمات", app_saved: "تنظیمات ذخیره شد — در حال رفرش...",
+      app_note: "تنظیمات برای اکانت تلگرام شما ذخیره می‌شه و هر بار که مینی اپ رو باز می‌کنی اعمال می‌شه.",
+      auth_failed: "احراز هویت ناموفق",
+      server_conn_err: "خطا در اتصال به سرور", server_conn_sub: "⚠️ خطا در اتصال به سرور — دوباره باز کن",
+      g_owners: "👑 مالک‌ها", g_setowner: "تنظیم مالک", g_delowner: "حذف مالک", g_owners_list: "لیست مالک‌ها",
+      g_admins: "👑 مدیران", g_setadmin: "تنظیم مدیر", g_deladmin: "حذف مدیر", g_admins_list: "لیست مدیران", g_deladmins: "حذف همه مدیران",
+      g_tokens: "🤖 توکن‌ها", g_settoken: "ست توکن", g_tokens_list: "لیست توکن‌ها", g_testtokens: "تست توکن‌ها", g_deltoken: "حذف توکن",
+      g_spam: "🔁 اسپم", g_spam_text: "اسپم متن", g_spam_sticker: "اسپم استیکر", g_spam_gif: "اسپم گیف", g_spam_saved: "اسپم متن سیو‌شده", g_spam_enemy: "اسپم دشمن",
+      g_repeat: "🔂 تکرار", g_repeat_tag: "تکرار تگ", g_repeat_enemy: "تکرار دشمن",
+      g_enemies: "👥 دشمنان", g_setenemy: "تنظیم دشمن", g_unenemy: "حذف دشمن", g_enemy_list: "لیست دشمنان", g_enemy_on: "روشن کردن دشمن", g_enemy_off: "خاموش کردن دشمن",
+      g_texts: "📝 متن‌ها", g_text_add: "اضافه کردن متن", g_text_list: "لیست متن‌ها", g_text_del: "حذف متن",
+      g_system: "⚙️ سیستم", g_sys_on: "روشن کردن سیستم", g_sys_off: "خاموش کردن سیستم", g_panel: "باز کردن پنل",
+      s_owners: "مالک‌ها", s_owners_sub: "مالک جدید اضافه کن، مالک‌ها رو ببین و حذف کن و دسترسی‌هاشون رو تغییر بده.", s_owners_list: "مالک‌های فعلی",
+      s_admins: "مدیران", s_admins_sub: "مدیر اضافه کن و برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه.", s_admins_list: "مدیرهای فعلی",
+      s_tokens: "توکن‌ها", s_tokens_sub: "توکن ربات‌های رله رو دستی وارد کن — موقع ست شدن، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.", s_tokens_list: "توکن‌های فعلی",
+      s_spam: "اسپم", s_spam_sub: "تارگت اسپم اضافه کن و تارگت‌ها رو مدیریت کن.", s_spam_list: "تارگت‌های اسپم",
+      s_repeat: "تکرار", s_repeat_sub: "یه کاربر رو با متن‌ها تگ کن.",
+      s_enemies: "دشمنان", s_enemies_sub: "دشمن جدید اضافه کن، دشمن‌ها رو ببین و حذف کن.", s_enemies_list: "دشمن‌های فعلی",
+      s_texts: "متن‌ها", s_texts_sub: "متن جدید اضافه کن و متن‌ها رو مدیریت کن.", s_texts_list: "متن‌های فعلی",
+      s_system: "سیستم", s_system_sub: "سیستم ربات رو روشن یا خاموش کن.",
+      f_user: "یوزرنیم یا آیدی کاربر", f_user_ph: "@username یا 123456789",
+      f_target: "یوزرنیم یا آیدی تارگت", f_target_ph: "@username یا 123456789",
+      f_text: "متن", f_text_ph: "متن رو اینجا بنویس..."
+    },
+    en: {
+      loading: "Loading mini app...",
+      hero: "Tap any command to <b>copy</b> it, then send it in the group.",
+      guest_name: "Guest", guest_sub: "Open the mini app from Telegram",
+      user_tg: "Telegram user",
+      role_main_owner: "👑 Main owner", role_owner: "👑 Owner", role_admin: "🛡️ Admin", role_user: "👤 User",
+      drawer_title: "☰ Menu",
+      drawer_sub: "Tap a section to open its page — adding, viewing and deleting all happen there.",
+      close: "Close ✕", copied: "📋 Copied: ", no_access: "⛔ No access",
+      no_profile: "No profile to show",
+      locked_prefix: "Only ", and: " and ",
+      pm_username: "Username", pm_id: "Numeric ID", pm_first: "First name", pm_last: "Last name", pm_copy: "Copy",
+      empty: "Nothing saved yet.", confirm_delete: "Delete it?",
+      err_conn: "Connection error", err_generic: "Error",
+      saved: "Saved", deleted: "Deleted", done: "Done",
+      write_first: "❌ Write something first", submit: "✅ Save",
+      add_new_x: "➕ New {x}", add_text: "➕ New text", add_token: "➕ Set token", add_new: "➕ Add",
+      token_note: "Enter tokens manually — one per line. After tapping “Set token”, you will see the bots one by one with their name and profile.",
+      token_field: "Relay bot tokens", set_token_btn: "🤖 Set token",
+      token_first: "❌ Write a token first",
+      token_setting: "🤖 Setting {n} tokens...", token_setting_btn: "⏳ Setting tokens...",
+      token_checking: "Checking token {i} of {n}...",
+      token_done: "✅ {ok} of {n} tokens set",
+      token_err: "Token {i} — {e}", token_conn_err: "Token {i} — connection error",
+      token_deleted: "Token deleted", token_enable: "▶️ Enable", token_disable: "⏸ Disable",
+      token_enabled: "Bot enabled", token_disabled: "Bot disabled",
+      token_del: "Delete token", token_disabled_lbl: " — ⛔ Disabled", bot_fallback: "Bot",
+      repeat_title: "🔂 Repeat", repeat_user: "Username or user ID",
+      repeat_count: "How many times? (5 to 1000)",
+      repeat_group: "Group (optional — empty = scheduled spam group)",
+      repeat_group_ph: "@group or -1001234567890",
+      repeat_start: "🔂 Start repeat", repeat_starting: "⏳ Starting...",
+      repeat_user_first: "❌ Give the user first", count_err: "❌ Count must be between 5 and 1000",
+      repeat_started: "Started",
+      spam_title: "🔁 Spam", spam_link: "Chat link", spam_count: "Spam count (5 to 1000)",
+      spam_text: "Reply message text (optional)",
+      spam_text_ph: "Empty = use the saved texts",
+      spam_start: "▶️ Start spam", spam_link_first: "❌ Give the chat link first", spam_started: "Spam started",
+      sys_title: "⚙️ System", sys_checking: "Checking system status...",
+      sys_on_btn: "✅ Turn system on", sys_off_btn: "⛔ Turn system off",
+      sys_on: "Current status: ✅ System is on", sys_off: "Current status: ⛔ System is off",
+      sys_unread: "Could not read the system status.",
+      stat_owners: "Owners", stat_enemies: "Enemies", stat_texts: "Texts", stat_tokens: "Tokens",
+      sys_on_chip: "🟢 System on", sys_off_chip: "🔴 System off",
+      perm_note_owner: "Choose which commands each owner can use — ✓ means allowed, ✗ means not. Tap any option to change it.",
+      perm_note_admin: "Choose which commands each admin can use — ✓ means allowed, ✗ means not. Tap any option to change it.",
+      pend_note: "⏳ Waiting to be finalized — as soon as the user talks to the bot (sends a command in a group or opens the mini app), their ID is saved and their permissions can be set.",
+      pend_label: " (pending)",
+      del_admin: "Delete admin", del_owner: "Delete owner", del_generic: "Delete",
+      list_current: "Current", text_row: "Text #", spam_target_row: "Spam target",
+      app_title: "Appearance settings", app_sub: "Mini app language, theme and background",
+      app_lang: "Language", app_theme: "Theme",
+      app_theme_purple: "Purple", app_theme_blue: "Blue", app_theme_black: "Black",
+      app_bg: "Background", app_bg_current: "Current (Terror)", app_bg_prev: "Previous (Angel)",
+      app_save: "💾 Save settings", app_saved: "Settings saved — refreshing...",
+      app_note: "Settings are saved for your Telegram account and apply every time you open the mini app.",
+      auth_failed: "Authentication failed",
+      server_conn_err: "Could not reach the server", server_conn_sub: "⚠️ Could not reach the server — reopen the app",
+      g_owners: "👑 Owners", g_setowner: "Set owner", g_delowner: "Delete owner", g_owners_list: "Owner list",
+      g_admins: "👑 Admins", g_setadmin: "Set admin", g_deladmin: "Delete admin", g_admins_list: "Admin list", g_deladmins: "Delete all admins",
+      g_tokens: "🤖 Tokens", g_settoken: "Set token", g_tokens_list: "Token list", g_testtokens: "Test tokens", g_deltoken: "Delete token",
+      g_spam: "🔁 Spam", g_spam_text: "Text spam", g_spam_sticker: "Sticker spam", g_spam_gif: "GIF spam", g_spam_saved: "Saved-text spam", g_spam_enemy: "Enemy spam",
+      g_repeat: "🔂 Repeat", g_repeat_tag: "Tag repeat", g_repeat_enemy: "Enemy repeat",
+      g_enemies: "👥 Enemies", g_setenemy: "Set enemy", g_unenemy: "Remove enemy", g_enemy_list: "Enemy list", g_enemy_on: "Turn enemy on", g_enemy_off: "Turn enemy off",
+      g_texts: "📝 Texts", g_text_add: "Add text", g_text_list: "Text list", g_text_del: "Delete text",
+      g_system: "⚙️ System", g_sys_on: "Turn system on", g_sys_off: "Turn system off", g_panel: "Open panel",
+      s_owners: "Owners", s_owners_sub: "Add a new owner, view and delete owners, and change their permissions.", s_owners_list: "Current owners",
+      s_admins: "Admins", s_admins_sub: "Add an admin and choose which commands each admin can use.", s_admins_list: "Current admins",
+      s_tokens: "Tokens", s_tokens_sub: "Enter relay bot tokens manually — while they are being set, you will see the bots one by one with their name and profile.", s_tokens_list: "Current tokens",
+      s_spam: "Spam", s_spam_sub: "Add spam targets and manage them.", s_spam_list: "Spam targets",
+      s_repeat: "Repeat", s_repeat_sub: "Tag a user with the texts.",
+      s_enemies: "Enemies", s_enemies_sub: "Add a new enemy, view enemies and delete them.", s_enemies_list: "Current enemies",
+      s_texts: "Texts", s_texts_sub: "Add a new text and manage texts.", s_texts_list: "Current texts",
+      s_system: "System", s_system_sub: "Turn the bot system on or off.",
+      f_user: "Username or user ID", f_user_ph: "@username or 123456789",
+      f_target: "Username or target ID", f_target_ph: "@username or 123456789",
+      f_text: "Text", f_text_ph: "Write the text here..."
+    }
+  };
+  function t(k){ var d = I18N[LANG] || I18N.fa; if (d[k] !== undefined) return d[k]; if (I18N.fa[k] !== undefined) return I18N.fa[k]; return k; }
+  function tf(k, vars){ var s = t(k); for (var key in vars) s = s.split("{" + key + "}").join(vars[key]); return s; }
+  var PERM_NAMES = {
+    fa: {panel:"💠 پنل", enemy_system:"📢 سیستم دشمن", spam_enemy:"🎯 اسپم دشمن", enemy:"👥 دشمنان", spam:"🔁 اسپم", repeat:"🔂 تکرار", text:"📝 متن‌ها", token:"🤖 توکن‌ها", system:"⚙️ سیستم", media:"🎭 استیکر و گیف"},
+    en: {panel:"💠 Panel", enemy_system:"📢 Enemy system", spam_enemy:"🎯 Spam enemy", enemy:"👥 Enemies", spam:"🔁 Spam", repeat:"🔂 Repeat", text:"📝 Texts", token:"🤖 Tokens", system:"⚙️ System", media:"🎭 Stickers & GIFs"}
+  };
+  function permName(k, fallback){ var d = PERM_NAMES[LANG] || PERM_NAMES.fa; return d[k] || fallback || k; }
+  function roleName(r){ return t("role_" + r); }
+
+  /* Themes: the accent/background pair for each circle. The CSS
+     variables in :root do the recolouring; these drive the page
+     background image + Telegram's header colour. */
+  var THEMES = {
+    purple: {bgHex:"#150826", bgRgb:"21,8,38", bgFile:"terror-bg.jpg"},
+    blue: {bgHex:"#050b1f", bgRgb:"5,11,31", bgFile:"terror-bg-blue.jpg"},
+    black: {bgHex:"#050505", bgRgb:"5,5,5", bgFile:"terror-bg-black.jpg"}
+  };
+  var settings = {lang:"fa", theme:"purple", bg:"terror"};
+  function bgFileFor(st){ return st.bg === "previous" ? "home-bg.jpg" : THEMES[st.theme].bgFile; }
+  function applyBackground(st){
+    var th = THEMES[st.theme] || THEMES.purple;
+    var file = bgFileFor(st);
+    var grad = "linear-gradient(rgba(" + th.bgRgb + ",.42),rgba(" + th.bgRgb + ",.55) 55%,rgba(" + th.bgRgb + ",.78)), url(\"" + file + "\") center top/cover no-repeat";
+    var bgEl = document.querySelector(".bg");
+    if (bgEl) bgEl.style.background = grad;
+    var ld = $("loader");
+    if (ld) ld.style.background = "linear-gradient(rgba(" + th.bgRgb + ",.38),rgba(" + th.bgRgb + ",.65)), url(\"" + file + "\") center/cover no-repeat";
+  }
+  function applyLang(){
+    document.documentElement.lang = LANG === "en" ? "en" : "fa";
+    document.documentElement.dir = LANG === "en" ? "ltr" : "rtl";
+    $("loaderText").textContent = t("loading");
+    $("heroText").innerHTML = t("hero");
+    $("drawerTitle").textContent = t("drawer_title");
+    $("drawerSub").textContent = t("drawer_sub");
+    $("drawerClose").textContent = t("close");
+    $("pmClose").textContent = t("close");
+    buildStrings();
+    renderCommands();
+    renderProfile();
+    renderRole();
+    renderMenu();
+    if (currentSection) openSection(currentSection);
+  }
+  function applyTheme(){
+    document.documentElement.setAttribute("data-theme", settings.theme);
+    applyBackground(settings);
+    if (tg && tg.setHeaderColor) { try { tg.setHeaderColor(THEMES[settings.theme].bgHex); } catch(e){} }
+    if (tg && tg.setBackgroundColor) { try { tg.setBackgroundColor(THEMES[settings.theme].bgHex); } catch(e){} }
+  }
+  function applySettings(st){
+    if (st && st.lang) LANG = st.lang === "en" ? "en" : "fa";
+    if (st) settings = {lang: LANG, theme: (st.theme === "blue" || st.theme === "black") ? st.theme : "purple", bg: st.bg === "previous" ? "previous" : "terror"};
+    applyTheme();
+    applyLang();
+  }
 
   /* Long-press protection: nothing in the app shows a copy/download
      callout — only the command rows copy, on a single tap, via the
@@ -489,29 +785,35 @@
 
   /* Home command groups — same order as the bot's 💠 COMMANDS menu.
      (The stickers/gifs group was removed — it had no use in the app.) */
-  var GROUPS = [
-    {t:"👑 مالک‌ها", items:[[".setowner","تنظیم مالک"],[".delowner","حذف مالک"],[".owners","لیست مالک‌ها"]]},
-    {t:"👑 مدیران", items:[[".setadmin","تنظیم مدیر"],[".deladmin","حذف مدیر"],[".admins","لیست مدیران"],[".deladmins","حذف همه مدیران"]]},
-    {t:"🤖 توکن‌ها", items:[[".settoken TOKEN","ست توکن"],[".tokens","لیست توکن‌ها"],[".testtokens","تست توکن‌ها"],[".deltoken X","حذف توکن"]]},
-    {t:"🔁 اسپم", items:[[".spam X TEXT","اسپم متن"],[".spam X استیکر N","اسپم استیکر"],[".spam X گیف N","اسپم گیف"],[".spam X متن N","اسپم متن سیو‌شده"],[".spam enemy X TEXT","اسپم دشمن"]]},
-    {t:"🔂 تکرار", items:[[".repeat X @username","تکرار تگ"],[".repeat enemy X","تکرار دشمن"]]},
-    {t:"👥 دشمنان", items:[[".setenemy","تنظیم دشمن"],[".unenemy","حذف دشمن"],[".enemy list","لیست دشمنان"],[".enemy on","روشن کردن دشمن"],[".enemy off","خاموش کردن دشمن"]]},
-    {t:"📝 متن‌ها", items:[[".text add TEXT","اضافه کردن متن"],[".text list","لیست متن‌ها"],[".text del X","حذف متن"]]},
-    {t:"⚙️ سیستم", items:[[".system on","روشن کردن سیستم"],[".system off","خاموش کردن سیستم"],[".panel","باز کردن پنل"]]}
-  ];
+  var GROUPS = [], SECTIONS = [];
+  function buildStrings(){
+    GROUPS = [
+      {t:t("g_owners"), items:[[".setowner",t("g_setowner")],[".delowner",t("g_delowner")],[".owners",t("g_owners_list")]]},
+      {t:t("g_admins"), items:[[".setadmin",t("g_setadmin")],[".deladmin",t("g_deladmin")],[".admins",t("g_admins_list")],[".deladmins",t("g_deladmins")]]},
+      {t:t("g_tokens"), items:[[".settoken TOKEN",t("g_settoken")],[".tokens",t("g_tokens_list")],[".testtokens",t("g_testtokens")],[".deltoken X",t("g_deltoken")]]},
+      {t:t("g_spam"), items:[[".spam X TEXT",t("g_spam_text")],[".spam X استیکر N",t("g_spam_sticker")],[".spam X گیف N",t("g_spam_gif")],[".spam X متن N",t("g_spam_saved")],[".spam enemy X TEXT",t("g_spam_enemy")]]},
+      {t:t("g_repeat"), items:[[".repeat X @username",t("g_repeat_tag")],[".repeat enemy X",t("g_repeat_enemy")]]},
+      {t:t("g_enemies"), items:[[".setenemy",t("g_setenemy")],[".unenemy",t("g_unenemy")],[".enemy list",t("g_enemy_list")],[".enemy on",t("g_enemy_on")],[".enemy off",t("g_enemy_off")]]},
+      {t:t("g_texts"), items:[[".text add TEXT",t("g_text_add")],[".text list",t("g_text_list")],[".text del X",t("g_text_del")]]},
+      {t:t("g_system"), items:[[".system on",t("g_sys_on")],[".system off",t("g_sys_off")],[".panel",t("g_panel")]]}
+    ];
+    SECTIONS = [
+      {id:"appearance", icon:"🎨", title:t("app_title"), sub:t("app_sub"), roles:["main_owner","owner","admin"], group:-1, kind:"appearance"},
+      {id:"owner", icon:"👑", title:t("s_owners"), sub:t("s_owners_sub"), roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:t("s_owners_list"), label:t("f_user"), ph:t("f_user_ph")},
+      {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
+      {id:"token", icon:"🤖", title:t("s_tokens"), sub:t("s_tokens_sub"), roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:t("s_tokens_list")},
+      {id:"spam", icon:"🔁", title:t("s_spam"), sub:t("s_spam_sub"), roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:t("s_spam_list"), label:t("f_target"), ph:t("f_target_ph")},
+      {id:"repeat", icon:"🔂", title:t("s_repeat"), sub:t("s_repeat_sub"), roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
+      {id:"enemy", icon:"👥", title:t("s_enemies"), sub:t("s_enemies_sub"), roles:["main_owner","owner","admin"], group:5, kind:"person", action:"add_enemy", delAction:"del_enemy", list:"enemies", listTitle:t("s_enemies_list"), label:t("f_user"), ph:t("f_user_ph")},
+      {id:"text", icon:"📝", title:t("s_texts"), sub:t("s_texts_sub"), roles:["main_owner","owner","admin"], group:6, kind:"text", action:"add_text", delAction:"del_text", list:"texts", listTitle:t("s_texts_list"), label:t("f_text"), ph:t("f_text_ph")},
+      {id:"system", icon:"⚙️", title:t("s_system"), sub:t("s_system_sub"), roles:["main_owner","owner","admin"], group:7, kind:"system"}
+    ];
+  }
+  buildStrings();
 
   /* Section pages — each drawer item opens its own page (title +
      commands in order + the management UI). `group` points at GROUPS. */
-  var SECTIONS = [
-    {id:"owner", icon:"👑", title:"مالک‌ها", sub:"مالک جدید اضافه کن، مالک‌ها رو ببین و حذف کن و دسترسی‌هاشون رو تغییر بده.", roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:"مالک‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
-    {id:"admin", icon:"👑", title:"مدیران", sub:"مدیر اضافه کن و برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه.", roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:"مدیرهای فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
-    {id:"token", icon:"🤖", title:"توکن‌ها", sub:"توکن ربات‌های رله رو دستی وارد کن — موقع ست شدن، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.", roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:"توکن‌های فعلی"},
-    {id:"spam", icon:"🔁", title:"اسپم", sub:"تارگت اسپم اضافه کن و تارگت‌ها رو مدیریت کن.", roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:"تارگت‌های اسپم", label:"یوزرنیم یا آیدی تارگت", ph:"@username یا 123456789"},
-    {id:"repeat", icon:"🔂", title:"تکرار", sub:"یه کاربر رو با متن‌ها تگ کن.", roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
-    {id:"enemy", icon:"👥", title:"دشمنان", sub:"دشمن جدید اضافه کن، دشمن‌ها رو ببین و حذف کن.", roles:["main_owner","owner","admin"], group:5, kind:"person", action:"add_enemy", delAction:"del_enemy", list:"enemies", listTitle:"دشمن‌های فعلی", label:"یوزرنیم یا آیدی کاربر", ph:"@username یا 123456789"},
-    {id:"text", icon:"📝", title:"متن‌ها", sub:"متن جدید اضافه کن و متن‌ها رو مدیریت کن.", roles:["main_owner","owner","admin"], group:6, kind:"text", action:"add_text", delAction:"del_text", list:"texts", listTitle:"متن‌های فعلی", label:"متن", ph:"متن رو اینجا بنویس..."},
-    {id:"system", icon:"⚙️", title:"سیستم", sub:"سیستم ربات رو روشن یا خاموش کن.", roles:["main_owner","owner","admin"], group:7, kind:"system"}
-  ];
+
 
   var $ = function(id){ return document.getElementById(id); };
   var toastTimer = null;
@@ -533,7 +835,7 @@
   }
 
   function copyText(text){
-    function done(){ toast("📋 کپی شد: " + text); }
+    function done(){ toast(t("copied") + text); }
     haptic("light");
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function(){ fallbackCopy(text); done(); });
@@ -548,7 +850,7 @@
   }
 
   function api(action, extra){
-    var body = {action: action, initData: initData};
+    var body = {action: action, initData: initData, lang: LANG};
     if (extra) for (var k in extra) body[k] = extra[k];
     return fetch("api.php", {
       method: "POST",
@@ -582,6 +884,24 @@
   function renderCommands(){
     var host = $("commands");
     host.innerHTML = "";
+    // Appearance card first (above the owners group), then the thin
+    // half purple divider line, then the command groups.
+    var appSec = SECTIONS[0];
+    var appCard = document.createElement("section");
+    appCard.className = "cmd-group";
+    appCard.style.animationDelay = "0s";
+    var ah = document.createElement("h2");
+    ah.textContent = appSec.icon + " " + appSec.title;
+    appCard.appendChild(ah);
+    var ab = document.createElement("button");
+    ab.className = "app-open";
+    ab.textContent = appSec.sub;
+    ab.addEventListener("click", function(){ openSection(appSec); });
+    appCard.appendChild(ab);
+    host.appendChild(appCard);
+    var div = document.createElement("div");
+    div.className = "app-divider";
+    host.appendChild(div);
     GROUPS.forEach(function(g, gi){
       var sec = document.createElement("section");
       sec.className = "cmd-group";
@@ -597,22 +917,28 @@
     });
   }
 
+  /* Photos render as CSS backgrounds, never as img elements:
+     Telegram's webview long-press on an img pops its image menu (Open /
+     Download / Copy link) and leaks the page URL. A background
+     image has no such menu. The letter stays until the photo loads. */
+  function setPhoto(el, url, letter){
+    if (!url) { el.textContent = letter; return; }
+    var im = new Image();
+    im.onload = function(){ el.textContent = ""; el.style.backgroundImage = 'url("' + url + '")'; };
+    im.onerror = function(){ el.textContent = letter; };
+    im.src = url;
+  }
+
   function renderProfile(){
     var nameEl = $("profileName"), subEl = $("profileSub"), av = $("avatar");
     if (tgUser) {
       var full = (tgUser.first_name || "") + (tgUser.last_name ? " " + tgUser.last_name : "");
-      nameEl.textContent = full || "کاربر تلگرام";
+      nameEl.textContent = full || t("user_tg");
       subEl.textContent = tgUser.username ? "@" + tgUser.username : ("ID: " + tgUser.id);
-      if (tgUser.photo_url) {
-        var img = document.createElement("img");
-        img.src = tgUser.photo_url; img.alt = "";
-        av.textContent = ""; av.appendChild(img);
-      } else {
-        av.textContent = (full || "T").trim().charAt(0);
-      }
+      setPhoto(av, tgUser.photo_url, (full || "T").trim().charAt(0));
     } else {
-      nameEl.textContent = "مهمان";
-      subEl.textContent = "مینی اپ رو از داخل تلگرام باز کن";
+      nameEl.textContent = t("guest_name");
+      subEl.textContent = t("guest_sub");
       av.textContent = "👤";
     }
   }
@@ -620,7 +946,7 @@
   function renderRole(){
     var badge = $("roleBadge");
     badge.style.display = "inline-block";
-    badge.textContent = roleFa[myRole] || "👤 کاربر";
+    badge.textContent = roleName(myRole);
     if (myRole === "main_owner" || myRole === "owner") badge.classList.add("owner");
   }
 
@@ -638,7 +964,7 @@
     $("secSub").textContent = sec.sub;
     var host = $("secCmds");
     host.innerHTML = "";
-    GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
+    if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
     $("secManage").innerHTML = "";
     buildManage(sec);
     $("view-home").style.display = "none";
@@ -680,10 +1006,10 @@
       var b = document.createElement("button");
       b.className = "menu-item" + (allowed ? "" : " locked");
       b.innerHTML = '<span class="mi-ico">' + sec.icon + '</span><span>' + sec.title +
-        '<small>' + (allowed ? sec.sub : "فقط " + sec.roles.map(function(r){ return roleFa[r]; }).join(" و ")) + '</small></span>' +
+        '<small>' + (allowed ? sec.sub : t("locked_prefix") + sec.roles.map(roleName).join(t("and"))) + '</small></span>' +
         '<span class="mi-chev">‹</span>';
       b.addEventListener("click", function(){
-        if (!allowed) { toast("⛔ دسترسی نداری", true); return; }
+        if (!allowed) { toast(t("no_access"), true); return; }
         closeDrawer();
         openSection(sec);
       });
@@ -694,27 +1020,23 @@
   /* ---------- profile modal (Telegram-style) ---------- */
   function openProfile(){
     var u = meData || tgUser;
-    if (!u) { toast("پروفایلی برای نمایش نیست", true); return; }
+    if (!u) { toast(t("no_profile"), true); return; }
     var full = (u.first_name || "") + (u.last_name ? " " + u.last_name : "");
     var av = $("pmAvatar");
     av.textContent = (full || "T").trim().charAt(0);
     var photo = u.photo_url || (tgUser && tgUser.photo_url);
-    if (photo) {
-      var img = document.createElement("img");
-      img.src = photo; img.alt = "";
-      av.textContent = ""; av.appendChild(img);
-    }
-    $("pmName").textContent = full || "کاربر تلگرام";
+    setPhoto(av, photo, (full || "T").trim().charAt(0));
+    $("pmName").textContent = full || t("user_tg");
     var roleEl = $("pmRole");
-    roleEl.textContent = roleFa[myRole] || "👤 کاربر";
+    roleEl.textContent = roleName(myRole);
     roleEl.className = "role-badge" + ((myRole === "main_owner" || myRole === "owner") ? " owner" : "");
     var rows = $("pmRows");
     rows.innerHTML = "";
     var items = [];
-    if (u.username) items.push(["یوزرنیم", "@" + u.username, "@" + u.username]);
-    items.push(["آیدی عددی", String(u.id), String(u.id)]);
-    if (u.first_name) items.push(["نام", u.first_name, u.first_name]);
-    if (u.last_name) items.push(["نام خانوادگی", u.last_name, u.last_name]);
+    if (u.username) items.push([t("pm_username"), "@" + u.username, "@" + u.username]);
+    items.push([t("pm_id"), String(u.id), String(u.id)]);
+    if (u.first_name) items.push([t("pm_first"), u.first_name, u.first_name]);
+    if (u.last_name) items.push([t("pm_last"), u.last_name, u.last_name]);
     items.forEach(function(it){
       var row = document.createElement("div");
       row.className = "pm-row";
@@ -724,7 +1046,7 @@
       b.textContent = it[1];
       var cp = document.createElement("span");
       cp.className = "pm-copy";
-      cp.textContent = "کپی";
+      cp.textContent = t("pm_copy");
       row.appendChild(s); row.appendChild(b); row.appendChild(cp);
       row.addEventListener("click", function(){ copyText(it[2]); });
       rows.appendChild(row);
@@ -779,23 +1101,23 @@
   function listEmpty(host){
     var e = document.createElement("div");
     e.className = "list-empty";
-    e.textContent = "هنوز چیزی ثبت نشده.";
+    e.textContent = t("empty");
     host.appendChild(e);
   }
   function avatarEl(name, photoUrl){
     var av = document.createElement("span");
     av.className = "lr-avatar";
-    av.textContent = (name || "T").trim().charAt(0);
+    var letter = (name || "T").trim().charAt(0);
+    av.textContent = letter;
     if (photoUrl) {
-      var img = document.createElement("img");
-      img.src = photoUrl; img.alt = "";
-      img.onerror = function(){ img.remove(); };
-      av.appendChild(img);
+      var im = new Image();
+      im.onload = function(){ av.textContent = ""; av.style.backgroundImage = 'url("' + photoUrl + '")'; };
+      im.src = photoUrl;
     }
     return av;
   }
   function personLabel(it){
-    if (it.pending) return "⏳ @" + (it.username || "?") + " (در انتظار ثبت نهایی)";
+    if (it.pending) return "⏳ @" + (it.username || "?") + t("pend_label");
     return (it.first_name || "") + (it.username ? " @" + it.username : "") + " (" + it.user_id + ")";
   }
   function delButton(label, onClick){
@@ -804,7 +1126,7 @@
     b.textContent = label;
     b.addEventListener("click", function(e){
       e.stopPropagation();
-      confirmDelete("حذف بشه؟", onClick);
+      confirmDelete(t("confirm_delete"), onClick);
     });
     return b;
   }
@@ -827,35 +1149,167 @@
     return row;
   }
 
+
+  /* ---------- appearance settings page (Edit 17) ---------- */
+  function buildAppearance(sec, host){
+    var cur = {lang: settings.lang, theme: settings.theme, bg: settings.bg};
+
+    // Language — sliding segmented control.
+    var langBox = manageBox(t("app_lang"));
+    var seg = document.createElement("div");
+    seg.className = "lang-seg";
+    var ind = document.createElement("span");
+    ind.className = "seg-ind";
+    seg.appendChild(ind);
+    var bFa = document.createElement("button");
+    bFa.type = "button"; bFa.textContent = "فارسی";
+    var bEn = document.createElement("button");
+    bEn.type = "button"; bEn.textContent = "English";
+    seg.appendChild(bFa); seg.appendChild(bEn);
+    function paintLang(){
+      bFa.classList.toggle("sel", cur.lang === "fa");
+      bEn.classList.toggle("sel", cur.lang === "en");
+      // The indicator sits on the right in RTL, on the left in LTR —
+      // its slide direction follows the current document direction.
+      var rtl = document.documentElement.dir !== "ltr";
+      ind.style.transform = (cur.lang === "fa") === rtl ? "translateX(0)" : "translateX(-100%)";
+    }
+    bFa.addEventListener("click", function(){ cur.lang = "fa"; paintLang(); haptic("light"); });
+    bEn.addEventListener("click", function(){ cur.lang = "en"; paintLang(); haptic("light"); });
+    paintLang();
+    langBox.appendChild(seg);
+    host.appendChild(langBox);
+
+    // Theme — three neon circles.
+    var themeBox = manageBox(t("app_theme"));
+    var row = document.createElement("div");
+    row.className = "theme-row";
+    ["purple", "blue", "black"].forEach(function(th){
+      var d = document.createElement("div");
+      d.className = "theme-dot" + (cur.theme === th ? " sel" : "");
+      d.setAttribute("data-theme", th);
+      d.title = t("app_theme_" + th);
+      d.addEventListener("click", function(){
+        cur.theme = th;
+        row.querySelectorAll(".theme-dot").forEach(function(x){ x.classList.toggle("sel", x === d); });
+        paintBgThumbs();
+        haptic("light");
+      });
+      row.appendChild(d);
+    });
+    themeBox.appendChild(row);
+    host.appendChild(themeBox);
+
+    // Background — two thumbnails (CSS backgrounds, never img elements).
+    var bgBox = manageBox(t("app_bg"));
+    var picks = document.createElement("div");
+    picks.className = "bg-picks";
+    var optCur = document.createElement("div");
+    optCur.className = "bg-opt";
+    var thCur = document.createElement("div");
+    thCur.className = "thumb";
+    var lbCur = document.createElement("div");
+    lbCur.className = "lbl";
+    optCur.appendChild(thCur); optCur.appendChild(lbCur);
+    var optPrev = document.createElement("div");
+    optPrev.className = "bg-opt";
+    var thPrev = document.createElement("div");
+    thPrev.className = "thumb";
+    thPrev.style.backgroundImage = 'url("home-bg.jpg")';
+    var lbPrev = document.createElement("div");
+    lbPrev.className = "lbl";
+    optPrev.appendChild(thPrev); optPrev.appendChild(lbPrev);
+    function paintBgThumbs(){
+      thCur.style.backgroundImage = 'url("' + THEMES[cur.theme].bgFile + '")';
+      lbCur.innerHTML = t("app_bg_current") + (cur.bg === "terror" ? ' <span class="tick">✓</span>' : "");
+      lbPrev.innerHTML = t("app_bg_prev") + (cur.bg === "previous" ? ' <span class="tick">✓</span>' : "");
+      optCur.classList.toggle("sel", cur.bg === "terror");
+      optPrev.classList.toggle("sel", cur.bg === "previous");
+    }
+    optCur.addEventListener("click", function(){ cur.bg = "terror"; paintBgThumbs(); haptic("light"); });
+    optPrev.addEventListener("click", function(){ cur.bg = "previous"; paintBgThumbs(); haptic("light"); });
+    paintBgThumbs();
+    picks.appendChild(optCur); picks.appendChild(optPrev);
+    bgBox.appendChild(picks);
+    host.appendChild(bgBox);
+
+    var note = document.createElement("p");
+    note.className = "perm-note";
+    note.textContent = t("app_note");
+    host.appendChild(note);
+
+    var save = submitBtn(t("app_save"), function(btn){
+      btn.disabled = true;
+      api("set_settings", {lang: cur.lang, theme: cur.theme, bg: cur.bg}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast("✅ " + t("app_saved"));
+          haptic("success");
+          setTimeout(function(){ location.reload(); }, 700);
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    });
+    host.appendChild(save);
+  }
+
   function buildManage(sec){
     var host = $("secManage");
-    if (sec.kind === "person") buildPerson(sec, host);
+    if (sec.kind === "appearance") buildAppearance(sec, host);
+    else if (sec.kind === "person") buildPerson(sec, host);
     else if (sec.kind === "text") buildText(sec, host);
     else if (sec.kind === "token") buildToken(sec, host);
     else if (sec.kind === "repeat") buildRepeat(sec, host);
     else if (sec.kind === "system") buildSystem(sec, host);
-    else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", "حذف مدیر");
-    else if (sec.kind === "owner") buildPermSection(sec, host, "owners", "del_owner", "حذف مالک");
+    else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", t("del_admin"));
+    else if (sec.kind === "owner") buildPermSection(sec, host, "owners", "del_owner", t("del_owner"));
+  }
+
+  /* Spam box (Edit 16): chat link + count + optional reply text.
+     Start finds the message from the link and replies to it;
+     an empty text means "cycle the saved TEXTS". */
+  function buildSpamBox(host){
+    var box = manageBox(t("spam_title"));
+    var link = mkInput("https://t.me/c/1234567890/123", true);
+    box.appendChild(mkField(t("spam_link"), link));
+    var count = mkInput("10", true);
+    count.type = "number"; count.min = "5"; count.max = "1000"; count.value = "10";
+    box.appendChild(mkField(t("spam_count"), count));
+    var text = mkInput(t("spam_text_ph"), true);
+    box.appendChild(mkField(t("spam_text"), text));
+    box.appendChild(submitBtn(t("spam_start"), function(btn){
+      var lv = (link.value || "").trim();
+      if (!lv) { toast(t("spam_link_first"), true); return; }
+      var n = parseInt(count.value, 10);
+      if (isNaN(n) || n < 5 || n > 1000) { toast(t("count_err"), true); return; }
+      btn.disabled = true;
+      api("spam", {link: lv, count: n, text: (text.value || "").trim()}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) { toast("✅ " + (res.message || t("spam_started"))); haptic("success"); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    }));
+    host.appendChild(box);
   }
 
   function buildPerson(sec, host){
-    var box = manageBox("➕ " + sec.title + " جدید");
+    if (sec.id === "spam") buildSpamBox(host);
+    var box = manageBox(tf("add_new_x", {x: sec.title}));
     var input = mkInput(sec.ph, true);
     box.appendChild(mkField(sec.label, input));
-    box.appendChild(submitBtn("✅ ثبت کن", function(btn){
+    box.appendChild(submitBtn(t("submit"), function(btn){
       var val = (input.value || "").trim();
-      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      if (!val) { toast(t("write_first"), true); return; }
       btn.disabled = true;
       api(sec.action, {target: val}).then(function(res){
         btn.disabled = false;
         if (res && res.ok) {
-          toast("✅ " + (res.message || "ثبت شد"));
+          toast("✅ " + (res.message || t("saved")));
           haptic("success");
           input.value = "";
           reloadList(sec);
           loadStats();
-        } else toast("❌ " + ((res && res.error) || "خطا"), true);
-      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
     var listHost = document.createElement("div");
@@ -865,23 +1319,23 @@
   }
 
   function buildText(sec, host){
-    var box = manageBox("➕ متن جدید");
+    var box = manageBox(t("add_text"));
     var input = mkTextarea(sec.ph);
     box.appendChild(mkField(sec.label, input));
-    box.appendChild(submitBtn("✅ ثبت کن", function(btn){
+    box.appendChild(submitBtn(t("submit"), function(btn){
       var val = (input.value || "").trim();
-      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      if (!val) { toast(t("write_first"), true); return; }
       btn.disabled = true;
       api(sec.action, {text: val}).then(function(res){
         btn.disabled = false;
         if (res && res.ok) {
-          toast("✅ " + (res.message || "ثبت شد"));
+          toast("✅ " + (res.message || t("saved")));
           haptic("success");
           input.value = "";
           reloadList(sec);
           loadStats();
-        } else toast("❌ " + ((res && res.error) || "خطا"), true);
-      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
     var listHost = document.createElement("div");
@@ -891,58 +1345,58 @@
   }
 
   function buildRepeat(sec, host){
-    var box = manageBox("🔂 تکرار");
-    var target = mkInput("@username یا 123456789", true);
-    box.appendChild(mkField("یوزرنیم یا آیدی کاربر", target));
+    var box = manageBox(t("repeat_title"));
+    var target = mkInput(t("f_user_ph"), true);
+    box.appendChild(mkField(t("repeat_user"), target));
     var count = mkInput("10", true);
     count.type = "number"; count.min = "5"; count.max = "1000"; count.value = "10";
-    box.appendChild(mkField("چند بار؟ (۵ تا ۱۰۰۰)", count));
-    var group = mkInput("@group یا -1001234567890", true);
-    box.appendChild(mkField("گروه (اختیاری — خالی = گروه اسپم زمان‌بندی‌شده)", group));
-    box.appendChild(submitBtn("🔂 شروع تکرار", function(btn){
+    box.appendChild(mkField(t("repeat_count"), count));
+    var group = mkInput(t("repeat_group_ph"), true);
+    box.appendChild(mkField(t("repeat_group"), group));
+    box.appendChild(submitBtn(t("repeat_start"), function(btn){
       var t = (target.value || "").trim();
       var c = parseInt(count.value || "0", 10);
       var g = (group.value || "").trim();
-      if (!t) { toast("❌ اول کاربر رو بده", true); return; }
-      if (!c || c < 5 || c > 1000) { toast("❌ تعداد باید بین ۵ تا ۱۰۰۰ باشه", true); return; }
-      btn.disabled = true; btn.textContent = "⏳ در حال شروع...";
+      if (!t) { toast(t("repeat_user_first"), true); return; }
+      if (!c || c < 5 || c > 1000) { toast(t("count_err"), true); return; }
+      btn.disabled = true; btn.textContent = t("repeat_starting");
       api("repeat", {target: t, count: c, group: g}).then(function(res){
-        btn.disabled = false; btn.textContent = "🔂 شروع تکرار";
+        btn.disabled = false; btn.textContent = t("repeat_start");
         if (res && res.ok) {
-          toast("✅ " + (res.message || "شروع شد"));
+          toast("✅ " + (res.message || t("repeat_started")));
           haptic("success");
-        } else toast("❌ " + ((res && res.error) || "خطا"), true);
-      }).catch(function(){ btn.disabled = false; btn.textContent = "🔂 شروع تکرار"; toast("❌ خطا در اتصال", true); });
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; btn.textContent = t("repeat_start"); toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
   }
 
   function buildSystem(sec, host){
-    var box = manageBox("⚙️ سیستم");
+    var box = manageBox(t("sys_title"));
     var status = document.createElement("p");
     status.className = "list-empty";
     status.id = "sysStatus";
-    status.textContent = "در حال بررسی وضعیت سیستم...";
+    status.textContent = t("sys_checking");
     box.appendChild(status);
-    var on = submitBtn("✅ روشن کردن سیستم", function(btn){
+    var on = submitBtn(t("sys_on_btn"), function(btn){
       btn.disabled = true;
       api("set_system", {status: 1}).then(function(res){
         btn.disabled = false;
-        if (res && res.ok) { toast("✅ " + (res.message || "انجام شد")); haptic("success"); loadSysStatus(); loadStats(); }
-        else toast("❌ " + ((res && res.error) || "خطا"), true);
-      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+        if (res && res.ok) { toast("✅ " + (res.message || t("done"))); haptic("success"); loadSysStatus(); loadStats(); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     });
     box.appendChild(on);
     var off = document.createElement("button");
     off.className = "btn-ghost";
-    off.textContent = "⛔ خاموش کردن سیستم";
+    off.textContent = t("sys_off_btn");
     off.addEventListener("click", function(){
       off.disabled = true;
       api("set_system", {status: 0}).then(function(res){
         off.disabled = false;
-        if (res && res.ok) { toast("✅ " + (res.message || "انجام شد")); haptic("success"); loadSysStatus(); loadStats(); }
-        else toast("❌ " + ((res && res.error) || "خطا"), true);
-      }).catch(function(){ off.disabled = false; toast("❌ خطا در اتصال", true); });
+        if (res && res.ok) { toast("✅ " + (res.message || t("done"))); haptic("success"); loadSysStatus(); loadStats(); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ off.disabled = false; toast("❌ " + t("err_conn"), true); });
     });
     box.appendChild(off);
     host.appendChild(box);
@@ -953,26 +1407,26 @@
       var el = $("sysStatus");
       if (!el) return;
       if (res && res.ok && res.stats) {
-        el.textContent = res.stats.system === 1 ? "وضعیت فعلی: ✅ سیستم روشنه" : "وضعیت فعلی: ⛔ سیستم خاموشه";
-      } else el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
+        el.textContent = res.stats.system === 1 ? t("sys_on") : t("sys_off");
+      } else el.textContent = t("sys_unread");
     }).catch(function(){
       var el = $("sysStatus");
-      if (el) el.textContent = "وضعیت سیستم رو نتونستم بخونم.";
+      if (el) el.textContent = t("sys_unread");
     });
   }
 
   /* ---------- token section: batch entry + loading box ---------- */
   function buildToken(sec, host){
-    var box = manageBox("➕ ست توکن");
+    var box = manageBox(t("add_token"));
     var note = document.createElement("p");
     note.className = "list-empty";
-    note.textContent = "توکن‌ها رو دستی وارد کن — هر توکن توی یه خط. بعد از زدن «ست توکن»، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.";
+    note.textContent = t("token_note");
     box.appendChild(note);
     var input = mkTextarea("123456:ABC-DEF...\n789012:GHI-JKL...");
     input.style.direction = "ltr";
     input.style.textAlign = "left";
-    box.appendChild(mkField("توکن ربات‌های رله", input));
-    var submit = submitBtn("🤖 ست توکن", function(btn){ submitTokens(btn, input, sec); });
+    box.appendChild(mkField(t("token_field"), input));
+    var submit = submitBtn(t("set_token_btn"), function(btn){ submitTokens(btn, input, sec); });
     box.appendChild(submit);
     // The loading box: appears under the button while tokens are
     // being set, showing each bot one by one as it validates.
@@ -1010,25 +1464,25 @@
       toggle.style.borderColor = enabled === false ? "rgba(74,222,128,.45)" : "rgba(248,113,113,.4)";
       toggle.style.color = enabled === false ? "var(--green)" : "var(--danger)";
       toggle.style.background = enabled === false ? "rgba(74,222,128,.1)" : "rgba(248,113,113,.12)";
-      toggle.textContent = enabled === false ? "▶️ فعال" : "⏸ غیرفعال";
+      toggle.textContent = enabled === false ? t("token_enable") : t("token_disable");
       toggle.addEventListener("click", function(e){
         e.stopPropagation();
         toggle.disabled = true;
         api("set_token_enabled", {id: tokenId, enabled: enabled === false}).then(function(res){
           if (res && res.ok) {
-            toast("✅ " + (enabled === false ? "بات فعال شد" : "بات غیرفعال شد"));
+            toast("✅ " + (enabled === false ? t("token_enabled") : t("token_disabled")));
             haptic("success");
             reloadList(currentSection);
             loadStats();
-          } else { toggle.disabled = false; toast("❌ " + ((res && res.error) || "خطا"), true); }
-        }).catch(function(){ toggle.disabled = false; toast("❌ خطا در اتصال", true); });
+          } else { toggle.disabled = false; toast("❌ " + ((res && res.error) || t("err_generic")), true); }
+        }).catch(function(){ toggle.disabled = false; toast("❌ " + t("err_conn"), true); });
       });
       frag.appendChild(toggle);
-      frag.appendChild(delButton("حذف توکن", function(){
+      frag.appendChild(delButton(t("token_del"), function(){
         api("del_token", {id: tokenId}).then(function(res){
-          if (res && res.ok) { toast("✅ توکن حذف شد"); haptic("success"); reloadList(currentSection); loadStats(); }
-          else toast("❌ " + ((res && res.error) || "خطا"), true);
-        }).catch(function(){ toast("❌ خطا در اتصال", true); });
+          if (res && res.ok) { toast("✅ " + t("token_deleted")); haptic("success"); reloadList(currentSection); loadStats(); }
+          else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+        }).catch(function(){ toast("❌ " + t("err_conn"), true); });
       }));
     }
     return frag;
@@ -1037,22 +1491,22 @@
     var lines = (input.value || "").split("\n").map(function(s){ return s.trim(); }).filter(function(s){ return s !== ""; });
     // Dedupe, keep order.
     lines = lines.filter(function(v, i){ return lines.indexOf(v) === i; });
-    if (!lines.length) { toast("❌ اول توکن رو بنویس", true); return; }
+    if (!lines.length) { toast(t("token_first"), true); return; }
     btn.disabled = true;
-    btn.textContent = "⏳ در حال ست کردن...";
+    btn.textContent = t("token_setting_btn");
     var box = $("tokenBox");
     box.style.display = "";
     box.innerHTML = "";
     var head = document.createElement("div");
     head.className = "token-box-head";
-    head.textContent = "🤖 در حال ست کردن " + lines.length + " توکن...";
+    head.textContent = tf("token_setting", {n: lines.length});
     box.appendChild(head);
     var okCount = 0;
     function next(i){
       if (i >= lines.length) {
         btn.disabled = false;
-        btn.textContent = "🤖 ست توکن";
-        head.textContent = "✅ " + okCount + " از " + lines.length + " توکن ست شد";
+        btn.textContent = t("set_token_btn");
+        head.textContent = tf("token_done", {ok: okCount, n: lines.length});
         input.value = "";
         reloadList(sec);
         loadStats();
@@ -1066,7 +1520,7 @@
       name.className = "lr-main";
       var n = document.createElement("div");
       n.className = "lr-name";
-      n.textContent = "در حال بررسی توکن " + (i + 1) + " از " + lines.length + "...";
+      n.textContent = tf("token_checking", {i: i + 1, n: lines.length});
       name.appendChild(n);
       row.appendChild(spin);
       row.appendChild(name);
@@ -1087,7 +1541,7 @@
           nm.className = "lr-main";
           var nn = document.createElement("div");
           nn.className = "lr-name";
-          nn.textContent = "توکن " + (i + 1) + " — " + ((res && res.error) || "خطا");
+          nn.textContent = tf("token_err", {i: i + 1, e: ((res && res.error) || t("err_generic"))});
           nm.appendChild(nn);
           row.appendChild(ico);
           row.appendChild(nm);
@@ -1103,7 +1557,7 @@
         nm2.className = "lr-main";
         var nn2 = document.createElement("div");
         nn2.className = "lr-name";
-        nn2.textContent = "توکن " + (i + 1) + " — خطا در اتصال";
+        nn2.textContent = tf("token_conn_err", {i: i + 1});
         nm2.appendChild(nn2);
         row.appendChild(ico2);
         row.appendChild(nm2);
@@ -1117,23 +1571,23 @@
      The server already scopes the list: the main owner sees all owners
      + all admins; an added owner sees only the admins THEY added. */
   function buildPermSection(sec, host, listKey, delAction, delLabel){
-    var box = manageBox("➕ اضافه کردن");
+    var box = manageBox(t("add_new"));
     var input = mkInput(sec.ph, true);
     box.appendChild(mkField(sec.label, input));
-    box.appendChild(submitBtn("✅ ثبت کن", function(btn){
+    box.appendChild(submitBtn(t("submit"), function(btn){
       var val = (input.value || "").trim();
-      if (!val) { toast("❌ اول یه چیزی بنویس", true); return; }
+      if (!val) { toast(t("write_first"), true); return; }
       btn.disabled = true;
       api(sec.action, {target: val}).then(function(res){
         btn.disabled = false;
         if (res && res.ok) {
-          toast("✅ " + (res.message || "ثبت شد"));
+          toast("✅ " + (res.message || t("saved")));
           haptic("success");
           input.value = "";
           reloadList(sec);
           loadStats();
-        } else toast("❌ " + ((res && res.error) || "خطا"), true);
-      }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
     var listHost = document.createElement("div");
@@ -1152,9 +1606,7 @@
     if (!items.length) { listEmpty(host); return; }
     var note = document.createElement("p");
     note.className = "perm-note";
-    note.textContent = sec.kind === "owner"
-      ? "برای هر مالک مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه."
-      : "برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.";
+    note.textContent = t(sec.kind === "owner" ? "perm_note_owner" : "perm_note_admin");
     host.appendChild(note);
     items.forEach(function(a){
       var card = document.createElement("div");
@@ -1174,15 +1626,15 @@
       row.appendChild(main);
       row.appendChild(delButton(sec._permDelLabel, function(){
         api(sec._permDelAction, {target: a.pending ? "@" + a.username : String(a.user_id)}).then(function(r){
-          if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
-          else toast("❌ " + ((r && r.error) || "خطا"), true);
-        }).catch(function(){ toast("❌ خطا در اتصال", true); });
+          if (r && r.ok) { toast("✅ " + t("deleted")); haptic("success"); reloadList(sec); loadStats(); }
+          else toast("❌ " + ((r && r.error) || t("err_generic")), true);
+        }).catch(function(){ toast("❌ " + t("err_conn"), true); });
       }));
       card.appendChild(row);
       if (a.pending) {
         var pendNote = document.createElement("p");
         pendNote.className = "perm-note";
-        pendNote.textContent = "⏳ در انتظار ثبت نهایی — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، آیدیش ثبت می‌شه و دسترسی‌هاش قابل تنظیم می‌شن.";
+        pendNote.textContent = t("pend_note");
         card.appendChild(pendNote);
         host.appendChild(card);
         return;
@@ -1193,13 +1645,13 @@
         var allowed = a.permissions && a.permissions[k] !== false;
         var chip = document.createElement("button");
         chip.className = "perm-chip " + (allowed ? "on" : "off");
-        chip.textContent = (allowed ? "✓ " : "✗ ") + res.keys[k];
+        chip.textContent = (allowed ? "✓ " : "✗ ") + permName(k, res.keys[k]);
         chip.addEventListener("click", function(){
           chip.disabled = true;
           api("set_permission", {user_id: a.user_id, key: k, allowed: !allowed}).then(function(r){
-            if (r && r.ok) { toast("✅ ثبت شد"); haptic("success"); reloadList(sec); }
-            else { chip.disabled = false; toast("❌ " + ((r && r.error) || "خطا"), true); }
-          }).catch(function(){ chip.disabled = false; toast("❌ خطا در اتصال", true); });
+            if (r && r.ok) { toast("✅ " + t("saved")); haptic("success"); reloadList(sec); }
+            else { chip.disabled = false; toast("❌ " + ((r && r.error) || t("err_generic")), true); }
+          }).catch(function(){ chip.disabled = false; toast("❌ " + t("err_conn"), true); });
         });
         grid.appendChild(chip);
       });
@@ -1223,39 +1675,39 @@
       var items = res.lists[sec.list] || [];
       var host = sec._listHost;
       host.innerHTML = "";
-      listHeading(host, sec.listTitle || "فعلی‌ها");
+      listHeading(host, sec.listTitle || t("list_current"));
       if (!items.length) { listEmpty(host); return; }
       items.forEach(function(it){
         var row;
         if (sec.list === "texts") {
-          row = listRow(avatarEl("📝", null), it.text, "متن #" + it.id, delButton("حذف", function(){
+          row = listRow(avatarEl("📝", null), it.text, t("text_row") + it.id, delButton(t("del_generic"), function(){
             api("del_text", {id: it.id}).then(function(r){
-              if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
-              else toast("❌ " + ((r && r.error) || "خطا"), true);
-            }).catch(function(){ toast("❌ خطا در اتصال", true); });
+              if (r && r.ok) { toast("✅ " + t("deleted")); haptic("success"); reloadList(sec); loadStats(); }
+              else toast("❌ " + ((r && r.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
           }));
         } else if (sec.list === "tokens") {
           row = document.createElement("div");
           row.className = "list-row";
           if (it.enabled === false) row.style.opacity = ".55";
-          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || "ربات"}, it.id, it.enabled !== false));
+          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || t("bot_fallback")}, it.id, it.enabled !== false));
           var lbl = row.querySelector(".lr-sub");
-          if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "") + (it.enabled === false ? " — ⛔ غیرفعال" : "");
+          if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "") + (it.enabled === false ? t("token_disabled_lbl") : "");
         } else if (sec.list === "spam_targets") {
-          row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), "تارگت اسپم", delButton("حذف", function(){
+          row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), t("spam_target_row"), delButton(t("del_generic"), function(){
             var payload = it.pending ? {username: it.username} : {id: it.id};
             api("del_spam_target", payload).then(function(r){
-              if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
-              else toast("❌ " + ((r && r.error) || "خطا"), true);
-            }).catch(function(){ toast("❌ خطا در اتصال", true); });
+              if (r && r.ok) { toast("✅ " + t("deleted")); haptic("success"); reloadList(sec); loadStats(); }
+              else toast("❌ " + ((r && r.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
           }));
         } else {
           var target = it.username ? "@" + it.username : String(it.user_id);
-          row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), "", delButton("حذف", function(){
+          row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), "", delButton(t("del_generic"), function(){
             api(sec.delAction, {target: target}).then(function(r){
-              if (r && r.ok) { toast("✅ حذف شد"); haptic("success"); reloadList(sec); loadStats(); }
-              else toast("❌ " + ((r && r.error) || "خطا"), true);
-            }).catch(function(){ toast("❌ خطا در اتصال", true); });
+              if (r && r.ok) { toast("✅ " + t("deleted")); haptic("success"); reloadList(sec); loadStats(); }
+              else toast("❌ " + ((r && r.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
           }));
         }
         host.appendChild(row);
@@ -1272,10 +1724,10 @@
       var s = res.stats;
       host.innerHTML = "";
       var items = [
-        ["👑", "مالک", s.owners],
-        ["👥", "دشمن", s.enemies],
-        ["📝", "متن", s.texts],
-        ["🤖", "توکن", s.tokens]
+        ["👑", t("stat_owners"), s.owners],
+        ["👥", t("stat_enemies"), s.enemies],
+        ["📝", t("stat_texts"), s.texts],
+        ["🤖", t("stat_tokens"), s.tokens]
       ];
       items.forEach(function(it){
         var c = document.createElement("span");
@@ -1288,7 +1740,7 @@
       });
       var sys = document.createElement("span");
       sys.className = "stat-chip " + (s.system === 1 ? "sys-on" : "sys-off");
-      sys.textContent = s.system === 1 ? "🟢 سیستم روشن" : "🔴 سیستم خاموش";
+      sys.textContent = s.system === 1 ? t("sys_on_chip") : t("sys_off_chip");
       host.appendChild(sys);
       host.style.display = "flex";
     }).catch(function(){ host.style.display = "none"; });
@@ -1300,8 +1752,8 @@
       try {
         tg.ready();
         tg.expand();
-        if (tg.setHeaderColor) tg.setHeaderColor("#150826");
-        if (tg.setBackgroundColor) tg.setBackgroundColor("#150826");
+        if (tg.setHeaderColor) { try { tg.setHeaderColor(THEMES[settings.theme].bgHex); } catch(e){} }
+        if (tg.setBackgroundColor) { try { tg.setBackgroundColor(THEMES[settings.theme].bgHex); } catch(e){} }
         if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();
       } catch(e){}
     }
@@ -1326,26 +1778,26 @@
               $("profileName").textContent = full;
               $("profileSub").textContent = res.user.username ? "@" + res.user.username : ("ID: " + res.user.id);
             }
-            if (res.user.photo_url && !$("avatar").querySelector("img")) {
-              var img = document.createElement("img");
-              img.src = res.user.photo_url; img.alt = "";
-              var av = $("avatar");
-              av.textContent = ""; av.appendChild(img);
+            if (res.user.photo_url && !$("avatar").style.backgroundImage) {
+              setPhoto($("avatar"), res.user.photo_url, ($("avatar").textContent || "T"));
             }
           }
           loadStats();
+          api("get_settings").then(function(sres){
+            if (sres && sres.ok && sres.settings) applySettings(sres.settings);
+          }).catch(function(){});
         } else {
           // Show the real server error instead of silently locking
           // everything as "user" — the user must see WHY access failed.
-          var err = (res && res.error) || "احراز هویت ناموفق";
+          var err = (res && res.error) || t("auth_failed");
           toast("❌ " + err, true);
           $("profileSub").textContent = "⚠️ " + err;
         }
         renderRole();
         reveal();
       }).catch(function(){
-        toast("❌ خطا در اتصال به سرور", true);
-        $("profileSub").textContent = "⚠️ خطا در اتصال به سرور — دوباره باز کن";
+        toast("❌ " + t("server_conn_err"), true);
+        $("profileSub").textContent = "⚠️ " + t("server_conn_sub");
         renderRole();
         reveal();
       });

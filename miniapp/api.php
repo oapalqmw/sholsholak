@@ -33,10 +33,111 @@ require_once __DIR__ . "/../functions.php";
 
 function apiOut($data, $code = 200)
 {
+    global $reqLang;
+    if (($reqLang ?? "fa") === "en") {
+        if (isset($data["error"]) && is_string($data["error"])) {
+            $data["error"] = trApi($data["error"]);
+        }
+        if (isset($data["message"]) && is_string($data["message"])) {
+            $data["message"] = trApi($data["message"]);
+        }
+    }
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
 }
+
+/*
+English rendering of the mini app API's user-facing strings (Edit 17).
+The client sends lang=en with every call; apiOut() runs error and
+message through this map before responding. Fixed strings match
+exactly; messages with a dynamic tail are translated by their fixed
+prefix (the name/count stays as-is).
+*/
+function trApi($s)
+{
+    static $exact = [
+        "احراز هویت ناموفق — مینی اپ رو از داخل تلگرام باز کن." => "Authentication failed — open the mini app from Telegram.",
+        "دسترسی نداری." => "No access.",
+        "فقط مالک‌ها." => "Owners only.",
+        "فقط مالک اصلی." => "Main owner only.",
+        "فقط اونر اصلی می‌تونه مالک تنظیم کنه." => "Only the main owner can set owners.",
+        "فقط اونر می‌تونه مدیر تنظیم کنه." => "Only an owner can set admins.",
+        "فقط اونر می‌تونه توکن ست کنه." => "Only an owner can set tokens.",
+        "فقط ادمین می‌تونه تارگت اسپم اضافه کنه." => "Only an admin can add spam targets.",
+        "فقط ادمین می‌تونه تکرار بفرسته." => "Only an admin can send repeats.",
+        "فقط ادمین می‌تونه اسپم بفرسته." => "Only an admin can send spam.",
+        "فقط ادمین می‌تونه دشمن تنظیم کنه." => "Only an admin can set enemies.",
+        "فقط ادمین می‌تونه متن اضافه کنه." => "Only an admin can add texts.",
+        "فقط ادمین می‌تونه سیستم رو عوض کنه." => "Only an admin can change the system.",
+        "فقط مالک اصلی یا مالکی که این مدیر رو اضافه کرده می‌تونه دسترسی‌هاش رو تغییر بده." => "Only the main owner, or the owner who added this admin, can change their permissions.",
+        "یوزرنیم یا آیدی رو بده." => "Give a username or ID.",
+        "این یوزرنیم قبلاً به‌عنوان مالک در انتظار ثبت شده." => "This username is already pending as an owner.",
+        "این یوزرنیم قبلاً به‌عنوان مدیر در انتظار ثبت شده." => "This username is already pending as an admin.",
+        "این یوزرنیم قبلاً به‌عنوان دشمن در انتظار ثبت شده." => "This username is already pending as an enemy.",
+        "این یوزرنیم قبلاً به‌عنوان تارگت اسپم در انتظار ثبت شده." => "This username is already pending as a spam target.",
+        "این شخص خودش اونر اصلیه." => "This person is the main owner.",
+        "این شخص خودش اونره." => "This person is an owner.",
+        "این شخص قبلاً مالکه." => "This person is already an owner.",
+        "این شخص قبلاً مدیره." => "This person is already an admin.",
+        "این شخص قبلاً دشمنه." => "This person is already an enemy.",
+        "توکن رو بده." => "Give the token.",
+        "حداکثر ۱۰ توکن — اول یکی رو با .deltoken حذف کن." => "Maximum 10 tokens — delete one with .deltoken first.",
+        "توکن معتبر نیست — از BotFather بگیر و دوباره بفرست." => "Invalid token — get one from BotFather and send it again.",
+        "این توکن خود ربات اصلیه؛ نمی‌تونی همون رو به‌عنوان رله ست کنی." => "This is the main bot's own token; you cannot set it as a relay.",
+        "این توکن قبلاً ثبت شده." => "This token is already saved.",
+        "تعداد باید بین ۵ تا ۱۰۰۰ باشه." => "Count must be between 5 and 1000.",
+        "اول یه متن اضافه کن (بخش 📝 متن‌ها)." => "Add a text first (📝 Texts section).",
+        "متن اسپم رو بده یا اول یه متن اضافه کن (بخش 📝 متن‌ها)." => "Give the spam text, or add a text first (📝 Texts section).",
+        "گروه پیدا نشد — ربات باید توی گروه باشه." => "Group not found — the bot must be in the group.",
+        "گروه رو بده — یا اول از پنل یه اسپم زمان‌بندی‌شده تنظیم کن." => "Give the group — or set up a scheduled spam from the panel first.",
+        "لینک چت درست نیست. مثال:\nhttps://t.me/c/1234567890/123\n@groupname" => "The chat link is wrong. Example:\nhttps://t.me/c/1234567890/123\n@groupname",
+        "متن رو بنویس." => "Write the text.",
+        "وضعیت نامعتبر." => "Invalid status.",
+        "کاربر پیدا نشد." => "User not found.",
+        "مالک اصلی رو نمی‌شه حذف کرد." => "The main owner cannot be deleted.",
+        "آیدی نامعتبر." => "Invalid ID.",
+        "مدیر نامعتبر." => "Invalid admin.",
+        "اکشن نامعتبر." => "Invalid action.",
+        "دستور نامعتبر." => "Invalid command.",
+        "متن اضافه شد." => "Text added.",
+        "✅ سیستم روشن شد." => "✅ System turned on.",
+        "⛔ سیستم خاموش شد." => "⛔ System turned off.",
+        "ذخیره تنظیمات ناموفق بود." => "Could not save the settings.",
+    ];
+    if (isset($exact[$s])) {
+        return $exact[$s];
+    }
+    static $prefix = [
+        "مالک ثبت شد: " => "Owner added: ",
+        "مدیر ثبت شد: " => "Admin added: ",
+        "دشمن ثبت شد: " => "Enemy added: ",
+        "تارگت اسپم اضافه شد: " => "Spam target added: ",
+        "توکن ثبت شد: @" => "Token added: @",
+        "تکرار شروع شد: " => "Repeat started: ",
+        "اسپم شروع شد: " => "Spam started: ",
+    ];
+    foreach ($prefix as $fa => $en) {
+        if (str_starts_with($s, $fa)) {
+            $s = $en . substr($s, strlen($fa));
+            break;
+        }
+    }
+    // Fixed middle parts of the dynamic messages.
+    $s = str_replace(" بار برای ", " times for ", $s);
+    $s = str_replace(" (گروه: ", " (group: ", $s);
+    // The specific "(replying to message N)" must come before the
+    // generic "N پیام" — otherwise "روی پیام" gets mangled first.
+    $s = str_replace(" (ریپلای روی پیام ", " (replying to message ", $s);
+    $s = str_replace(" پیام", " messages", $s);
+    $s = str_replace("به‌عنوان مالک در انتظار ثبت شد — به محض اینکه کاربر با ربات کار کنه، مالک می‌شه.", "is pending as an owner — they will become an owner once they talk to the bot.", $s);
+    $s = str_replace("به‌عنوان مدیر در انتظار ثبت شد — به محض اینکه کاربر با ربات کار کنه، مدیر می‌شه.", "is pending as an admin — they will become an admin once they talk to the bot.", $s);
+    $s = str_replace("به‌عنوان دشمن در انتظار ثبت شد — به محض اینکه کاربر با ربات کار کنه، دشمن می‌شه.", "is pending as an enemy — they will become an enemy once they talk to the bot.", $s);
+    $s = str_replace("⏳ تارگت اسپم ثبت شد: ", "⏳ Spam target added: ", $s);
+    $s = str_replace(" — تا وقتی آیدیش معلوم بشه با یوزرنیم منشن می‌شه.", " — mentioned by username until their ID is known.", $s);
+    return $s;
+}
+
 
 function validateInitData($initData)
 {
@@ -121,6 +222,9 @@ if (!is_array($input)) {
 
 $action = $input["action"] ?? "";
 $initData = $input["initData"] ?? "";
+// The mini app sends its current language with every call so the
+// server can answer in the same language (Edit 17).
+$reqLang = ($input["lang"] ?? "fa") === "en" ? "en" : "fa";
 
 $user = validateInitData($initData);
 if ($user === false) {
@@ -153,6 +257,16 @@ switch ($action) {
                 "photo_url" => $user["photo_url"] ?? "",
             ],
         ]);
+
+    case "get_settings":
+        apiOut(["ok" => true, "settings" => getUserSettings($uid)]);
+
+    case "set_settings":
+        $ok = setUserSettings($uid, $input["lang"] ?? "fa", $input["theme"] ?? "purple", $input["bg"] ?? "terror");
+        if (!$ok) {
+            apiOut(["ok" => false, "error" => "ذخیره تنظیمات ناموفق بود."]);
+        }
+        apiOut(["ok" => true, "settings" => getUserSettings($uid)]);
 
     case "stats":
         if (!$isAdm) {
@@ -326,6 +440,47 @@ switch ($action) {
         $msg = "تکرار شروع شد: " . $count . " بار برای " . ($target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? ""));
         if ($groupRaw !== "") {
             $msg .= " (گروه: " . $chatId . ")";
+        }
+        apiOut(["ok" => true, "message" => $msg]);
+
+    case "spam":
+        if (!$isAdm) {
+            apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه اسپم بفرسته."], 403);
+        }
+        $parsed = parseChatLink($input["link"] ?? "");
+        if (!$parsed) {
+            apiOut(["ok" => false, "error" => "لینک چت درست نیست. مثال:\nhttps://t.me/c/1234567890/123\n@groupname"]);
+        }
+        $count = (int)($input["count"] ?? 0);
+        if ($count < 5 || $count > 1000) {
+            apiOut(["ok" => false, "error" => "تعداد باید بین ۵ تا ۱۰۰۰ باشه."]);
+        }
+        $text = trim((string)($input["text"] ?? ""));
+        if ($text === "") {
+            $texts = getEnemyTexts();
+            if (!$texts) {
+                apiOut(["ok" => false, "error" => "متن اسپم رو بده یا اول یه متن اضافه کن (بخش 📝 متن‌ها)."]);
+            }
+        }
+        // The bot must actually be in the chat, or nothing can send.
+        $chat = bot("getChat", ["chat_id" => $parsed["chat_id"]]);
+        if (empty($chat["ok"]) || empty($chat["result"]["id"])) {
+            apiOut(["ok" => false, "error" => "گروه پیدا نشد — ربات باید توی گروه باشه."]);
+        }
+        $chatId = (int)$chat["result"]["id"];
+        // Detached job: same 5-message rotation as .spam, does not
+        // block the API response.
+        $job = __DIR__ . "/../spam_job.php";
+        $cmd = "nohup php " . escapeshellarg($job)
+            . " " . escapeshellarg((string)$chatId)
+            . " " . escapeshellarg((string)($parsed["message_id"] ?? 0))
+            . " " . escapeshellarg((string)$count)
+            . " " . escapeshellarg(base64_encode($text))
+            . " > /dev/null 2>&1 &";
+        shell_exec($cmd);
+        $msg = "اسپم شروع شد: " . $count . " پیام";
+        if (!empty($parsed["message_id"])) {
+            $msg .= " (ریپلای روی پیام " . $parsed["message_id"] . ")";
         }
         apiOut(["ok" => true, "message" => $msg]);
 
