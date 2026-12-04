@@ -2658,40 +2658,70 @@ if (
         $args = trim(str_replace($m[0], "", $args));
     }
 
+    // A bare numeric ID is also a target: ".تکرار 10 123456789".
+    // (The count is 5..1000, so any number above 1000 can only be
+    // the user id; a shorter number is never a real Telegram id.)
+    $targetId = 0;
+    if ($targetTag === "") {
+        foreach (preg_split('/\s+/', $args, -1, PREG_SPLIT_NO_EMPTY) as $tok) {
+            if (ctype_digit($tok) && (int)$tok > 1000) {
+                $targetId = (int)$tok;
+                $args = trim(str_replace($tok, "", $args));
+                break;
+            }
+        }
+    }
+
     $targetUser = null;
-    if ($targetTag === "" && isset($message["reply_to_message"])) {
+    if ($targetTag === "" && $targetId === 0 && isset($message["reply_to_message"])) {
         $targetUser = $message["reply_to_message"]["from"];
     }
 
-    if ($targetTag === "" && $targetUser === null) {
+    if ($targetTag === "" && $targetId === 0 && $targetUser === null) {
         adminMessage(
             $chat_id,
-            "❌ یوزرنیم تارگت رو بده یا روی پیامش ریپلای کن.\n\nمثال:\n.تکرار 10 @username"
+            "❌ یوزرنیم یا آیدی تارگت رو بده یا روی پیامش ریپلای کن.\n\nمثال:\n.تکرار 10 @username\n.تکرار 10 123456789"
         );
         return;
     }
 
-    if (!is_numeric($args) || (int)$args < 1) {
+    $count = 0;
+    foreach (preg_split('/\s+/', $args, -1, PREG_SPLIT_NO_EMPTY) as $tok) {
+        if (ctype_digit($tok)) {
+            $count = (int)$tok;
+            break;
+        }
+    }
+    if ($count < 5 || $count > 1000) {
         adminMessage(
             $chat_id,
-            "❌ مثال:\n.تکرار 10 @username"
+            "❌ تعداد باید بین ۵ تا ۱۰۰۰ باشه.\n\nمثال:\n.تکرار 10 @username"
         );
         return;
     }
 
-    $count = min((int)$args, 1000);
-
-    // Mention: plain @username when given, else a clickable
-    // tg://user?id= link on the first name (same as scheduled spam).
+    // Mention: plain @username when given; a clickable tg://user?id=
+    // link otherwise — that is how a user WITHOUT a username gets
+    // tagged (same as scheduled spam).
     if ($targetTag !== "") {
         $mention = $targetTag;
     } else {
-        $uid = (int)($targetUser["id"] ?? 0);
-        $uname = ltrim(trim($targetUser["username"] ?? ""), "@");
-        $fname = htmlspecialchars(trim($targetUser["first_name"] ?? "User"), ENT_QUOTES | ENT_HTML5, "UTF-8");
-        $display = $uname !== ""
-            ? "@" . htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5, "UTF-8")
-            : $fname;
+        if ($targetId !== 0) {
+            $uid = $targetId;
+            $resolved = getTelegramUser((string)$targetId);
+            $fname = htmlspecialchars(trim($resolved["first_name"] ?? "کاربر"), ENT_QUOTES | ENT_HTML5, "UTF-8");
+            $uname = ltrim(trim($resolved["username"] ?? ""), "@");
+            $display = $uname !== ""
+                ? "@" . htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5, "UTF-8")
+                : $fname;
+        } else {
+            $uid = (int)($targetUser["id"] ?? 0);
+            $uname = ltrim(trim($targetUser["username"] ?? ""), "@");
+            $fname = htmlspecialchars(trim($targetUser["first_name"] ?? "User"), ENT_QUOTES | ENT_HTML5, "UTF-8");
+            $display = $uname !== ""
+                ? "@" . htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5, "UTF-8")
+                : $fname;
+        }
         $mention = '<a href="tg://user?id=' . $uid . '">' . $display . '</a>';
     }
 

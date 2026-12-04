@@ -472,7 +472,15 @@ function getTelegramUser($target)
             return $result["result"];  
         }  
   
-        return false;  
+        // A numeric id is authoritative on its own: the bot may never
+        // have seen this user (no shared group/DM), but the id is
+        // enough to tag them (tg://user?id=) and to register them.
+        // Never fail a numeric id just because getChat cannot see it.
+        return [
+            "id" => (int)$target,
+            "username" => "",
+            "first_name" => "کاربر",
+        ];
     }  
   
   
@@ -484,57 +492,88 @@ function getTelegramUser($target)
   
     $username = ltrim($target, "@");  
   
-    /*  
-    اول از دیتابیس خودمان پیدا کن  
-    */  
-  
-    $stmt = $db->prepare("  
-        SELECT  
-            user_id AS id,  
-            username,  
-            first_name  
-        FROM enemies  
-        WHERE LOWER(username) = LOWER(?)  
-        LIMIT 1  
-    ");  
-  
-    $stmt->execute([  
-        $username  
-    ]);  
-  
-    $user = $stmt->fetch(PDO::FETCH_ASSOC);  
-  
-    if ($user) {  
-        return $user;  
-    }  
-  
-  
-    /*  
-    ====================  
-    TELEGRAM GETCHAT  
-    ====================  
-    */  
-  
-    $result = bot("getChat", [  
-        "chat_id" => "@".$username  
-    ]);  
-  
-    if (  
-        isset($result["ok"]) &&  
-        $result["ok"] === true &&  
-        isset($result["result"])  
-    ) {  
-        return $result["result"];  
-    }  
-  
-  
-    /*  
-    ====================  
-    NOT FOUND  
-    ====================  
-    */  
-  
-    return false;  
+    /*
+    اول از دیتابیس خودمان پیدا کن — همه‌ی جدول‌هایی که کاربر
+    ممکنه توشون ثبت شده باشه، نه فقط دشمن‌ها (قبلاً فقط enemies
+    چک می‌شد و یوزرنیمِ مدیر/مالک پیدا نمی‌شد).
+    */
+
+    foreach (["enemies", "admins", "owners", "spam_targets"] as $table) {
+        $stmt = $db->prepare("
+            SELECT
+                user_id AS id,
+                username,
+                first_name
+            FROM $table
+            WHERE LOWER(username) = LOWER(?)
+            LIMIT 1
+        ");
+
+        $stmt->execute([
+            $username
+        ]);
+
+        $user = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if ($user) {
+            return $user;
+        }
+    }
+
+
+    /*
+    ====================
+    TELEGRAM GETCHAT
+    ====================
+    */
+
+    $result = bot("getChat", [
+        "chat_id" => "@" . $username
+    ]);
+
+    if (
+        isset($result["ok"]) &&
+        $result["ok"] === true &&
+        isset($result["result"])
+    ) {
+        return $result["result"];
+    }
+
+
+    /*
+    ====================
+    GROUP MEMBER LOOKUP (best effort)
+    ====================
+    getChat only resolves users the bot has already seen. If the
+    user is a member of the scheduled-spam group, getChatMember
+    with their @username can still find them there.
+    */
+
+    try {
+        $sched = getScheduler();
+        $groupId = (int)($sched["chat_id"] ?? 0);
+        if ($groupId !== 0) {
+            $member = bot("getChatMember", [
+                "chat_id" => $groupId,
+                "user_id" => "@" . $username
+            ]);
+            $found = $member["result"]["user"] ?? null;
+            if (!empty($member["ok"]) && is_array($found) && !empty($found["id"])) {
+                return $found;
+            }
+        }
+    } catch (Exception $e) {
+        // fall through to NOT FOUND
+    }
+
+
+    /*
+    ====================
+    NOT FOUND
+    ====================
+    */
+
+    return false;
 }  
   
 function getEnemies()  

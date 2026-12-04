@@ -27,7 +27,7 @@ $chatId = (int)$argv[1];
 $userId = (int)$argv[2];
 $username = trim($argv[3]);
 $firstName = trim($argv[4]) !== "" ? trim($argv[4]) : "Unknown";
-$count = min(max((int)$argv[5], 1), 100);
+$count = min(max((int)$argv[5], 5), 1000);
 
 $texts = getEnemyTexts();
 if (!$texts) {
