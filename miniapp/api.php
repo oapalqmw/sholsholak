@@ -185,7 +185,7 @@ switch ($action) {
         }
         $target = resolveTarget($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم یا آیدی رو بررسی کن."], 404);
+            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
         }
         if ((int)$target["id"] === (int)OWNER_ID) {
             apiOut(["ok" => false, "error" => "این شخص خودش اونر اصلیه."]);
@@ -202,7 +202,7 @@ switch ($action) {
         }
         $target = resolveTarget($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم یا آیدی رو بررسی کن."], 404);
+            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
         }
         if ((int)$target["id"] === (int)OWNER_ID) {
             apiOut(["ok" => false, "error" => "این شخص خودش اونره."]);
@@ -248,7 +248,7 @@ switch ($action) {
         }
         $target = resolveTarget($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم یا آیدی رو بررسی کن."], 404);
+            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
         }
         addSpamTarget((int)$target["id"], $target["username"] ?? "", $target["first_name"] ?? "Unknown", $uid);
         apiOut(["ok" => true, "message" => "تارگت اسپم اضافه شد: " . ($target["first_name"] ?? "")]);
@@ -259,11 +259,11 @@ switch ($action) {
         }
         $target = resolveTarget($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم یا آیدی رو بررسی کن."], 404);
+            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
         }
         $count = (int)($input["count"] ?? 0);
-        if ($count < 1 || $count > 100) {
-            apiOut(["ok" => false, "error" => "تعداد باید بین ۱ تا ۱۰۰ باشه."]);
+        if ($count < 5 || $count > 1000) {
+            apiOut(["ok" => false, "error" => "تعداد باید بین ۵ تا ۱۰۰۰ باشه."]);
         }
         $texts = getEnemyTexts();
         if (!$texts) {
@@ -271,6 +271,11 @@ switch ($action) {
         }
         // Target chat: explicit group, or the scheduled-spam group.
         $groupRaw = trim((string)($input["group"] ?? ""));
+        // A bare positive number is a supergroup id missing its
+        // -100 prefix (users type "1234567890" for -1001234567890).
+        if ($groupRaw !== "" && ctype_digit($groupRaw)) {
+            $groupRaw = "-100" . $groupRaw;
+        }
         if ($groupRaw !== "") {
             $chat = bot("getChat", ["chat_id" => $groupRaw]);
             if (empty($chat["ok"]) || empty($chat["result"]["id"])) {
@@ -295,7 +300,11 @@ switch ($action) {
             . " " . escapeshellarg((string)$count)
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
-        apiOut(["ok" => true, "message" => "تکرار شروع شد: " . $count . " بار برای " . ($target["first_name"] ?? "")]);
+        $msg = "تکرار شروع شد: " . $count . " بار برای " . ($target["first_name"] ?? "");
+        if ($groupRaw !== "") {
+            $msg .= " (گروه: " . $chatId . ")";
+        }
+        apiOut(["ok" => true, "message" => $msg]);
 
     case "add_enemy":
         if (!$isAdm) {
@@ -303,7 +312,7 @@ switch ($action) {
         }
         $target = resolveTarget($input["target"] ?? "");
         if (!$target) {
-            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم یا آیدی رو بررسی کن."], 404);
+            apiOut(["ok" => false, "error" => "کاربر پیدا نشد — یوزرنیم رو درست بنویس یا آیدی عددیش رو بده (ربات باید کاربر رو دیده باشه)."], 404);
         }
         if (enemyExists((int)$target["id"])) {
             apiOut(["ok" => false, "error" => "این شخص قبلاً دشمنه."]);

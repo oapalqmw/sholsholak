@@ -856,8 +856,8 @@
     var target = mkInput("@username یا 123456789", true);
     box.appendChild(mkField("یوزرنیم یا آیدی کاربر", target));
     var count = mkInput("10", true);
-    count.type = "number"; count.min = "1"; count.max = "100"; count.value = "10";
-    box.appendChild(mkField("چند بار؟ (۱ تا ۱۰۰)", count));
+    count.type = "number"; count.min = "5"; count.max = "1000"; count.value = "10";
+    box.appendChild(mkField("چند بار؟ (۵ تا ۱۰۰۰)", count));
     var group = mkInput("@group یا -1001234567890", true);
     box.appendChild(mkField("گروه (اختیاری — خالی = گروه اسپم زمان‌بندی‌شده)", group));
     box.appendChild(submitBtn("🔂 شروع تکرار", function(btn){
@@ -865,7 +865,7 @@
       var c = parseInt(count.value || "0", 10);
       var g = (group.value || "").trim();
       if (!t) { toast("❌ اول کاربر رو بده", true); return; }
-      if (!c || c < 1 || c > 100) { toast("❌ تعداد باید بین ۱ تا ۱۰۰ باشه", true); return; }
+      if (!c || c < 5 || c > 1000) { toast("❌ تعداد باید بین ۵ تا ۱۰۰۰ باشه", true); return; }
       btn.disabled = true; btn.textContent = "⏳ در حال شروع...";
       api("repeat", {target: t, count: c, group: g}).then(function(res){
         btn.disabled = false; btn.textContent = "🔂 شروع تکرار";
