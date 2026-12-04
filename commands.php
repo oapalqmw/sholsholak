@@ -217,18 +217,26 @@ if (
         ====================
         */
 
-        $targetUser = getTelegramUser($target);
-
-
-        if (!$targetUser) {
-
-            adminMessage(
-                $chat_id,
-                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
-            );
-
+        $resolved = resolveTargetUser($target);
+        if (!$resolved) {
+            adminMessage($chat_id, "❌ یوزرنیم یا آیدی رو بده.");
             return;
         }
+        if ($resolved["kind"] === "username") {
+            $pendName = $resolved["username"];
+            if (pendingUserExists("enemy", $pendName)) {
+                adminMessage($chat_id, "⚠️ @{$pendName} قبلاً به‌عنوان دشمن در انتظار ثبت شده.");
+                return;
+            }
+            addPendingUser("enemy", $pendName, $message["from"]["id"]);
+            adminMessageAndDeleteCommand(
+                $chat_id,
+                "⏳ @{$pendName} به‌عنوان دشمن در انتظار ثبت شد.\n\nربات هنوز آیدی عددیش رو نمی‌دونه — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، دشمن می‌شه و جواب خودکار براش فعال می‌شه.",
+                $message_id
+            );
+            return;
+        }
+        $targetUser = ["id" => $resolved["id"], "username" => $resolved["username"], "first_name" => $resolved["first_name"]];
     }
 
 
@@ -974,15 +982,26 @@ if (
             $target = "@".$target;
         }
 
-        $targetUser = getTelegramUser($target);
-
-        if (!$targetUser) {
-            adminMessage(
+        $resolved = resolveTargetUser($target);
+        if (!$resolved) {
+            adminMessage($chat_id, "❌ یوزرنیم یا آیدی رو بده.");
+            return;
+        }
+        if ($resolved["kind"] === "username") {
+            $pendName = $resolved["username"];
+            if (pendingUserExists("admin", $pendName)) {
+                adminMessage($chat_id, "⚠️ @{$pendName} قبلاً به‌عنوان مدیر در انتظار ثبت شده.");
+                return;
+            }
+            addPendingUser("admin", $pendName, $message["from"]["id"]);
+            adminMessageAndDeleteCommand(
                 $chat_id,
-                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
+                "⏳ @{$pendName} به‌عنوان مدیر در انتظار ثبت شد.\n\nربات هنوز آیدی عددیش رو نمی‌دونه — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، مدیر می‌شه. تا اون موقع هم اگه دستوری بزنه قبول می‌شه.",
+                $message_id
             );
             return;
         }
+        $targetUser = ["id" => $resolved["id"], "username" => $resolved["username"], "first_name" => $resolved["first_name"]];
     }
 
     $user_id = $targetUser["id"];
@@ -1075,15 +1094,22 @@ if (
             $target = "@".$target;
         }
 
-        $targetUser = getTelegramUser($target);
-
-        if (!$targetUser) {
-            adminMessage(
-                $chat_id,
-                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
-            );
+        $resolved = resolveTargetUser($target);
+        if (!$resolved) {
+            adminMessage($chat_id, "❌ یوزرنیم یا آیدی رو بده.");
             return;
         }
+        if ($resolved["kind"] === "username") {
+            $pendName = $resolved["username"];
+            if (!pendingUserExists("admin", $pendName)) {
+                adminMessage($chat_id, "⚠️ @{$pendName} مدیر نیست.");
+                return;
+            }
+            removePendingUser("admin", $pendName);
+            adminMessageAndDeleteCommand($chat_id, "✅ مدیر در انتظار حذف شد: @{$pendName}", $message_id);
+            return;
+        }
+        $targetUser = ["id" => $resolved["id"], "username" => $resolved["username"], "first_name" => $resolved["first_name"]];
     }
 
     $user_id = $targetUser["id"];
@@ -1163,11 +1189,12 @@ LIST ADMINS
 if ($text == ".admins" || $text == ".مدیران") {
 
     $admins = getAdmins();
+    $pendAdmins = getPendingUsers("admin");
 
     $lines = [];
     $lines[] = "👑 اونر:\n🆔 " . OWNER_ID;
 
-    if (!$admins) {
+    if (!$admins && !$pendAdmins) {
         $lines[] = "\n— مدیر دیگه‌ای ثبت نشده.";
     } else {
         $lines[] = "";
@@ -1175,6 +1202,9 @@ if ($text == ".admins" || $text == ".مدیران") {
             $name = $admin["first_name"] ?? "Unknown";
             $uname = !empty($admin["username"]) ? " @" . $admin["username"] : "";
             $lines[] = "👤 {$name}{$uname}\n🆔 {$admin["user_id"]}";
+        }
+        foreach ($pendAdmins as $pa) {
+            $lines[] = "⏳ @" . $pa["username"] . "\n(در انتظار — به محض اینکه کاربر با ربات کار کنه ثبت نهایی می‌شه)";
         }
     }
 
@@ -1237,15 +1267,26 @@ if (
             $target = "@".$target;
         }
 
-        $targetUser = getTelegramUser($target);
-
-        if (!$targetUser) {
-            adminMessage(
+        $resolved = resolveTargetUser($target);
+        if (!$resolved) {
+            adminMessage($chat_id, "❌ یوزرنیم یا آیدی رو بده.");
+            return;
+        }
+        if ($resolved["kind"] === "username") {
+            $pendName = $resolved["username"];
+            if (pendingUserExists("owner", $pendName)) {
+                adminMessage($chat_id, "⚠️ @{$pendName} قبلاً به‌عنوان مالک در انتظار ثبت شده.");
+                return;
+            }
+            addPendingUser("owner", $pendName, $message["from"]["id"]);
+            adminMessageAndDeleteCommand(
                 $chat_id,
-                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
+                "⏳ @{$pendName} به‌عنوان مالک در انتظار ثبت شد.\n\nربات هنوز آیدی عددیش رو نمی‌دونه — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، مالک می‌شه. تا اون موقع هم اگه دستوری بزنه قبول می‌شه.",
+                $message_id
             );
             return;
         }
+        $targetUser = ["id" => $resolved["id"], "username" => $resolved["username"], "first_name" => $resolved["first_name"]];
     }
 
     $user_id = $targetUser["id"];
@@ -1339,15 +1380,22 @@ if (
             $target = "@".$target;
         }
 
-        $targetUser = getTelegramUser($target);
-
-        if (!$targetUser) {
-            adminMessage(
-                $chat_id,
-                "❌ کاربر پیدا نشد.\n\nیوزرنیم یا آیدی را بررسی کن."
-            );
+        $resolved = resolveTargetUser($target);
+        if (!$resolved) {
+            adminMessage($chat_id, "❌ یوزرنیم یا آیدی رو بده.");
             return;
         }
+        if ($resolved["kind"] === "username") {
+            $pendName = $resolved["username"];
+            if (!pendingUserExists("owner", $pendName)) {
+                adminMessage($chat_id, "⚠️ @{$pendName} مالک نیست.");
+                return;
+            }
+            removePendingUser("owner", $pendName);
+            adminMessageAndDeleteCommand($chat_id, "✅ مالک در انتظار حذف شد: @{$pendName}", $message_id);
+            return;
+        }
+        $targetUser = ["id" => $resolved["id"], "username" => $resolved["username"], "first_name" => $resolved["first_name"]];
     }
 
     $user_id = $targetUser["id"];
@@ -1401,11 +1449,12 @@ if ($text == ".owners" || $text == ".مالک ها" || $text == ".مالک‌ه�
     }
 
     $owners = getAllOwners();
+    $pendOwners = getPendingUsers("owner");
 
     $lines = [];
     $lines[] = "👑 اونر اصلی:\n🆔 " . OWNER_ID;
 
-    if (!$owners) {
+    if (!$owners && !$pendOwners) {
         $lines[] = "\n— مالک دیگه‌ای ثبت نشده.";
     } else {
         $lines[] = "";
@@ -1413,6 +1462,9 @@ if ($text == ".owners" || $text == ".مالک ها" || $text == ".مالک‌ه�
             $name = $owner["first_name"] ?? "Unknown";
             $uname = !empty($owner["username"]) ? " @" . $owner["username"] : "";
             $lines[] = "👤 {$name}{$uname}\n🆔 {$owner["user_id"]}";
+        }
+        foreach ($pendOwners as $po) {
+            $lines[] = "⏳ @" . $po["username"] . "\n(در انتظار — به محض اینکه کاربر با ربات کار کنه ثبت نهایی می‌شه)";
         }
     }
 
@@ -2652,17 +2704,26 @@ if (
 
     $args = trim(substr($text, strlen($cmd)));
 
+    // Target parsing (Edit 13): the bot NEVER validates the target.
+    // - "@moki" (any length, even 1 char) is sent verbatim — Telegram
+    //   links the @text itself; a wrong @id is Telegram's problem,
+    //   not the bot's. The old {5,} regex rejected short @ids.
+    // - "@123456789" (an id written with @) is a NUMERIC id, not a
+    //   username — it becomes a real text_mention, not dead text.
+    // - A bare numeric id is also a target (any number above 1000
+    //   can only be the user id; the count is 5..1000).
     $targetTag = "";
-    if (preg_match('/@([A-Za-z0-9_]{5,})/u', $args, $m)) {
-        $targetTag = "@" . $m[1];
+    $targetId = 0;
+    if (preg_match('/@([A-Za-z0-9_]+)/u', $args, $m)) {
+        $atToken = $m[1];
+        if (ctype_digit($atToken)) {
+            $targetId = (int)$atToken;
+        } else {
+            $targetTag = "@" . $atToken;
+        }
         $args = trim(str_replace($m[0], "", $args));
     }
-
-    // A bare numeric ID is also a target: ".تکرار 10 123456789".
-    // (The count is 5..1000, so any number above 1000 can only be
-    // the user id; a shorter number is never a real Telegram id.)
-    $targetId = 0;
-    if ($targetTag === "") {
+    if ($targetTag === "" && $targetId === 0) {
         foreach (preg_split('/\s+/', $args, -1, PREG_SPLIT_NO_EMPTY) as $tok) {
             if (ctype_digit($tok) && (int)$tok > 1000) {
                 $targetId = (int)$tok;
@@ -2700,29 +2761,35 @@ if (
         return;
     }
 
-    // Mention: plain @username when given; a clickable tg://user?id=
-    // link otherwise — that is how a user WITHOUT a username gets
-    // tagged (same as scheduled spam).
+    // Mention (Edit 13): exactly how Telegram tags someone when you
+    // pick them from the @ menu — a text_mention ENTITY carrying the
+    // user id, so the name renders blue + tappable + notifying.
+    // - @username target: plain "@username" text, no entity (Telegram
+    //   links it on its own, whatever it is).
+    // - numeric id / reply target: display name + text_mention entity.
+    //   The name is resolved best-effort (known_users / getChat);
+    //   a user the bot has never seen still tags as "کاربر".
+    // The entity offset is filled in per message at send time (the
+    // mention sits after the enemy text + newline).
+    $mentionText = "";
+    $mentionEntity = null;
     if ($targetTag !== "") {
-        $mention = $targetTag;
+        $mentionText = $targetTag;
     } else {
         if ($targetId !== 0) {
             $uid = $targetId;
             $resolved = getTelegramUser((string)$targetId);
-            $fname = htmlspecialchars(trim($resolved["first_name"] ?? "کاربر"), ENT_QUOTES | ENT_HTML5, "UTF-8");
-            $uname = ltrim(trim($resolved["username"] ?? ""), "@");
-            $display = $uname !== ""
-                ? "@" . htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5, "UTF-8")
-                : $fname;
+            $display = trim($resolved["first_name"] ?? "") !== ""
+                ? trim($resolved["first_name"])
+                : "کاربر";
         } else {
             $uid = (int)($targetUser["id"] ?? 0);
-            $uname = ltrim(trim($targetUser["username"] ?? ""), "@");
-            $fname = htmlspecialchars(trim($targetUser["first_name"] ?? "User"), ENT_QUOTES | ENT_HTML5, "UTF-8");
-            $display = $uname !== ""
-                ? "@" . htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5, "UTF-8")
-                : $fname;
+            $display = trim($targetUser["first_name"] ?? "") !== ""
+                ? trim($targetUser["first_name"])
+                : "کاربر";
         }
-        $mention = '<a href="tg://user?id=' . $uid . '">' . $display . '</a>';
+        $mentionText = $display;
+        $mentionEntity = textMentionEntity($uid, $display, 0);
     }
 
     // In reply mode the tags also land as replies on their message.
@@ -2788,22 +2855,15 @@ if (
             $row = $texts[$textIndex % $textCount];
             $textIndex++;
 
-            $data = [
-                "chat_id" => $chat_id,
-                "text" => $row["text"] . "\n" . $mention,
-                "parse_mode" => "HTML",
-                "disable_web_page_preview" => true
-            ];
-
-            if ($repeatReplyTo !== null) {
-                $data["reply_to_message_id"] = $repeatReplyTo;
+            $msgText = $row["text"] . "\n" . $mentionText;
+            $msgEntities = [];
+            if ($mentionEntity !== null) {
+                $e = $mentionEntity;
+                $e["offset"] = utf16Len($row["text"] . "\n");
+                $msgEntities = [$e];
             }
 
-            if ($sender === null) {
-                bot("sendMessage", $data);
-            } else {
-                botWithToken($sender["token"], "sendMessage", $data);
-            }
+            sendTaggedMessage($sender, $chat_id, $msgText, $msgEntities, $repeatReplyTo);
         }
 
         $remaining -= $chunk;

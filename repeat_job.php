@@ -34,11 +34,16 @@ if (!$texts) {
     exit(0);
 }
 
-$mention = implode("", buildTargetMentions([[
+// Edit 13: real text_mention entities (see buildMentions). A
+// username-only target (user_id 0) is mentioned as "@username"
+// text, which Telegram links on its own.
+$built = buildMentions([[
     "user_id" => $userId,
     "username" => $username,
     "first_name" => $firstName,
-]]));
+]]);
+$mentionText = $built["text"];
+$mentionEntities = $built["entities"];
 
 $operationLock = acquireLongOperationLock();
 if ($operationLock === false) {
@@ -86,18 +91,15 @@ while ($remaining > 0) {
         $row = $texts[$textIndex % $textCount];
         $textIndex++;
 
-        $data = [
-            "chat_id" => $chatId,
-            "text" => $row["text"] . "\n" . $mention,
-            "parse_mode" => "HTML",
-            "disable_web_page_preview" => true,
-        ];
-
-        if ($sender === null) {
-            bot("sendMessage", $data);
-        } else {
-            botWithToken($sender["token"], "sendMessage", $data);
+        $msgText = $row["text"] . ($mentionText !== "" ? "\n" . $mentionText : "");
+        $msgEntities = [];
+        if (!empty($mentionEntities)) {
+            $e = $mentionEntities[0];
+            $e["offset"] = utf16Len($row["text"] . "\n");
+            $msgEntities = [$e];
         }
+
+        sendTaggedMessage($sender, $chatId, $msgText, $msgEntities);
     }
 
     $remaining -= $chunk;

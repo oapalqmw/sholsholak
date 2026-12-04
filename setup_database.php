@@ -411,5 +411,98 @@ CREATE TABLE IF NOT EXISTS processed_updates(
 // Speeds up periodic cleanup of the webhook deduplication table.
 $db->exec("CREATE INDEX IF NOT EXISTS idx_processed_updates_processed_at ON processed_updates(processed_at)");
 
+
+
+/*
+====================
+KNOWN USERS (Edit 13)
+====================
+
+Every user the bot ever sees — anyone who /start's it, sends a
+dot-command in a group, gets replied to, or opens the mini app —
+is remembered here (id + username + first name). @username
+resolution checks this table FIRST, before asking Telegram, so
+adding someone the bot has already met never fails.
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS known_users(
+
+    user_id INTEGER PRIMARY KEY,
+
+    username TEXT,
+
+    first_name TEXT,
+
+    last_seen INTEGER
+
+)
+");
+
+
+
+/*
+====================
+PENDING ADMINS / OWNERS / ENEMIES (Edit 13)
+====================
+
+A @username the bot has NEVER seen anywhere cannot be resolved
+to a numeric id — Telegram's getChat only finds users the bot
+already knows. Instead of erroring ("کاربر پیدا نشد"), the
+username itself is stored here. The moment that user talks to
+the bot (any message, any dot-command, or opening the mini app)
+their real id is known and the pending row is migrated to the
+real table automatically — so the add NEVER fails and the role
+works from the very first message they send.
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS pending_admins(
+
+    username TEXT PRIMARY KEY,
+
+    added_by INTEGER,
+
+    created_at INTEGER
+
+)
+");
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS pending_owners(
+
+    username TEXT PRIMARY KEY,
+
+    added_by INTEGER,
+
+    created_at INTEGER
+
+)
+");
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS pending_enemies(
+
+    username TEXT PRIMARY KEY,
+
+    added_by INTEGER,
+
+    created_at INTEGER
+
+)
+");
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS pending_spam_targets(
+
+    username TEXT PRIMARY KEY,
+
+    added_by INTEGER,
+
+    created_at INTEGER
+
+)
+");
+
 echo "Database schema is ready.\n";
 ?>

@@ -286,6 +286,121 @@ function entitiesToHtmlFallback($text, $entities){
 
 /*
 ====================
+EDIT 13 — REAL TELEGRAM MENTIONS (text_mention)
+====================
+
+How Telegram itself tags someone: when you type @ + a name in a
+group and tap the account, the client inserts a text_mention
+ENTITY — the visible name carries the user object (id). That is
+the blue, tappable, notifying mention. A tg://user?id= link is
+only a link: it does not notify and it is not a real mention.
+
+So id-based targets are now sent as text_mention entities
+(offsets/lengths in UTF-16 code units, like Telegram), with a
+plain-text retry if Telegram ever rejects the entity.
+@username targets need no entity at all — Telegram links the
+@text itself, whatever the username is; the bot must NOT
+validate it first (a short @id like @moki, or an @id the bot
+has never seen, is still sent verbatim and Telegram decides).
+*/
+
+function utf16Len($s)
+{
+    // UTF-16BE has no BOM, so bytes/2 == code units exactly.
+    $u16 = mb_convert_encoding((string)$s, "UTF-16BE", "UTF-8");
+    return (int)(strlen($u16) / 2);
+}
+
+function textMentionEntity($userId, $displayName, $offset)
+{
+    return [
+        "type" => "text_mention",
+        "offset" => (int)$offset,
+        "length" => utf16Len($displayName),
+        "user" => [
+            "id" => (int)$userId,
+            "first_name" => $displayName,
+        ],
+    ];
+}
+
+/*
+Builds the visible mention text + entities for a list of targets
+(rows with user_id / username / first_name, e.g. spam targets).
+- A target with an id -> display name (first_name, or "کاربر")
+  as a text_mention entity (the real Telegram mention).
+- A username-only target (no id yet) -> plain "@username" text,
+  which Telegram links on its own.
+Returns ["text" => "Name1\nName2", "entities" => [...]].
+*/
+function buildMentions($targets)
+{
+    $parts = [];
+    $entities = [];
+    $pos = 0; // UTF-16 offset of the next name
+    foreach ($targets as $target) {
+        $uid = (int)($target["user_id"] ?? 0);
+        $username = ltrim(trim($target["username"] ?? ""), "@");
+        $firstName = trim($target["first_name"] ?? "");
+        if ($uid > 0) {
+            $display = $firstName !== "" ? $firstName : "کاربر";
+            $parts[] = $display;
+            $entities[] = textMentionEntity($uid, $display, $pos);
+            $pos += utf16Len($display) + 1; // +1 for the "\n" separator
+        } elseif ($username !== "") {
+            $display = "@" . $username;
+            $parts[] = $display;
+            $pos += utf16Len($display) + 1;
+        }
+        // No id and no username: nothing to mention.
+    }
+    return ["text" => implode("\n", $parts), "entities" => $entities];
+}
+
+/*
+Sends a message that may carry text_mention entities.
+$sender: null = main bot, otherwise a relay token row.
+With entities: NO parse_mode (the two cannot be combined) —
+the text is sent plain and the entities do the tagging. If
+Telegram rejects the entities for any reason, the same text is
+retried plain (the tag degrades to a name, but the message
+still lands — a failed send is never silent).
+Without entities: parse_mode HTML as before (for @username text
+mentions and legacy formatting).
+*/
+function sendTaggedMessage($sender, $chatId, $text, $entities = [], $replyTo = null)
+{
+    $base = [
+        "chat_id" => $chatId,
+        "text" => $text,
+        "disable_web_page_preview" => true,
+    ];
+    if ($replyTo !== null) {
+        $base["reply_to_message_id"] = (int)$replyTo;
+    }
+    $call = function ($data) use ($sender) {
+        return $sender === null
+            ? bot("sendMessage", $data)
+            : botWithToken($sender["token"], "sendMessage", $data);
+    };
+    if (!empty($entities)) {
+        $data = $base;
+        $data["entities"] = json_encode($entities, JSON_UNESCAPED_UNICODE);
+        $res = $call($data);
+        if (!empty($res["ok"])) {
+            return $res;
+        }
+        // Fallback: same text, no entities.
+        return $call($base);
+    }
+    $data = $base;
+    $data["parse_mode"] = "HTML";
+    return $call($data);
+}
+
+
+/*
+====================
 MESSAGE SUBSTRING -> HTML
 ====================
 
@@ -458,10 +573,17 @@ function getTelegramUser($target)
     ====================  
     */  
   
-    if (is_numeric($target)) {  
-  
-        $result = bot("getChat", [  
-            "chat_id" => $target  
+    if (is_numeric($target)) {
+
+        // Anyone the bot has already met is remembered in
+        // known_users — no Telegram call needed at all.
+        $known = findKnownUser($target);
+        if ($known) {
+            return $known;
+        }
+
+        $result = bot("getChat", [
+            "chat_id" => $target
         ]);  
   
         if (  
@@ -490,8 +612,16 @@ function getTelegramUser($target)
     ====================  
     */  
   
-    $username = ltrim($target, "@");  
-  
+    $username = ltrim($target, "@");
+
+    // known_users first: anyone the bot has ever seen (a /start,
+    // a dot-command, a reply, the mini app) resolves instantly,
+    // even when getChat would fail for them.
+    $known = findKnownUser("@" . $username);
+    if ($known) {
+        return $known;
+    }
+
     /*
     اول از دیتابیس خودمان پیدا کن — همه‌ی جدول‌هایی که کاربر
     ممکنه توشون ثبت شده باشه، نه فقط دشمن‌ها (قبلاً فقط enemies
@@ -576,6 +706,254 @@ function getTelegramUser($target)
     return false;
 }  
   
+/*
+====================
+EDIT 13 — KNOWN USERS + PENDING-BY-USERNAME
+====================
+
+Two ideas, both about never failing on a user the bot has not
+seen yet:
+
+1) known_users — every user the bot ever meets (any /start, any
+dot-command in a group, any reply, any mini-app open) is
+remembered here with id + username + first name. getTelegramUser
+checks this table FIRST, so @username resolution works for
+everyone the bot has already met, with zero Telegram calls.
+
+2) pending_* — a @username the bot has NEVER seen anywhere
+cannot be resolved to a numeric id (Telegram's getChat only
+finds users the bot already knows). Instead of erroring
+("کاربر پیدا نشد"), the username itself is stored. The moment
+that user talks to the bot (any message, any dot-command, or
+opening the mini app) their real id is known and the pending
+row is migrated to the real table automatically — so the add
+NEVER fails and the role works from the very first message
+they send. migratePendingUser() runs on every webhook update
+(index.php) and on every mini-app "me" call (miniapp/api.php).
+*/
+
+function findKnownUser($target)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    try {
+        if (is_numeric($target)) {
+            $stmt = $db->prepare("SELECT user_id AS id, username, first_name FROM known_users WHERE user_id = ? LIMIT 1");
+            $stmt->execute([(int)$target]);
+        } else {
+            $username = ltrim(trim((string)$target), "@");
+            if ($username === "") {
+                return false;
+            }
+            $stmt = $db->prepare("SELECT user_id AS id, username, first_name FROM known_users WHERE LOWER(username) = LOWER(?) LIMIT 1");
+            $stmt->execute([$username]);
+        }
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: false;
+    } catch (Exception $e) {
+        // Table does not exist yet (DB created before the migration).
+        return false;
+    }
+}
+
+function rememberUser($from)
+{
+    global $db;
+    if (!is_array($from) || empty($from["id"]) || !isset($db)) {
+        return;
+    }
+    try {
+        $stmt = $db->prepare("INSERT OR REPLACE INTO known_users (user_id, username, first_name, last_seen) VALUES (?, ?, ?, ?)");
+        $stmt->execute([
+            (int)$from["id"],
+            ltrim(trim($from["username"] ?? ""), "@"),
+            trim($from["first_name"] ?? ""),
+            time(),
+        ]);
+    } catch (Exception $e) {
+        // Table does not exist yet — ignore.
+    }
+}
+
+function pendingTableFor($kind)
+{
+    return [
+        "admin" => "pending_admins",
+        "owner" => "pending_owners",
+        "enemy" => "pending_enemies",
+        "spam" => "pending_spam_targets",
+    ][$kind] ?? null;
+}
+
+function addPendingUser($kind, $username, $addedBy)
+{
+    global $db;
+    $table = pendingTableFor($kind);
+    if ($table === null || !isset($db)) {
+        return false;
+    }
+    $username = ltrim(trim((string)$username), "@");
+    if ($username === "") {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("INSERT OR IGNORE INTO $table (username, added_by, created_at) VALUES (?, ?, ?)");
+        $stmt->execute([$username, (int)$addedBy, time()]);
+        return $stmt->rowCount() > 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function pendingUserExists($kind, $username)
+{
+    global $db;
+    $table = pendingTableFor($kind);
+    if ($table === null || !isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("SELECT 1 FROM $table WHERE LOWER(username) = LOWER(?) LIMIT 1");
+        $stmt->execute([ltrim(trim((string)$username), "@")]);
+        return (bool)$stmt->fetchColumn();
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function removePendingUser($kind, $username)
+{
+    global $db;
+    $table = pendingTableFor($kind);
+    if ($table === null || !isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("DELETE FROM $table WHERE LOWER(username) = LOWER(?)");
+        return $stmt->execute([ltrim(trim((string)$username), "@")]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function getPendingUsers($kind)
+{
+    global $db;
+    $table = pendingTableFor($kind);
+    if ($table === null || !isset($db)) {
+        return [];
+    }
+    try {
+        $stmt = $db->query("SELECT username, added_by, created_at FROM $table ORDER BY created_at ASC");
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return [];
+    }
+}
+
+/*
+If this user was added by @username while the bot had never seen
+them, their pending row is migrated to the real table now that
+their id is known (their message carries id + username + name).
+Returns the list of kinds migrated ("admin"/"owner"/"enemy").
+*/
+function migratePendingUser($from)
+{
+    global $db;
+    $migrated = [];
+    if (!is_array($from) || empty($from["id"]) || empty($from["username"])) {
+        return $migrated;
+    }
+    $uid = (int)$from["id"];
+    $username = ltrim(trim($from["username"]), "@");
+    $firstName = trim($from["first_name"] ?? "Unknown");
+    // Pending spam targets migrate into spam_targets the same way.
+    if (pendingUserExists("spam", $username)) {
+        $addedBy = 0;
+        try {
+            $stmt = $db->prepare("SELECT added_by FROM pending_spam_targets WHERE LOWER(username) = LOWER(?) LIMIT 1");
+            $stmt->execute([$username]);
+            $addedBy = (int)($stmt->fetchColumn() ?: 0);
+        } catch (Exception $e) {
+        }
+        if (!getSpamTarget($uid)) {
+            addSpamTarget($uid, $username, $firstName, $addedBy);
+        }
+        removePendingUser("spam", $username);
+        $migrated[] = "spam";
+    }
+    foreach (["admin" => "adminExists", "owner" => "ownerExists", "enemy" => "enemyExists"] as $kind => $existsFn) {
+        if (!pendingUserExists($kind, $username)) {
+            continue;
+        }
+        $addedBy = 0;
+        try {
+            $table = pendingTableFor($kind);
+            $stmt = $db->prepare("SELECT added_by FROM $table WHERE LOWER(username) = LOWER(?) LIMIT 1");
+            $stmt->execute([$username]);
+            $addedBy = (int)($stmt->fetchColumn() ?: 0);
+        } catch (Exception $e) {
+        }
+        if (!$existsFn($uid)) {
+            if ($kind === "admin") {
+                addAdmin($uid, $username, $firstName, $addedBy);
+            } elseif ($kind === "owner") {
+                addOwner($uid, $username, $firstName, $addedBy);
+            } else {
+                addEnemy($uid, $username, $firstName, $addedBy);
+            }
+        }
+        removePendingUser($kind, $username);
+        $migrated[] = $kind;
+    }
+    return $migrated;
+}
+
+/*
+Resolves "@username" / "username" / "123456789" into a target the
+caller can ALWAYS use — it returns false only for empty input:
+- numeric id -> ["kind" => "id", ...] (getTelegramUser already
+  falls back to a synthetic user, so a numeric id never fails)
+- "@123456789" (an id written with @) -> kind "id" too
+- @username that resolves anywhere -> kind "id" with the real id
+- @username that resolves NOWHERE -> ["kind" => "username", ...]
+  — the caller stores it as pending instead of erroring.
+*/
+function resolveTargetUser($input)
+{
+    $raw = trim((string)$input);
+    if ($raw === "") {
+        return false;
+    }
+    if (str_starts_with($raw, "@")) {
+        $name = ltrim($raw, "@");
+        if ($name === "") {
+            return false;
+        }
+        if (ctype_digit($name)) {
+            $u = getTelegramUser($name);
+            return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "کاربر"];
+        }
+        $u = getTelegramUser("@" . $name);
+        if ($u) {
+            return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "Unknown"];
+        }
+        return ["kind" => "username", "id" => 0, "username" => $name, "first_name" => ""];
+    }
+    if (is_numeric($raw)) {
+        $u = getTelegramUser($raw);
+        return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "کاربر"];
+    }
+    // Bare username without @.
+    $u = getTelegramUser("@" . $raw);
+    if ($u) {
+        return ["kind" => "id", "id" => (int)$u["id"], "username" => $u["username"] ?? "", "first_name" => $u["first_name"] ?? "Unknown"];
+    }
+    return ["kind" => "username", "id" => 0, "username" => $raw, "first_name" => ""];
+}
+
 function getEnemies()  
 {  
     global $db;  
@@ -2260,12 +2638,25 @@ function getPermissionScope($callerId)
             $a["permissions"] = getAdminPermissions((int)$a["user_id"]);
             $out["admins"][] = $a;
         }
+        // Pending-by-username rows (Edit 13): shown with a pending
+        // badge; their permission toggles appear after migration.
+        foreach (getPendingUsers("owner") as $po) {
+            $out["owners"][] = ["user_id" => 0, "username" => $po["username"], "first_name" => "", "pending" => true, "permissions" => getAdminPermissions(0)];
+        }
+        foreach (getPendingUsers("admin") as $pa) {
+            $out["admins"][] = ["user_id" => 0, "username" => $pa["username"], "first_name" => "", "pending" => true, "permissions" => getAdminPermissions(0)];
+        }
         return $out;
     }
     foreach (getAdmins() as $a) {
         if ((int)($a["added_by"] ?? 0) !== $callerId) continue;
         $a["permissions"] = getAdminPermissions((int)$a["user_id"]);
         $out["admins"][] = $a;
+    }
+    // An added owner sees only the pending admins THEY added.
+    foreach (getPendingUsers("admin") as $pa) {
+        if ((int)($pa["added_by"] ?? 0) !== $callerId) continue;
+        $out["admins"][] = ["user_id" => 0, "username" => $pa["username"], "first_name" => "", "pending" => true, "permissions" => getAdminPermissions(0)];
     }
     return $out;
 }
@@ -2449,41 +2840,9 @@ Shared by the webhook self-trigger (index.php) and cron_spam.php.
 ====================
 */
 
-function buildTargetMentions($targets)
-{
-    // One clickable mention per target, exactly like Telegram builds
-    // it when you @ someone: username shown as @username, or the
-    // first name when there is no username, both linking tg://user?id=.
-    $mentions = [];
-
-    foreach ($targets as $target) {
-        $user_id    = (int)($target["user_id"] ?? 0);
-        $username   = ltrim(trim($target["username"] ?? ""), "@");
-        $first_name = trim($target["first_name"] ?? "");
-
-        if ($user_id <= 0) {
-            continue;
-        }
-
-        $first_name_esc = htmlspecialchars($first_name, ENT_QUOTES | ENT_HTML5, "UTF-8");
-        $username_esc   = htmlspecialchars($username,   ENT_QUOTES | ENT_HTML5, "UTF-8");
-
-        if ($username !== "") {
-            $display = "@" . $username_esc;
-        } elseif ($first_name !== "") {
-            $display = $first_name_esc;
-        } else {
-            $display = "User";
-        }
-
-        $mentions[] =
-            '<a href="tg://user?id=' . $user_id . '">'
-            . $display
-            . '</a>';
-    }
-
-    return $mentions;
-}
+// NOTE (Edit 13): the old tg://user?id= builder lived here. It is
+// gone — buildMentions() (near entitiesToHtml) builds real
+// text_mention entities instead. See runScheduledSpam() below.
 
 
 
@@ -2519,14 +2878,25 @@ function runScheduledSpam()
         return false;
     }
 
-    $targets = getSpamTargets();
+    // getAllSpamTargets includes pending-by-username rows, mentioned
+    // as "@username" text until their id is known.
+    $targets = getAllSpamTargets();
     if (!$targets) {
         return false;
     }
 
-    $mentions = buildTargetMentions($targets);
-    if (!$mentions) {
+    $built = buildMentions($targets);
+    if ($built["text"] === "") {
         return false;
+    }
+    // Shift the mention entities past the enemy text + blank line.
+    $mentionEntities = $built["entities"];
+    if (!empty($mentionEntities)) {
+        $shift = utf16Len($text . "\n\n");
+        foreach ($mentionEntities as &$e) {
+            $e["offset"] += $shift;
+        }
+        unset($e);
     }
 
     // Target chat: the scheduler's own chat_id first, spam_settings
@@ -2550,7 +2920,7 @@ function runScheduledSpam()
     // second webhook tick cannot send the same scheduled message twice.
     updateSchedulerLastSend();
 
-    $finalText = $text . "\n\n" . implode("\n", $mentions);
+    $finalText = $text . "\n\n" . $built["text"];
 
     // Rotate the sender across the main bot + relay token bots,
     // exactly like .spam: each scheduled firing goes out from the
@@ -2562,16 +2932,7 @@ function runScheduledSpam()
     $senderIndex = ((int)($scheduler["send_count"] ?? 0)) % count($senders);
     $sender = $senders[$senderIndex];
 
-    $data = [
-        "chat_id" => $chat_id,
-        "text" => $finalText,
-        "parse_mode" => "HTML",
-        "disable_web_page_preview" => true
-    ];
-
-    $result = ($sender === null)
-        ? bot("sendMessage", $data)
-        : botWithToken($sender["token"], "sendMessage", $data);
+    $result = sendTaggedMessage($sender, $chat_id, $finalText, $mentionEntities);
 
     if (!empty($result["ok"])) {
         // Advance the rotation only when the send landed.
@@ -2714,6 +3075,26 @@ function addSpamTarget(
 }  
   
   
+/*
+All spam targets: the real rows plus pending-by-username rows
+(user_id 0, mentioned as "@username" text until their id is
+known — buildMentions handles those).
+*/
+function getAllSpamTargets()
+{
+    $all = getSpamTargets();
+    foreach (getPendingUsers("spam") as $p) {
+        $all[] = [
+            "id" => 0,
+            "user_id" => 0,
+            "username" => $p["username"],
+            "first_name" => "",
+            "pending" => true,
+        ];
+    }
+    return $all;
+}
+
 function getSpamTargets()  
 {  
     global $db;  

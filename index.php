@@ -52,6 +52,31 @@ if ($shouldCleanupUpdates) {
     $db->exec("DELETE FROM processed_updates WHERE processed_at < " . (time() - 604800));
 }
 
+// Edit 13 — remember everyone the bot meets (known_users) and
+// migrate pending-by-username rows now that their real id is
+// known. Runs BEFORE the fast-path gate and the permission gate,
+// so a pending admin/owner/enemy is already a real one by the
+// time any gate or handler checks them.
+$updateFrom = null;
+foreach (["message", "edited_message", "callback_query"] as $updKey) {
+    if (is_array($update[$updKey] ?? null) && !empty($update[$updKey]["from"]["id"])) {
+        $updateFrom = $update[$updKey]["from"];
+        break;
+    }
+}
+if ($updateFrom !== null) {
+    rememberUser($updateFrom);
+    migratePendingUser($updateFrom);
+    // Also remember people the bot learns about second-hand:
+    // the user being replied to, and new group members.
+    if (is_array($update["message"]["reply_to_message"]["from"] ?? null)) {
+        rememberUser($update["message"]["reply_to_message"]["from"]);
+    }
+    foreach ($update["message"]["new_chat_members"] ?? [] as $nm) {
+        rememberUser($nm);
+    }
+}
+
 // Scheduled spam self-trigger: no external cron needed. Exits after one
 // cheap SELECT unless the scheduler is enabled and its delay has passed.
 runScheduledSpam();
