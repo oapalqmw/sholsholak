@@ -2141,8 +2141,8 @@ switch($data){
 
         $delay -= 10;
 
-        if($delay < 60){
-            $delay = 60;
+        if($delay < 10){
+            $delay = 10;
         }
 
         setSchedulerDelay($delay);
@@ -2185,8 +2185,8 @@ switch($data){
 
         $delay -= 60;
 
-        if($delay < 60){
-            $delay = 60;
+        if($delay < 10){
+            $delay = 10;
         }
 
         setSchedulerDelay($delay);

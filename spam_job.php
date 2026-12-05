@@ -21,7 +21,10 @@ Modes (same as .spam):
   savedtext — extra_b64 is the saved enemy text.
 
 Usage:
-  php spam_job.php <chat_id> <reply_to|0> <count> <text_b64> <mode> <extra_b64> <commander_id> <use_html>
+  php spam_job.php <chat_id> <reply_to|0> <count> <text_b64> <mode> <extra_b64> <commander_id> <use_html> [op_msg_id]
+  op_msg_id: the "operation started" notice's message id — the job
+  edits THAT message with the result when it ends (and the edit
+  drops the Cancel button), instead of sending a second message.
 */
 
 if ($argc < 9) {
@@ -49,6 +52,7 @@ if ($extra === false) {
 }
 $commanderId = (int)$argv[7];
 $useHtml = (int)$argv[8] === 1;
+$opMsgId = isset($argv[9]) ? (int)$argv[9] : 0;
 
 // The single text for text/savedtext mode, or the saved-texts
 // cycle when no text was given (mini app spam with an empty field).
@@ -205,8 +209,25 @@ if ($commanderId > 0) {
     } elseif ($mode === "savedtext") {
         $modeLabel = "\n📝 متن ذخیره‌شده";
     }
-    bot("sendMessage", [
-        "chat_id" => $commanderId,
-        "text" => "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):{$modeLabel}\n" . implode("\n", $reportLines),
-    ]);
+    $reportText = "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):{$modeLabel}\n" . implode("\n", $reportLines);
+    // Edit 18: when the spam ends WITHOUT Cancel, the very
+    // "started" notice is edited into the result — no second
+    // message, and the edit drops the Cancel button. When it was
+    // cancelled, the notice (already edited to "لغو شد" by the
+    // callback) is overwritten with the partial result.
+    if (isLongOperationStopRequested()) {
+        $reportText = "⛔ عملیات لغو شد.\n" . $reportText;
+    }
+    if ($opMsgId > 0) {
+        bot("editMessageText", [
+            "chat_id" => $commanderId,
+            "message_id" => $opMsgId,
+            "text" => $reportText,
+        ]);
+    } else {
+        bot("sendMessage", [
+            "chat_id" => $commanderId,
+            "text" => $reportText,
+        ]);
+    }
 }

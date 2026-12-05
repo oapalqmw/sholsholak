@@ -2400,22 +2400,11 @@ if(
     } elseif ($sendMode === "savedtext") {
         $jobExtra = $savedText;
     }
-    $job = __DIR__ . "/spam_job.php";
-    $cmd = "nohup php " . escapeshellarg($job)
-        . " " . escapeshellarg((string)$chat_id)
-        . " " . escapeshellarg((string)($replyTo ?? 0))
-        . " " . escapeshellarg((string)$count)
-        . " " . escapeshellarg(base64_encode($jobText))
-        . " " . escapeshellarg($sendMode)
-        . " " . escapeshellarg(base64_encode($jobExtra))
-        . " " . escapeshellarg((string)$commanderId)
-        . " " . escapeshellarg($useHtml ? "1" : "0")
-        . " > /dev/null 2>&1 &";
-    shell_exec($cmd);
-
     // The commander gets the "started" notice in their private chat
-    // with the red Cancel button (the job's own report arrives there
-    // too when it finishes).
+    // with the red Cancel button FIRST — the job needs that
+    // message's id so it can edit it with the result when it ends
+    // (Edit 18: no second report message, the Cancel button goes
+    // away with the edit).
     $modeLabel = "";
     if ($sendMode === "sticker") {
         $modeLabel = "🎭 استیکر {$mediaNum}";
@@ -2427,7 +2416,21 @@ if(
     if ($enemyMode) {
         $modeLabel = ($modeLabel !== "" ? $modeLabel . " — " : "") . "🎯 دشمن";
     }
-    sendOpStarted($commanderId, "اسپم", $count, $modeLabel);
+    $opMsgId = sendOpStarted($commanderId, "اسپم", $count, $modeLabel);
+
+    $job = __DIR__ . "/spam_job.php";
+    $cmd = "nohup php " . escapeshellarg($job)
+        . " " . escapeshellarg((string)$chat_id)
+        . " " . escapeshellarg((string)($replyTo ?? 0))
+        . " " . escapeshellarg((string)$count)
+        . " " . escapeshellarg(base64_encode($jobText))
+        . " " . escapeshellarg($sendMode)
+        . " " . escapeshellarg(base64_encode($jobExtra))
+        . " " . escapeshellarg((string)$commanderId)
+        . " " . escapeshellarg($useHtml ? "1" : "0")
+        . " " . escapeshellarg((string)$opMsgId)
+        . " > /dev/null 2>&1 &";
+    shell_exec($cmd);
 
     return;
 }
@@ -2522,6 +2525,8 @@ if(
     releaseLongOperationLock($probeLock);
 
     $enemyFrom = $message["reply_to_message"]["from"];
+    $opMsgId = sendOpStarted($commanderId, "تکرار دشمن", $count, "برای " . ($enemyFrom["first_name"] ?? "دشمن"));
+
     $job = __DIR__ . "/repeat_job.php";
     $cmd = "nohup php " . escapeshellarg($job)
         . " " . escapeshellarg((string)$chat_id)
@@ -2532,10 +2537,9 @@ if(
         . " " . escapeshellarg((string)((int)$message["reply_to_message"]["message_id"]))
         . " " . escapeshellarg((string)$commanderId)
         . " " . escapeshellarg("1")
+        . " " . escapeshellarg((string)$opMsgId)
         . " > /dev/null 2>&1 &";
     shell_exec($cmd);
-
-    sendOpStarted($commanderId, "تکرار دشمن", $count, "برای " . ($enemyFrom["first_name"] ?? "دشمن"));
 
     return;
 }
@@ -2723,6 +2727,8 @@ if (
         $jobUserId = (int)($targetUser["id"] ?? 0);
         $jobFirstName = $display;
     }
+    $opMsgId = sendOpStarted($commanderId, "تکرار", $count, "برای " . $mentionText);
+
     $job = __DIR__ . "/repeat_job.php";
     $cmd = "nohup php " . escapeshellarg($job)
         . " " . escapeshellarg((string)$chat_id)
@@ -2733,10 +2739,9 @@ if (
         . " " . escapeshellarg((string)($repeatReplyTo ?? 0))
         . " " . escapeshellarg((string)$commanderId)
         . " " . escapeshellarg("0")
+        . " " . escapeshellarg((string)$opMsgId)
         . " > /dev/null 2>&1 &";
     shell_exec($cmd);
-
-    sendOpStarted($commanderId, "تکرار", $count, "برای " . $mentionText);
 
     return;
 }

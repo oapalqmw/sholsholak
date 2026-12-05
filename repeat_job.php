@@ -15,7 +15,10 @@ chat + commander in 5-message turns (1s between turns),
 honouring .stop / Cancel via the operation lock.
 
 Usage:
-  php repeat_job.php <chat_id> <user_id> <username> <first_name> <count> [reply_to] [commander_id] [random]
+  php repeat_job.php <chat_id> <user_id> <username> <first_name> <count> [reply_to] [commander_id] [random] [op_msg_id]
+  op_msg_id: the "operation started" notice's message id — the job
+  edits THAT message with the result when it ends (and the edit
+  drops the Cancel button).
   reply_to:    message id to reply to (0 = none).
   commander_id: who started it — their muted bots never send.
   random:      1 = pick a random saved text per message (.تکرار دشمن
@@ -40,6 +43,7 @@ $count = min(max((int)$argv[5], 5), 1000);
 $replyTo = isset($argv[6]) && (int)$argv[6] > 0 ? (int)$argv[6] : null;
 $commanderId = isset($argv[7]) ? (int)$argv[7] : 0;
 $random = isset($argv[8]) && (int)$argv[8] === 1;
+$opMsgId = isset($argv[9]) ? (int)$argv[9] : 0;
 
 $texts = getEnemyTexts();
 if (!$texts) {
@@ -123,3 +127,22 @@ while ($remaining > 0) {
 }
 
 releaseLongOperationLock($operationLock);
+
+// Edit 18: when the repeat ends, the very "started" notice is
+// edited into the result — no second message, and the edit drops
+// the Cancel button. (Without an op message id there is no
+// notice to edit, so — as before — nothing is sent.)
+if ($commanderId > 0 && $opMsgId > 0) {
+    $sent = $count - $remaining;
+    $kind = $random ? "تکرار دشمن" : "تکرار";
+    if (isLongOperationStopRequested()) {
+        $doneText = "⛔ عملیات لغو شد — {$kind}: {$sent} از {$count} بار برای {$mentionText}";
+    } else {
+        $doneText = "✅ {$kind} تمام شد: {$sent} از {$count} بار برای {$mentionText}";
+    }
+    bot("editMessageText", [
+        "chat_id" => $commanderId,
+        "message_id" => $opMsgId,
+        "text" => $doneText,
+    ]);
+}

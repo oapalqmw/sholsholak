@@ -1612,8 +1612,12 @@ function getGroupsList($viewerId)
         if ($isHidden && !$isMain) {
             continue;
         }
-        // Refresh member count when stale.
-        if ((time() - (int)($r["updated_at"] ?? 0)) > 3600) {
+        // Refresh member count when stale — or when it is 0
+        // (unknown). A 0 must never sit there for hours: a new
+        // group is recorded with 0, and updated_at refreshes on
+        // every message, so the 1h rule alone never fired in an
+        // active group.
+        if ((int)($r["member_count"] ?? 0) === 0 || (time() - (int)($r["updated_at"] ?? 0)) > 3600) {
             $chat = bot("getChat", ["chat_id" => $cid]);
             if (!empty($chat["ok"]) && !empty($chat["result"]["id"])) {
                 $cnt = bot("getChatMemberCount", ["chat_id" => $cid]);
@@ -1685,6 +1689,17 @@ function setUserAttacker($userId, $botId, $allowed)
     }
 }
 
+// Edit 18: true when a bot is muted for a user (user_attackers
+// row with allowed = 0). No row means allowed — muting is
+// opt-in, never the default. The main bot uses this in index.php
+// to ignore a muted person's commands entirely.
+function isBotMutedForUser($userId, $botId)
+{
+    $rows = getUserAttackerRows($userId);
+    $botId = (int)$botId;
+    return array_key_exists($botId, $rows) && $rows[$botId] === false;
+}
+
 // The "operation started" notice (Edit 17): when spam / repeat /
 // replay starts, the commander gets a private message with the
 // details and a glassy red Cancel button. The button's callback
@@ -1698,7 +1713,7 @@ function sendOpStarted($userId, $kindLabel, $count, $detail = "")
     if ($detail !== "") {
         $text .= "\n" . $detail;
     }
-    return bot("sendMessage", [
+    $res = bot("sendMessage", [
         "chat_id" => (int)$userId,
         "text" => $text,
         "reply_markup" => json_encode([
@@ -1707,6 +1722,10 @@ function sendOpStarted($userId, $kindLabel, $count, $detail = "")
             ]],
         ]),
     ]);
+    // The caller passes this id to the detached job, which edits
+    // this very message with the final result (and drops the
+    // Cancel button) when the operation ends.
+    return (int)($res["result"]["message_id"] ?? 0);
 }
 
 // sendDocument needs a multipart upload (the JSON bot() helper
@@ -3409,9 +3428,9 @@ function runScheduledSpam()
         return false;
     }
 
-    $delay = (int)($scheduler["delay"] ?? 60);
-    if ($delay < 60) {
-        $delay = 60;
+    $delay = (int)($scheduler["delay"] ?? 10);
+    if ($delay < 10) {
+        $delay = 10;
     }
 
     $lastSend = (int)($scheduler["last_send"] ?? 0);
@@ -3421,23 +3440,27 @@ function runScheduledSpam()
 
     // getAllSpamTargets includes pending-by-username rows, mentioned
     // as "@username" text until their id is known.
+    // Edit 18: no targets no longer blocks the scheduler — the
+    // text alone goes out. (A target that exists but builds to
+    // no mention text still blocks, as before.)
     $targets = getAllSpamTargets();
-    if (!$targets) {
-        return false;
-    }
-
-    $built = buildMentions($targets);
-    if ($built["text"] === "") {
-        return false;
-    }
-    // Shift the mention entities past the enemy text + blank line.
-    $mentionEntities = $built["entities"];
-    if (!empty($mentionEntities)) {
-        $shift = utf16Len($text . "\n\n");
-        foreach ($mentionEntities as &$e) {
-            $e["offset"] += $shift;
+    $mentionEntities = [];
+    $finalText = $text;
+    if ($targets) {
+        $built = buildMentions($targets);
+        if ($built["text"] === "") {
+            return false;
         }
-        unset($e);
+        // Shift the mention entities past the enemy text + blank line.
+        $mentionEntities = $built["entities"];
+        if (!empty($mentionEntities)) {
+            $shift = utf16Len($text . "\n\n");
+            foreach ($mentionEntities as &$e) {
+                $e["offset"] += $shift;
+            }
+            unset($e);
+        }
+        $finalText = $text . "\n\n" . $built["text"];
     }
 
     // Target chat: the scheduler's own chat_id first, spam_settings
@@ -3460,8 +3483,6 @@ function runScheduledSpam()
     // Claim this slot BEFORE sending, so a concurrent cron run or a
     // second webhook tick cannot send the same scheduled message twice.
     updateSchedulerLastSend();
-
-    $finalText = $text . "\n\n" . $built["text"];
 
     // Rotate the sender across the active attackers for this group
     // (Edit 17: a bot muted in the group never sends the scheduled

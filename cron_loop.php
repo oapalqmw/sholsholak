@@ -11,16 +11,18 @@ How it runs:
   - ensureCronLoop() (functions.php) spawns this file detached from the
     webhook (index.php) on the first request after a (re)deploy.
   - It calls runScheduledSpam() every CRON_LOOP_INTERVAL seconds
-    (default 60). That function is a cheap no-op unless the scheduler
-    is enabled, has a text and targets, and its delay has passed — so
-    the loop costs nothing while idle.
+    (default 10 — the scheduler delay can go down to 10s now, so
+    the loop must tick at least that fast in quiet groups). That
+    function is a cheap no-op unless the scheduler is enabled, has
+    a text, and its delay has passed — so the loop costs nothing
+    while idle.
   - On container restart the PID goes stale and the next webhook
     request respawns the loop. The webhook self-trigger in index.php
     is the backstop: it fires the scheduler whenever any message
     arrives, even if the loop is momentarily down.
 
 CRON_LOOP_INTERVAL env (seconds, min 5) is for tests; production
-uses the default 60.
+uses the default 10.
 */
 
 require_once __DIR__ . "/config.php";
@@ -28,7 +30,7 @@ require_once __DIR__ . "/database.php";
 require_once __DIR__ . "/security.php";
 require_once __DIR__ . "/functions.php";
 
-$interval = (int)(getenv("CRON_LOOP_INTERVAL") ?: 60);
+$interval = (int)(getenv("CRON_LOOP_INTERVAL") ?: 10);
 if ($interval < 5) {
     $interval = 5;
 }

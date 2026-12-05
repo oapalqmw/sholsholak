@@ -187,6 +187,14 @@ if (!$skipHandlers) {
     if (is_array($permMsg) && empty($permMsg["from"]["is_bot"])) {
         $permText = trim($permMsg["text"] ?? "");
         $permUser = (int)($permMsg["from"]["id"] ?? 0);
+        // Edit 18: the main attacker muted for this person answers
+        // NONE of their messages — not even .panel or /start. (The
+        // per-user mute used to only filter spam/repeat senders, so
+        // a muted main bot still answered .panel.) Callbacks are
+        // NOT gated here — Cancel must keep working.
+        if ($permUser > 0 && isAdmin($permUser) && isBotMutedForUser($permUser, (int)BOT_ID)) {
+            $skipHandlers = true;
+        }
         if ($permText !== "" && $permText[0] === "." && isAdmin($permUser)) {
             if (!enforceCommandPermission($permText, $permUser, (int)($permMsg["chat"]["id"] ?? 0))) {
                 $skipHandlers = true;
