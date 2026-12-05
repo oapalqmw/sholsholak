@@ -445,6 +445,11 @@ switch ($action) {
         }
         // Detached job: same 5-message rotation as .تکرار, does not
         // block the API response.
+        // The commander gets the "started" notice in their private
+        // chat with the red Cancel button FIRST — the job needs its
+        // message id to edit it with the result when it ends.
+        $targetLabel = $target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? "");
+        $opMsgId = sendOpStarted($uid, "تکرار", $count, "برای " . $targetLabel);
         $job = __DIR__ . "/../repeat_job.php";
         $cmd = "nohup php " . escapeshellarg($job)
             . " " . escapeshellarg((string)$chatId)
@@ -455,12 +460,9 @@ switch ($action) {
             . " " . escapeshellarg("0")
             . " " . escapeshellarg((string)$uid)
             . " " . escapeshellarg("0")
+            . " " . escapeshellarg((string)$opMsgId)
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
-        // The commander gets the "started" notice in their private
-        // chat with the red Cancel button.
-        $targetLabel = $target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? "");
-        sendOpStarted($uid, "تکرار", $count, "برای " . $targetLabel);
         $msg = "تکرار شروع شد: " . $count . " بار برای " . $targetLabel;
         if ($groupRaw !== "") {
             $msg .= " (گروه: " . $chatId . ")";
@@ -499,6 +501,11 @@ switch ($action) {
         }
         // Detached job: same 5-message rotation as .spam, does not
         // block the API response.
+        // The commander gets the "started" notice in their private
+        // chat with the red Cancel button FIRST — the job needs its
+        // message id to edit it with the result when it ends.
+        $spamDetail = !empty($parsed["message_id"]) ? "ریپلای روی پیام " . $parsed["message_id"] : "";
+        $opMsgId = sendOpStarted($uid, "اسپم", $count, $spamDetail);
         $job = __DIR__ . "/../spam_job.php";
         $cmd = "nohup php " . escapeshellarg($job)
             . " " . escapeshellarg((string)$chatId)
@@ -509,12 +516,9 @@ switch ($action) {
             . " " . escapeshellarg(base64_encode(""))
             . " " . escapeshellarg((string)$uid)
             . " " . escapeshellarg("0")
+            . " " . escapeshellarg((string)$opMsgId)
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
-        // The commander gets the "started" notice in their private
-        // chat with the red Cancel button.
-        $spamDetail = !empty($parsed["message_id"]) ? "ریپلای روی پیام " . $parsed["message_id"] : "";
-        sendOpStarted($uid, "اسپم", $count, $spamDetail);
         $msg = "اسپم شروع شد: " . $count . " پیام";
         if (!empty($parsed["message_id"])) {
             $msg .= " (ریپلای روی پیام " . $parsed["message_id"] . ")";

@@ -143,8 +143,12 @@ if (!$allowed) {
 }
 
 // Primary source: the user's (or bot's) profile photos.
+// Take the LARGEST size (last in the array — up to 640px), not
+// the smallest: the 160px one upscaled into the 96px profile
+// modal looked soft.
 $photos = bot("getUserProfilePhotos", ["user_id" => $targetId, "limit" => 1]);
-$fileId = $photos["result"]["photos"][0][0]["file_id"] ?? null;
+$sizes = $photos["result"]["photos"][0] ?? [];
+$fileId = $sizes ? ($sizes[count($sizes) - 1]["file_id"] ?? null) : null;
 if ($fileId) {
     photoServeFileId($fileId);
 }
