@@ -152,14 +152,16 @@ SEND REPLY
 parse_mode=HTML می‌فرستیم.
 */
 
-// Rotate the reply across the main bot + relay token bots, exactly
-// like .spam: enemy message 1 answered by the main bot, message 2 by
-// relay 1, message 3 by relay 2, then back to the main bot. The
-// rotation key is reply_count, which is bumped on every attempt below,
-// so a failed send does not stick the rotation on one bot.
-$senders = [null];
-foreach (getBotTokens() as $relayToken) {
-    $senders[] = $relayToken;
+// Rotate the reply across the active attackers for this group
+// (Edit 17: a bot muted in the group never replies there).
+// Exactly like .spam: enemy message 1 answered by the main bot,
+// message 2 by relay 1, message 3 by relay 2, then back to the
+// main bot. The rotation key is reply_count, which is bumped on
+// every attempt below, so a failed send does not stick the
+// rotation on one bot.
+$senders = getActiveSenders($chat_id);
+if (!$senders) {
+    return;
 }
 $senderIndex = ((int)($enemy["reply_count"] ?? 0)) % count($senders);
 $sender = $senders[$senderIndex];

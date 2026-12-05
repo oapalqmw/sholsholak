@@ -21,6 +21,73 @@ $chat_id = $callback["message"]["chat"]["id"];
 $message_id = $callback["message"]["message_id"];  
   
   
+/*
+====================
+CANCEL A RUNNING OPERATION (Edit 17)
+====================
+
+The red Cancel button under the "operation started" notice
+(spam / repeat / replay). It only sets the stop flag — the
+detached job checks it every turn and stops at the next safe
+point. This callback is answered by its own webhook request,
+which is never blocked by the job, so Cancel works even while
+a 1000-message spam is running (the old inline loops used to
+block the webhook, which is exactly why Cancel could never
+answer before).
+*/
+
+if ($data == "cancel_op") {
+
+    requestLongOperationStop();
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"⛔ Cancelled"
+    ]);
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "text"=>"⛔ عملیات لغو شد."
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+CANCEL A TEXT-FILE IMPORT (Edit 17)
+====================
+
+The red Cancel button under the "please send the file" notice.
+Drops the pending-import state so a later document is ignored.
+*/
+
+if ($data == "cancel_import") {
+
+    global $db;
+    try {
+        $stmt = $db->prepare("DELETE FROM pending_imports WHERE user_id = ?");
+        $stmt->execute([(int)($callback["from"]["id"] ?? 0)]);
+    } catch (Exception $e) {
+    }
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"⛔ Cancelled"
+    ]);
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "text"=>"⛔ بارگذاری فایل لغو شد."
+    ]);
+
+    return;
+}
+
+
 /*  
 ====================  
 CLOSE PANEL  

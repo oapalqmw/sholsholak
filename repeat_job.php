@@ -1,20 +1,29 @@
 <?php
 /*
 ====================
-TEROR REPEAT JOB (mini app)
+TEROR REPEAT JOB (mini app + dot-command)
 ====================
 
-Detached worker spawned by miniapp/api.php action "repeat".
+Detached worker spawned by miniapp/api.php action "repeat" and by
+the .تکرار / .تکرار دشمن dot-commands (Edit 17 — the commands no
+longer loop inside the webhook, so the webhook stays free to
+answer the red Cancel button while the job sends).
+
 Same behaviour as the .تکرار dot-command: tags a user N times
-with the saved TEXTS, rotating main + relay bots in 5-message
-turns (1s between turns), honouring .stop via the operation lock.
+with the saved TEXTS, rotating the ACTIVE attackers for that
+chat + commander in 5-message turns (1s between turns),
+honouring .stop / Cancel via the operation lock.
 
 Usage:
-  php repeat_job.php <chat_id> <user_id> <username> <first_name> <count>
+  php repeat_job.php <chat_id> <user_id> <username> <first_name> <count> [reply_to] [commander_id] [random]
+  reply_to:    message id to reply to (0 = none).
+  commander_id: who started it — their muted bots never send.
+  random:      1 = pick a random saved text per message (.تکرار دشمن
+               behaviour), 0 = cycle the texts in order (.تکرار).
 */
 
 if ($argc < 6) {
-    fwrite(STDERR, "usage: repeat_job.php <chat_id> <user_id> <username> <first_name> <count>\n");
+    fwrite(STDERR, "usage: repeat_job.php <chat_id> <user_id> <username> <first_name> <count> [reply_to] [commander_id] [random]\n");
     exit(1);
 }
 
@@ -28,6 +37,9 @@ $userId = (int)$argv[2];
 $username = trim($argv[3]);
 $firstName = trim($argv[4]) !== "" ? trim($argv[4]) : "Unknown";
 $count = min(max((int)$argv[5], 5), 1000);
+$replyTo = isset($argv[6]) && (int)$argv[6] > 0 ? (int)$argv[6] : null;
+$commanderId = isset($argv[7]) ? (int)$argv[7] : 0;
+$random = isset($argv[8]) && (int)$argv[8] === 1;
 
 $texts = getEnemyTexts();
 if (!$texts) {
@@ -47,17 +59,19 @@ $mentionEntities = $built["entities"];
 
 $operationLock = acquireLongOperationLock();
 if ($operationLock === false) {
-    // Another long operation is running; the mini app already told
+    // Another long operation is running; the caller already told
     // the user the repeat started, so just skip quietly.
     exit(0);
 }
 clearLongOperationStop();
 
-// Rotation across main + relay bots, exactly like .spam / .تکرار:
+// Rotation across the ACTIVE attackers for this chat + commander
+// (Edit 17: muted bots never send), exactly like .spam / .تکرار:
 // 5-message turns, cycling senders in order, 1s between turns.
-$senders = [null];
-foreach (getBotTokens() as $relayToken) {
-    $senders[] = $relayToken;
+$senders = getActiveSenders($chatId, $commanderId > 0 ? $commanderId : null);
+if (!$senders) {
+    releaseLongOperationLock($operationLock);
+    exit(0);
 }
 
 $remaining = $count;
@@ -88,8 +102,10 @@ while ($remaining > 0) {
             break 2;
         }
 
-        $row = $texts[$textIndex % $textCount];
-        $textIndex++;
+        $row = $random ? $texts[array_rand($texts)] : $texts[$textIndex % $textCount];
+        if (!$random) {
+            $textIndex++;
+        }
 
         $msgText = $row["text"] . ($mentionText !== "" ? "\n" . $mentionText : "");
         $msgEntities = [];
@@ -99,7 +115,7 @@ while ($remaining > 0) {
             $msgEntities = [$e];
         }
 
-        sendTaggedMessage($sender, $chatId, $msgText, $msgEntities);
+        sendTaggedMessage($sender, $chatId, $msgText, $msgEntities, $replyTo);
     }
 
     $remaining -= $chunk;

@@ -1357,6 +1357,397 @@ function setUserSettings($userId, $lang, $theme, $bg)
     } catch (Exception $e) {
         return false;
     }
+}
+
+/*
+====================
+EDIT 17 — GROUPS / ATTACKER SWITCHES / OP NOTICES
+====================
+*/
+
+// The main bot's own info (cached per request). getMe is one extra
+// API call per request at most — only used when a display list is
+// actually built (Groups section, attacker toggles).
+function getMainBotInfo()
+{
+    static $info = null;
+    if ($info !== null) {
+        return $info;
+    }
+    $info = ["bot_id" => (int)BOT_ID, "username" => "", "first_name" => "اصلی"];
+    $me = bot("getMe");
+    if (!empty($me["ok"]) && !empty($me["result"]["id"])) {
+        $info["username"] = $me["result"]["username"] ?? "";
+        $info["first_name"] = $me["result"]["first_name"] ?? "اصلی";
+    }
+    return $info;
+}
+
+// Display list of every attacker: the main bot first, then the
+// enabled relay tokens in add order. Each row: bot_id, username,
+// first_name, label ("اتکر اصلی" / "اتکر 1".."اتکر N"). The Groups
+// section and the per-user attacker toggles show the same chips.
+function getBotDisplayList()
+{
+    $list = [];
+    $main = getMainBotInfo();
+    $main["label"] = "اتکر اصلی";
+    $list[] = $main;
+    $i = 1;
+    foreach (getBotTokens() as $tk) {
+        $list[] = [
+            "bot_id" => (int)($tk["bot_id"] ?? 0),
+            "username" => $tk["bot_username"] ?? "",
+            "first_name" => $tk["bot_username"] ?? ("Bot " . ($tk["bot_id"] ?? "")),
+            "label" => "اتکر " . $i,
+        ];
+        $i++;
+    }
+    return $list;
+}
+
+// The senders for a chat, after the Edit 17 switches:
+// - a bot muted in this group (group_attackers active=0) never sends there
+// - a bot muted for this user (user_attackers allowed=0) never answers them
+// No row anywhere = included. Returns [null, tokenRow, ...] in the
+// usual rotation order; an empty array means nothing may send.
+function getActiveSenders($chatId, $userId = null)
+{
+    global $db;
+    $chatId = (int)$chatId;
+    $mutedGroups = [];
+    $mutedUsers = [];
+    if (isset($db)) {
+        try {
+            $stmt = $db->prepare("SELECT bot_id FROM group_attackers WHERE chat_id = ? AND active = 0");
+            $stmt->execute([$chatId]);
+            $mutedGroups = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+            if ($userId !== null) {
+                $stmt = $db->prepare("SELECT bot_id FROM user_attackers WHERE user_id = ? AND allowed = 0");
+                $stmt->execute([(int)$userId]);
+                $mutedUsers = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+            }
+        } catch (Exception $e) {
+        }
+    }
+    $muted = array_map("intval", array_merge($mutedGroups, $mutedUsers));
+    $senders = [];
+    if (!in_array((int)BOT_ID, $muted, true)) {
+        $senders[] = null;
+    }
+    foreach (getBotTokens() as $tk) {
+        if (!in_array((int)($tk["bot_id"] ?? 0), $muted, true)) {
+            $senders[] = $tk;
+        }
+    }
+    return $senders;
+}
+
+// Remember a group/supergroup the bot sees, so the mini app can
+// list "the groups the attacker has joined". Called for every
+// update's chat (index.php), before the gates.
+function recordKnownChat($chat)
+{
+    global $db;
+    if (!isset($db) || !is_array($chat)) {
+        return;
+    }
+    $type = $chat["type"] ?? "";
+    if ($type !== "group" && $type !== "supergroup") {
+        return;
+    }
+    $id = (int)($chat["id"] ?? 0);
+    if ($id === 0) {
+        return;
+    }
+    try {
+        $stmt = $db->prepare("INSERT INTO known_chats (chat_id, title, type, username, member_count, updated_at) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, type = excluded.type, username = excluded.username, updated_at = excluded.updated_at");
+        $stmt->execute([$id, $chat["title"] ?? "", $type, $chat["username"] ?? "", time()]);
+    } catch (Exception $e) {
+    }
+}
+
+function forgetKnownChat($chatId)
+{
+    global $db;
+    if (!isset($db)) {
+        return;
+    }
+    try {
+        $stmt = $db->prepare("DELETE FROM known_chats WHERE chat_id = ?");
+        $stmt->execute([(int)$chatId]);
+    } catch (Exception $e) {
+    }
+}
+
+function getGroupAttackerRows($chatId)
+{
+    global $db;
+    $rows = [];
+    if (isset($db)) {
+        try {
+            $stmt = $db->prepare("SELECT bot_id, active, joined, checked_at FROM group_attackers WHERE chat_id = ?");
+            $stmt->execute([(int)$chatId]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $rows[(int)$r["bot_id"]] = $r;
+            }
+        } catch (Exception $e) {
+        }
+    }
+    return $rows;
+}
+
+function setGroupAttacker($chatId, $botId, $active)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("INSERT INTO group_attackers (chat_id, bot_id, active, joined, checked_at) VALUES (?, ?, ?, 1, ?) ON CONFLICT(chat_id, bot_id) DO UPDATE SET active = excluded.active");
+        return $stmt->execute([(int)$chatId, (int)$botId, $active ? 1 : 0, time()]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// Asks Telegram whether a bot is a member of a chat (via the MAIN
+// bot token — getChatMember works for any user id when the main
+// bot is in the chat). Caches the answer in group_attackers for
+// up to an hour so the Groups list does not hammer the API.
+function checkBotJoined($chatId, $botId)
+{
+    global $db;
+    $chatId = (int)$chatId;
+    $botId = (int)$botId;
+    $rows = getGroupAttackerRows($chatId);
+    $row = $rows[$botId] ?? null;
+    if ($row && (time() - (int)($row["checked_at"] ?? 0)) < 3600) {
+        return (int)($row["joined"] ?? 1) === 1;
+    }
+    $res = bot("getChatMember", ["chat_id" => $chatId, "user_id" => $botId]);
+    $joined = !empty($res["ok"]) && in_array($res["result"]["status"] ?? "", ["creator", "administrator", "member", "restricted"], true);
+    if (isset($db)) {
+        try {
+            $stmt = $db->prepare("INSERT INTO group_attackers (chat_id, bot_id, active, joined, checked_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT(chat_id, bot_id) DO UPDATE SET joined = excluded.joined, checked_at = excluded.checked_at");
+            $stmt->execute([$chatId, $botId, $joined ? 1 : 0, time()]);
+        } catch (Exception $e) {
+        }
+    }
+    return $joined;
+}
+
+function hideGroup($chatId, $by)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("INSERT OR REPLACE INTO hidden_groups (chat_id, hidden_by, hidden_at) VALUES (?, ?, ?)");
+        return $stmt->execute([(int)$chatId, (int)$by, time()]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function unhideGroup($chatId)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("DELETE FROM hidden_groups WHERE chat_id = ?");
+        return $stmt->execute([(int)$chatId]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function isGroupHidden($chatId)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("SELECT 1 FROM hidden_groups WHERE chat_id = ? LIMIT 1");
+        $stmt->execute([(int)$chatId]);
+        return (bool)$stmt->fetchColumn();
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// Full group list for the mini app Groups section / repeat picker.
+// Each group: chat_id, title, username, member_count, hidden,
+// attackers: [{bot_id, label, name, active, joined}].
+// Member counts refresh (getChat + getChatMemberCount) when the
+// stored value is older than an hour. Hidden groups are only
+// included for the main owner.
+function getGroupsList($viewerId)
+{
+    global $db;
+    $out = [];
+    if (!isset($db)) {
+        return $out;
+    }
+    $hidden = [];
+    try {
+        $hidden = $db->query("SELECT chat_id FROM hidden_groups")->fetchAll(PDO::FETCH_COLUMN) ?: [];
+    } catch (Exception $e) {
+    }
+    $hidden = array_map("intval", $hidden);
+    $isMain = isMainOwner($viewerId);
+    try {
+        $rows = $db->query("SELECT * FROM known_chats ORDER BY updated_at DESC")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    } catch (Exception $e) {
+        $rows = [];
+    }
+    $bots = getBotDisplayList();
+    foreach ($rows as $r) {
+        $cid = (int)$r["chat_id"];
+        $isHidden = in_array($cid, $hidden, true);
+        if ($isHidden && !$isMain) {
+            continue;
+        }
+        // Refresh member count when stale.
+        if ((time() - (int)($r["updated_at"] ?? 0)) > 3600) {
+            $chat = bot("getChat", ["chat_id" => $cid]);
+            if (!empty($chat["ok"]) && !empty($chat["result"]["id"])) {
+                $cnt = bot("getChatMemberCount", ["chat_id" => $cid]);
+                $members = (int)($cnt["result"] ?? 0);
+                try {
+                    $stmt = $db->prepare("UPDATE known_chats SET title = ?, username = ?, member_count = ?, updated_at = ? WHERE chat_id = ?");
+                    $stmt->execute([$chat["result"]["title"] ?? $r["title"], $chat["result"]["username"] ?? $r["username"], $members, time(), $cid]);
+                } catch (Exception $e) {
+                }
+                $r["title"] = $chat["result"]["title"] ?? $r["title"];
+                $r["username"] = $chat["result"]["username"] ?? $r["username"];
+                $r["member_count"] = $members;
+            }
+        }
+        $arows = getGroupAttackerRows($cid);
+        $attackers = [];
+        foreach ($bots as $b) {
+            $bid = (int)$b["bot_id"];
+            $row = $arows[$bid] ?? null;
+            $joined = $row ? (int)($row["joined"] ?? 1) === 1 : checkBotJoined($cid, $bid);
+            $attackers[] = [
+                "bot_id" => $bid,
+                "label" => $b["label"],
+                "name" => $b["first_name"] . ($b["username"] ? " @" . $b["username"] : ""),
+                "active" => $row ? (int)($row["active"] ?? 1) === 1 : true,
+                "joined" => $joined,
+            ];
+        }
+        $out[] = [
+            "chat_id" => $cid,
+            "title" => $r["title"] ?? "",
+            "username" => $r["username"] ?? "",
+            "member_count" => (int)($r["member_count"] ?? 0),
+            "hidden" => $isHidden,
+            "attackers" => $attackers,
+        ];
+    }
+    return $out;
+}
+
+function getUserAttackerRows($userId)
+{
+    global $db;
+    $rows = [];
+    if (isset($db)) {
+        try {
+            $stmt = $db->prepare("SELECT bot_id, allowed FROM user_attackers WHERE user_id = ?");
+            $stmt->execute([(int)$userId]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $rows[(int)$r["bot_id"]] = (int)$r["allowed"] === 1;
+            }
+        } catch (Exception $e) {
+        }
+    }
+    return $rows;
+}
+
+function setUserAttacker($userId, $botId, $allowed)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("INSERT INTO user_attackers (user_id, bot_id, allowed) VALUES (?, ?, ?) ON CONFLICT(user_id, bot_id) DO UPDATE SET allowed = excluded.allowed");
+        return $stmt->execute([(int)$userId, (int)$botId, $allowed ? 1 : 0]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// The "operation started" notice (Edit 17): when spam / repeat /
+// replay starts, the commander gets a private message with the
+// details and a glassy red Cancel button. The button's callback
+// ("cancel_op") only sets the stop flag — the job checks it every
+// turn — so it works even while a detached job is sending: the
+// webhook is never blocked, because the job runs in its own
+// process and the webhook only answers callbacks.
+function sendOpStarted($userId, $kindLabel, $count, $detail = "")
+{
+    $text = "🚀 " . $kindLabel . " شروع شد: " . $count . " پیام";
+    if ($detail !== "") {
+        $text .= "\n" . $detail;
+    }
+    return bot("sendMessage", [
+        "chat_id" => (int)$userId,
+        "text" => $text,
+        "reply_markup" => json_encode([
+            "inline_keyboard" => [[
+                ["text" => "Cancel", "callback_data" => "cancel_op", "style" => "danger"],
+            ]],
+        ]),
+    ]);
+}
+
+// sendDocument needs a multipart upload (the JSON bot() helper
+// cannot carry a file). Uploads a local file to a chat.
+function botSendDocument($chatId, $filePath, $filename, $caption = "")
+{
+    if (!is_file($filePath)) {
+        return ["ok" => false, "error_code" => 0, "description" => "file not found"];
+    }
+    $url = "https://api.telegram.org/bot" . TOKEN . "/sendDocument";
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, [
+        "chat_id" => (int)$chatId,
+        "caption" => $caption,
+        "document" => new CURLFile($filePath, "text/plain", $filename),
+    ]);
+    $raw = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    $decoded = json_decode($raw ?: "", true);
+    if (is_array($decoded)) {
+        return $decoded;
+    }
+    return ["ok" => false, "error_code" => $code, "description" => "no response from Telegram"];
+}
+
+// The export file for the Texts section: every saved text on its
+// own line, so the file can be re-imported line by line.
+function buildTextsExport()
+{
+    $lines = [];
+    foreach (getEnemyTexts() as $t) {
+        $txt = trim($t["text"] ?? "");
+        if ($txt !== "") {
+            $lines[] = $txt;
+        }
+    }
+    return implode("\n", $lines);
 }  
   
   
@@ -3072,12 +3463,13 @@ function runScheduledSpam()
 
     $finalText = $text . "\n\n" . $built["text"];
 
-    // Rotate the sender across the main bot + relay token bots,
-    // exactly like .spam: each scheduled firing goes out from the
-    // next bot in turn, so every relay bot takes part.
-    $senders = [null];
-    foreach (getBotTokens() as $relayToken) {
-        $senders[] = $relayToken;
+    // Rotate the sender across the active attackers for this group
+    // (Edit 17: a bot muted in the group never sends the scheduled
+    // spam there), exactly like .spam: each scheduled firing goes
+    // out from the next bot in turn, so every relay bot takes part.
+    $senders = getActiveSenders($chat_id);
+    if (!$senders) {
+        return false;
     }
     $senderIndex = ((int)($scheduler["send_count"] ?? 0)) % count($senders);
     $sender = $senders[$senderIndex];

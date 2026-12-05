@@ -2372,167 +2372,62 @@ if(
     ====================
     */
 
-    $operationLock = acquireLongOperationLock();
-    if($operationLock === false){
+    // Edit 17 — detached job: the spam no longer loops inside the
+    // webhook (php -S is single-threaded, so a running .spam used to
+    // block EVERYTHING, including the Cancel button). The job runs
+    // in its own process and checks the stop flag every turn; the
+    // webhook stays free to answer callbacks.
+    $commanderId = (int)($message["from"]["id"] ?? 0);
+    $activeSenders = getActiveSenders($chat_id, $commanderId);
+    if (!$activeSenders) {
+        adminMessage($chat_id, "❌ همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن.");
+        return;
+    }
+    $probeLock = acquireLongOperationLock();
+    if ($probeLock === false) {
         adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
         return;
     }
-    clearLongOperationStop();
+    releaseLongOperationLock($probeLock);
 
-    // Rotation: the total $count messages are split into 5-message
-    // turns, cycling through the main bot + relay token bots in order.
-    $senders = [null];
-    foreach (getBotTokens() as $relayToken) {
-        $senders[] = $relayToken;
+    // Job payload: the text (or HTML when mentions were extracted),
+    // the mode, and the mode payload (sticker/gif file_id or the
+    // saved text).
+    $jobText = ($sendMode === "text") ? $spamFinal : "";
+    $jobExtra = "";
+    if ($sendMode === "sticker" || $sendMode === "gif") {
+        $jobExtra = (string)$mediaFileId;
+    } elseif ($sendMode === "savedtext") {
+        $jobExtra = $savedText;
     }
+    $job = __DIR__ . "/spam_job.php";
+    $cmd = "nohup php " . escapeshellarg($job)
+        . " " . escapeshellarg((string)$chat_id)
+        . " " . escapeshellarg((string)($replyTo ?? 0))
+        . " " . escapeshellarg((string)$count)
+        . " " . escapeshellarg(base64_encode($jobText))
+        . " " . escapeshellarg($sendMode)
+        . " " . escapeshellarg(base64_encode($jobExtra))
+        . " " . escapeshellarg((string)$commanderId)
+        . " " . escapeshellarg($useHtml ? "1" : "0")
+        . " > /dev/null 2>&1 &";
+    shell_exec($cmd);
 
-    $senderNames = ["🤖 اصلی"];
-    foreach (array_slice($senders, 1) as $relayToken) {
-        $senderNames[] = !empty($relayToken["bot_username"])
-            ? "@" . $relayToken["bot_username"]
-            : ("bot " . $relayToken["bot_id"]);
-    }
-
-    $sentPerSender = array_fill(0, count($senders), 0);
-    $sendErrors = array_fill(0, count($senders), "");
-    $remaining = $count;
-    $turn = 0;
-
-    while ($remaining > 0) {
-
-        if (isLongOperationStopRequested()) {
-            break;
-        }
-
-        $chunk = min(5, $remaining);
-        $senderIndex = $turn % count($senders);
-        $sender = $senders[$senderIndex];
-
-        if ($turn > 0) {
-            sleep(1);
-            if (isLongOperationStopRequested()) {
-                break;
-            }
-        }
-
-        for ($i = 0; $i < $chunk; $i++) {
-
-            if (isLongOperationStopRequested()) {
-                break 2;
-            }
-
-            if ($sendMode === "sticker") {
-                $sendMethod = "sendSticker";
-                $data = [
-                    "chat_id" => $chat_id,
-                    "sticker" => $mediaFileId,
-                    "reply_to_message_id" => $replyTo
-                ];
-            } elseif ($sendMode === "gif") {
-                $sendMethod = "sendAnimation";
-                $data = [
-                    "chat_id" => $chat_id,
-                    "animation" => $mediaFileId,
-                    "reply_to_message_id" => $replyTo
-                ];
-            } elseif ($sendMode === "savedtext") {
-                $sendMethod = "sendMessage";
-                $data = [
-                    "chat_id" => $chat_id,
-                    "text" => $savedText,
-                    "parse_mode" => "HTML",
-                    "disable_web_page_preview" => true,
-                    "reply_to_message_id" => $replyTo
-                ];
-            } else {
-                $sendMethod = "sendMessage";
-                $data = [
-                    "chat_id" => $chat_id,
-                    "text" => $spamFinal
-                ];
-
-                if ($useHtml) {
-                    $data["parse_mode"]              = "HTML";
-                    $data["disable_web_page_preview"] = true;
-                }
-
-                if ($replyTo !== null) {
-                    $data["reply_to_message_id"] = $replyTo;
-                }
-            }
-
-            // One retry on Telegram flood control (429): wait out the
-            // retry_after Telegram asks for, then resend the same message.
-            $sendResult = null;
-            for ($attempt = 0; $attempt < 2; $attempt++) {
-                $sendResult = ($sender === null)
-                    ? bot($sendMethod, $data)
-                    : botWithToken($sender["token"], $sendMethod, $data);
-
-                if (!empty($sendResult["ok"])) {
-                    break;
-                }
-
-                $wait = (int)($sendResult["parameters"]["retry_after"] ?? 0);
-                if (($sendResult["error_code"] ?? 0) === 429 && $wait > 0 && $attempt === 0) {
-                    sleep(min($wait, 30));
-                    continue;
-                }
-                break;
-            }
-
-            if (!empty($sendResult["ok"])) {
-                $sentPerSender[$senderIndex]++;
-            } else {
-                // Keep the last failure reason per sender so the PV
-                // report can say WHY a relay bot sent nothing.
-                $sendErrors[$senderIndex] = $sendResult["description"] ?? "خطای نامشخص";
-            }
-        }
-
-        $remaining -= $chunk;
-        $turn++;
-    }
-
-
-    releaseLongOperationLock($operationLock);
-
-    // The relay report goes to the command user's private chat,
-    // not to the group.
-    $totalSent = array_sum($sentPerSender);
-    $reportLines = [];
-    foreach ($sentPerSender as $idx => $sent) {
-        $line = $senderNames[$idx] . ": " . $sent;
-        if (!empty($sendErrors[$idx])) {
-            $err = $sendErrors[$idx];
-            if (strpos($err, "not a member of the group") !== false) {
-                $err .= " (ربات توی گروه نیست — اددش کن)";
-            } elseif (strpos($err, "bot was kicked") !== false) {
-                $err .= " (ربات از گروه بیرون انداخته شده)";
-            } elseif (strpos($err, "chat not found") !== false) {
-                $err .= " (گروه پیدا نشد)";
-            } elseif (strpos($err, "Unauthorized") !== false) {
-                $err .= " (توکن سوخته — دوباره ست کن)";
-            }
-            $line .= " — ⚠️ " . $err;
-        }
-        $reportLines[] = $line;
-    }
-
+    // The commander gets the "started" notice in their private chat
+    // with the red Cancel button (the job's own report arrives there
+    // too when it finishes).
     $modeLabel = "";
     if ($sendMode === "sticker") {
-        $modeLabel = "\n🎭 استیکر {$mediaNum}";
+        $modeLabel = "🎭 استیکر {$mediaNum}";
     } elseif ($sendMode === "gif") {
-        $modeLabel = "\n🎞️ گیف {$mediaNum}";
+        $modeLabel = "🎞️ گیف {$mediaNum}";
     } elseif ($sendMode === "savedtext") {
-        $modeLabel = "\n📝 متن {$mediaNum}";
+        $modeLabel = "📝 متن {$mediaNum}";
     }
-
-    adminMessage(
-        $message["from"]["id"],
-        "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):{$modeLabel}\n" . implode("\n", $reportLines)
-    );
-
+    if ($enemyMode) {
+        $modeLabel = ($modeLabel !== "" ? $modeLabel . " — " : "") . "🎯 دشمن";
+    }
+    sendOpStarted($commanderId, "اسپم", $count, $modeLabel);
 
     return;
 }
@@ -2609,75 +2504,38 @@ if(
     ====================
     */
 
-    $operationLock = acquireLongOperationLock();
-    if($operationLock === false){
+    // Edit 17 — detached job (same reason as .spam: a synchronous
+    // loop blocks the webhook, so the Cancel button could never
+    // answer while the replay was running). The job picks a RANDOM
+    // saved text per message, exactly like the old inline replay.
+    $commanderId = (int)($message["from"]["id"] ?? 0);
+    $activeSenders = getActiveSenders($chat_id, $commanderId);
+    if (!$activeSenders) {
+        adminMessage($chat_id, "❌ همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن.");
+        return;
+    }
+    $probeLock = acquireLongOperationLock();
+    if ($probeLock === false) {
         adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
         return;
     }
-    clearLongOperationStop();
+    releaseLongOperationLock($probeLock);
 
-        // Rotation across main + relay bots, exactly like .spam:
-    // 5-message turns, cycling senders in order, 1s between turns.
-    $senders = [null];
-    foreach (getBotTokens() as $relayToken) {
-        $senders[] = $relayToken;
-    }
+    $enemyFrom = $message["reply_to_message"]["from"];
+    $job = __DIR__ . "/repeat_job.php";
+    $cmd = "nohup php " . escapeshellarg($job)
+        . " " . escapeshellarg((string)$chat_id)
+        . " " . escapeshellarg((string)((int)($enemyFrom["id"] ?? 0)))
+        . " " . escapeshellarg($enemyFrom["username"] ?? "")
+        . " " . escapeshellarg($enemyFrom["first_name"] ?? "Unknown")
+        . " " . escapeshellarg((string)$count)
+        . " " . escapeshellarg((string)((int)$message["reply_to_message"]["message_id"]))
+        . " " . escapeshellarg((string)$commanderId)
+        . " " . escapeshellarg("1")
+        . " > /dev/null 2>&1 &";
+    shell_exec($cmd);
 
-    $remaining = $count;
-    $turn = 0;
-
-    while ($remaining > 0) {
-
-        if (isLongOperationStopRequested()) {
-            break;
-        }
-
-        $chunk = min(5, $remaining);
-        $senderIndex = $turn % count($senders);
-        $sender = $senders[$senderIndex];
-
-        if ($turn > 0) {
-            sleep(1);
-            if (isLongOperationStopRequested()) {
-                break;
-            }
-        }
-
-        for ($i = 0; $i < $chunk; $i++) {
-
-            if (isLongOperationStopRequested()) {
-                break 2;
-            }
-
-            $replyText = getRandomEnemyText();
-
-            if (!$replyText) {
-                break 2;
-            }
-
-            $data = [
-                "chat_id" => $chat_id,
-                "text" => $replyText,
-                "parse_mode" => "HTML",
-                "disable_web_page_preview" => true,
-                "reply_to_message_id" =>
-                    $message["reply_to_message"]["message_id"]
-            ];
-
-            if ($sender === null) {
-                bot("sendMessage", $data);
-            } else {
-                botWithToken($sender["token"], "sendMessage", $data);
-            }
-        }
-
-        $remaining -= $chunk;
-        $turn++;
-    }
-
-
-
-    releaseLongOperationLock($operationLock);
+    sendOpStarted($commanderId, "تکرار دشمن", $count, "برای " . ($enemyFrom["first_name"] ?? "دشمن"));
 
     return;
 }
@@ -2833,66 +2691,52 @@ if (
         "message_id" => $message_id
     ]);
 
-    $operationLock = acquireLongOperationLock();
-    if ($operationLock === false) {
+    // Edit 17 — detached job (same reason as .spam: a synchronous
+    // loop blocks the webhook, so the Cancel button could never
+    // answer while the repeat was running). The job rebuilds the
+    // same mention from the resolved target (numeric id / reply =
+    // real text_mention, @username-only = plain @text).
+    $commanderId = (int)($message["from"]["id"] ?? 0);
+    $activeSenders = getActiveSenders($chat_id, $commanderId);
+    if (!$activeSenders) {
+        adminMessage($chat_id, "❌ همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن.");
+        return;
+    }
+    $probeLock = acquireLongOperationLock();
+    if ($probeLock === false) {
         adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
         return;
     }
-    clearLongOperationStop();
+    releaseLongOperationLock($probeLock);
 
-    // Rotation across main + relay bots, exactly like .spam.
-    $senders = [null];
-    foreach (getBotTokens() as $relayToken) {
-        $senders[] = $relayToken;
+    // Job target: numeric/reply targets carry the id + display name;
+    // @username-only targets carry user_id 0 + the username.
+    $jobUserId = 0;
+    $jobUsername = "";
+    $jobFirstName = "Unknown";
+    if ($targetTag !== "") {
+        $jobUsername = ltrim($targetTag, "@");
+    } elseif ($targetId !== 0) {
+        $jobUserId = (int)$targetId;
+        $jobFirstName = $display;
+    } else {
+        $jobUserId = (int)($targetUser["id"] ?? 0);
+        $jobFirstName = $display;
     }
+    $job = __DIR__ . "/repeat_job.php";
+    $cmd = "nohup php " . escapeshellarg($job)
+        . " " . escapeshellarg((string)$chat_id)
+        . " " . escapeshellarg((string)$jobUserId)
+        . " " . escapeshellarg($jobUsername)
+        . " " . escapeshellarg($jobFirstName)
+        . " " . escapeshellarg((string)$count)
+        . " " . escapeshellarg((string)($repeatReplyTo ?? 0))
+        . " " . escapeshellarg((string)$commanderId)
+        . " " . escapeshellarg("0")
+        . " > /dev/null 2>&1 &";
+    shell_exec($cmd);
 
-    $remaining = $count;
-    $turn = 0;
-    $textIndex = 0;
-    $textCount = count($texts);
-
-    while ($remaining > 0) {
-
-        if (isLongOperationStopRequested()) {
-            break;
-        }
-
-        $chunk = min(5, $remaining);
-        $senderIndex = $turn % count($senders);
-        $sender = $senders[$senderIndex];
-
-        if ($turn > 0) {
-            sleep(1);
-            if (isLongOperationStopRequested()) {
-                break;
-            }
-        }
-
-        for ($i = 0; $i < $chunk; $i++) {
-
-            if (isLongOperationStopRequested()) {
-                break 2;
-            }
-
-            $row = $texts[$textIndex % $textCount];
-            $textIndex++;
-
-            $msgText = $row["text"] . "\n" . $mentionText;
-            $msgEntities = [];
-            if ($mentionEntity !== null) {
-                $e = $mentionEntity;
-                $e["offset"] = utf16Len($row["text"] . "\n");
-                $msgEntities = [$e];
-            }
-
-            sendTaggedMessage($sender, $chat_id, $msgText, $msgEntities, $repeatReplyTo);
-        }
-
-        $remaining -= $chunk;
-        $turn++;
-    }
-
-    releaseLongOperationLock($operationLock);
+    sendOpStarted($commanderId, "تکرار", $count, "برای " . $mentionText);
 
     return;
 }

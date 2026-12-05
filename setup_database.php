@@ -522,5 +522,100 @@ CREATE TABLE IF NOT EXISTS user_settings(
 )
 ");
 
+/*
+====================
+KNOWN CHATS / GROUPS (Edit 17)
+Every group/supergroup the bot sees (any update whose chat is a
+group) is remembered here with its title + username, so the mini
+app can list "the groups the attacker has joined" with profile
+photo + name + member count. member_count is refreshed lazily
+by the groups list action (getChat + getChatMemberCount) when
+the stored value is older than an hour.
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS known_chats(
+    chat_id INTEGER PRIMARY KEY,
+    title TEXT,
+    type TEXT,
+    username TEXT,
+    member_count INTEGER DEFAULT 0,
+    updated_at INTEGER
+)
+");
+
+/*
+====================
+GROUP ATTACKERS (Edit 17)
+Per-group per-bot switch: which attackers are active in which
+group. No row = active (default open). active=0 means the bot is
+muted in that group and never sends there. joined is a cached
+membership check (1 = the bot is in the group, 0 = not) refreshed
+at most once an hour by the groups list action.
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS group_attackers(
+    chat_id INTEGER,
+    bot_id INTEGER,
+    active INTEGER DEFAULT 1,
+    joined INTEGER DEFAULT 1,
+    checked_at INTEGER DEFAULT 0,
+    PRIMARY KEY(chat_id, bot_id)
+)
+");
+
+/*
+====================
+HIDDEN GROUPS (Edit 17)
+Groups the MAIN owner hid from the owners section. A hidden group
+is not shown in the repeat group picker or the Groups section for
+anyone except the main owner (who can unhide it).
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS hidden_groups(
+    chat_id INTEGER PRIMARY KEY,
+    hidden_by INTEGER,
+    hidden_at INTEGER
+)
+");
+
+/*
+====================
+USER ATTACKERS (Edit 17)
+Per-user per-bot switch: which attackers answer a given owner or
+admin's commands. No row = allowed (default open). allowed=0
+means that attacker never responds to that person's commands.
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS user_attackers(
+    user_id INTEGER,
+    bot_id INTEGER,
+    allowed INTEGER DEFAULT 1,
+    PRIMARY KEY(user_id, bot_id)
+)
+");
+
+/*
+====================
+PENDING TEXT IMPORTS (Edit 17)
+A user who tapped "load text file" in the mini app and is now
+expected to send a .txt document in the bot's private chat.
+====================
+*/
+
+$db->exec("
+CREATE TABLE IF NOT EXISTS pending_imports(
+    user_id INTEGER PRIMARY KEY,
+    created_at INTEGER
+)
+");
+
 echo "Database schema is ready.\n";
 ?>

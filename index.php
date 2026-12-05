@@ -77,6 +77,76 @@ if ($updateFrom !== null) {
     }
 }
 
+// Edit 17 — remember every group the bot sees (known_chats), so
+// the mini app can list the groups the attacker has joined.
+foreach (["message", "edited_message", "callback_query"] as $updKey) {
+    $updChat = $update[$updKey]["chat"] ?? $update[$updKey]["message"]["chat"] ?? null;
+    if (is_array($updChat)) {
+        recordKnownChat($updChat);
+    }
+}
+
+// Edit 17 — text-file import: an admin who tapped "load text
+// file" in the mini app is expected to send a .txt document in
+// the bot's private chat. Each non-empty line becomes a text.
+$docMsg = $update["message"] ?? null;
+if (is_array($docMsg) && !empty($docMsg["document"]) && empty($docMsg["from"]["is_bot"])
+    && (($docMsg["chat"]["type"] ?? "") === "private")) {
+    $docUser = (int)($docMsg["from"]["id"] ?? 0);
+    $pendingImport = false;
+    try {
+        $stmt = $db->prepare("SELECT 1 FROM pending_imports WHERE user_id = ? LIMIT 1");
+        $stmt->execute([$docUser]);
+        $pendingImport = (bool)$stmt->fetchColumn();
+    } catch (Exception $e) {
+    }
+    if ($pendingImport && isAdmin($docUser)) {
+        $fileId = $docMsg["document"]["file_id"] ?? "";
+        $imported = 0;
+        $importErr = "";
+        if ($fileId !== "") {
+            $file = bot("getFile", ["file_id" => $fileId]);
+            $path = $file["result"]["file_path"] ?? "";
+            if ($path !== "") {
+                $ch = curl_init("https://api.telegram.org/file/bot" . TOKEN . "/" . $path);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+                $data = curl_exec($ch);
+                // A failed download (bad file_path / bad token) returns
+                // Telegram's JSON error body — never import that as
+                // text. Only a 200 body is the file.
+                $dlCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                curl_close($ch);
+                if ($data !== false && $data !== "" && $dlCode === 200) {
+                    foreach (preg_split('/\r\n|\r|\n/', $data) as $line) {
+                        $line = trim($line);
+                        if ($line !== "") {
+                            addEnemyText($line);
+                            $imported++;
+                        }
+                    }
+                } else {
+                    $importErr = "فایل خوانده نشد.";
+                }
+            } else {
+                $importErr = "فایل پیدا نشد.";
+            }
+        } else {
+            $importErr = "فایل پیدا نشد.";
+        }
+        try {
+            $stmt = $db->prepare("DELETE FROM pending_imports WHERE user_id = ?");
+            $stmt->execute([$docUser]);
+        } catch (Exception $e) {
+        }
+        if ($imported > 0) {
+            bot("sendMessage", ["chat_id" => $docUser, "text" => "✅ {$imported} متن از فایل اضافه شد."]);
+        } else {
+            bot("sendMessage", ["chat_id" => $docUser, "text" => "❌ متنی از فایل اضافه نشد. " . $importErr]);
+        }
+    }
+}
+
 // Scheduled spam self-trigger: no external cron needed. Exits after one
 // cheap SELECT unless the scheduler is enabled and its delay has passed.
 runScheduledSpam();
