@@ -12,7 +12,8 @@
     --bg:#150826; --bg-rgb:21,8,38;
     --violet:var(--acc-solid); --violet-dark:var(--acc-deep); --violet-light:var(--acc-light);
     --neon:var(--acc-neon); --text:#f3e8ff; --muted:#c4b5fd;
-    --border:rgba(var(--acc),.25); --card:rgba(var(--acc),.1);
+    --border:rgba(var(--acc),.25); --card:rgba(var(--acc),.1); --card-border:rgba(var(--acc),.25);
+    --radius:18px;
     --green:#4ade80; --red:#f87171;
   }
   [data-theme="blue"]{
@@ -182,8 +183,16 @@
   html[lang="en"] body{font-family:'Outfit','Vazirmatn',-apple-system,'Segoe UI',sans-serif}
   html[lang="en"] .section-head h1,html[lang="en"] .cmd-group h2,html[lang="en"] #drawer h2{font-family:'Cinzel Decorative',serif;letter-spacing:.5px}
   html[lang="en"] .hero p,html[lang="en"] .section-head p,html[lang="en"] .cmd-desc,html[lang="en"] .drawer-sub,html[lang="en"] .list-empty,html[lang="en"] .perm-note{text-align:left}
+  html[lang="en"] #drawer{left:0;right:auto;border-left:none;border-right:1px solid rgba(var(--acc),.3);box-shadow:12px 0 40px rgba(0,0,0,.5);transform:translateX(-105%)}
+  html[lang="en"] #drawer.open{transform:none}
+  html[lang="en"] .menu-item{text-align:left}
+  html[lang="en"] .lr-sub{text-align:left}
+  html[lang="en"] .cmd-group h2::after{background:linear-gradient(270deg,rgba(var(--acc),.5),transparent)}
+  html[lang="en"] .manage input,html[lang="en"] .manage textarea{text-align:left}
+  html[lang="en"] .online-dot{right:auto;left:1px}
   .welcome{
     flex:1;min-width:0;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    direction:ltr;unicode-bidi:isolate;
     font-family:'Cinzel Decorative',serif;font-weight:900;font-size:13.5px;letter-spacing:.5px;
     background:linear-gradient(135deg,#ffffff,var(--acc-light));
     -webkit-background-clip:text;background-clip:text;color:transparent;
@@ -273,7 +282,7 @@
   .section-head h1{font-size:24px;font-weight:900}
   .section-head p{
     margin-top:10px;padding:11px 14px;border-radius:14px;
-    color:var(--text);font-size:13.5px;line-height:1.8;
+    color:var(--text);font-size:13.5px;font-weight:800;line-height:1.8;
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
     backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     box-shadow:0 4px 18px rgba(0,0,0,.25);
@@ -297,7 +306,7 @@
   .manage textarea{min-height:90px;resize:vertical}
   .manage .field{margin-bottom:12px}
   .btn-primary{
-    width:100%;margin-top:6px;padding:14px;border:none;border-radius:14px;cursor:pointer;
+    width:100%;margin-top:6px;padding:14px;border:none;border-radius:99px;cursor:pointer;
     font-size:16px;font-weight:800;font-family:inherit;color:#fff;
     background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
     box-shadow:0 6px 22px rgba(var(--acc),.5);
@@ -306,7 +315,7 @@
   .btn-primary:active{transform:scale(.97);filter:brightness(1.15)}
   .btn-primary:disabled{opacity:.5}
   .btn-ghost{
-    width:100%;margin-top:9px;padding:12px;border-radius:14px;cursor:pointer;
+    width:100%;margin-top:9px;padding:12px;border-radius:99px;cursor:pointer;
     font-size:14px;font-weight:700;font-family:inherit;color:var(--muted);
     background:transparent;border:1px solid rgba(255,255,255,.14);
     transition:transform .12s ease;
@@ -338,7 +347,7 @@
   }
   .lr-del:active{transform:scale(.93)}
   .list-empty{
-    color:var(--text);font-size:13px;line-height:1.8;
+    color:var(--text);font-size:13px;font-weight:800;line-height:1.8;
     padding:10px 14px;border-radius:14px;
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
     backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
@@ -377,8 +386,9 @@
   .perm-chip:active{transform:scale(.93)}
   .perm-chip.on{background:rgba(74,222,128,.13);border-color:rgba(74,222,128,.45);color:var(--green)}
   .perm-chip.off{background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.4);color:var(--danger)}
+  .perm-chip.na{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.2);color:var(--muted)}
   .perm-note{
-    font-size:12px;color:var(--text);margin-top:10px;line-height:1.7;
+    font-size:12px;font-weight:800;color:var(--text);margin-top:10px;line-height:1.7;
     padding:10px 14px;border-radius:14px;
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
     backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
@@ -393,7 +403,7 @@
   #overlay.show{opacity:1;visibility:visible}
   #drawer{
     position:fixed;top:0;bottom:0;right:0;z-index:50;width:min(86vw,340px);
-    background:linear-gradient(180deg,#221040,#170a2c);
+    background:linear-gradient(180deg,rgba(var(--acc-deep-rgb),.55),var(--bg));
     border-left:1px solid rgba(var(--acc),.3);
     box-shadow:-12px 0 40px rgba(0,0,0,.5);
     transform:translateX(105%);transition:transform .35s cubic-bezier(.32,.9,.35,1);
@@ -522,7 +532,7 @@
         <p id="secSub"></p>
       </div>
       <div class="cmd-group">
-        <h2>دستورات این بخش</h2>
+        <h2 id="secCmdsTitle">دستورات این بخش</h2>
         <div class="cmd-card" id="secCmds"></div>
       </div>
       <div id="secManage"></div>
@@ -617,7 +627,7 @@
       app_lang: "زبان", app_theme: "تم",
       app_theme_purple: "بنفش", app_theme_blue: "آبی", app_theme_black: "مشکی",
       app_bg: "بک‌گراند", app_bg_current: "فعلی (ترور)", app_bg_prev: "قبلی (فرشته)",
-      app_save: "💾 ذخیره تنظیمات", app_saved: "تنظیمات ذخیره شد — در حال رفرش...",
+      app_save: "💾 ذخیره تنظیمات", app_saved: "تنظیمات ذخیره شد ✅",
       app_note: "تنظیمات برای اکانت تلگرام شما ذخیره می‌شه و هر بار که مینی اپ رو باز می‌کنی اعمال می‌شه.",
       auth_failed: "احراز هویت ناموفق",
       server_conn_err: "خطا در اتصال به سرور", server_conn_sub: "⚠️ خطا در اتصال به سرور — دوباره باز کن",
@@ -639,7 +649,20 @@
       s_system: "سیستم", s_system_sub: "سیستم ربات رو روشن یا خاموش کن.",
       f_user: "یوزرنیم یا آیدی کاربر", f_user_ph: "@username یا 123456789",
       f_target: "یوزرنیم یا آیدی تارگت", f_target_ph: "@username یا 123456789",
-      f_text: "متن", f_text_ph: "متن رو اینجا بنویس..."
+      f_text: "متن", f_text_ph: "متن رو اینجا بنویس...",
+      back: "بازگشت", sec_cmds: "دستورات این بخش",
+      s_groups: "گروه‌ها", s_groups_sub: "گروه‌هایی که اتکر جوینه رو ببین — برای هر گروه مشخص کن کدوم اتکرها فعال باشن، و اگه خواستی همه‌شون از گروه لفت بدن.",
+      groups_note: "فقط مالک‌ها به این بخش دسترسی دارن. روی هر اتکر بزن تا توی اون گروه خاموش یا روشن بشه — سبز یعنی فعال، قرمز یعنی خاموش.",
+      groups_members: "{n} عضو", groups_hide: "🙈 مخفی کردن", groups_unhide: "👁️ نمایش",
+      groups_leave: "🗑️ حذف گروه", groups_leave_confirm: "همه اتکرها از این گروه لفت بدن؟",
+      groups_attackers: "اتکرهای این گروه", groups_not_joined: "توی گروه نیست",
+      groups_hide_title: "👥 گروه‌ها — مخفی کردن",
+      atk_title: "🤖 اتکرهای این شخص",
+      repeat_groups: "👥 گروه‌هایی که اتکر جوینه — بزن تا انتخاب بشه",
+      spam_texts_pick: "📝 یا از متن‌های ذخیره‌شده انتخاب کن:",
+      text_save_file: "💾 سیو فایل تکست", text_load_file: "📥 بارگذاری فایل تکست",
+      text_export_sent: "فایل با {n} متن فرستاده شد 📥",
+      text_import_started: "پیام بارگذاری فایل فرستاده شد — فایل تکست رو توی پیوی ربات بفرست"
     },
     en: {
       loading: "Loading mini app...",
@@ -695,7 +718,7 @@
       app_lang: "Language", app_theme: "Theme",
       app_theme_purple: "Purple", app_theme_blue: "Blue", app_theme_black: "Black",
       app_bg: "Background", app_bg_current: "Current (Terror)", app_bg_prev: "Previous (Angel)",
-      app_save: "💾 Save settings", app_saved: "Settings saved — refreshing...",
+      app_save: "💾 Save settings", app_saved: "Settings saved ✅",
       app_note: "Settings are saved for your Telegram account and apply every time you open the mini app.",
       auth_failed: "Authentication failed",
       server_conn_err: "Could not reach the server", server_conn_sub: "⚠️ Could not reach the server — reopen the app",
@@ -717,7 +740,20 @@
       s_system: "System", s_system_sub: "Turn the bot system on or off.",
       f_user: "Username or user ID", f_user_ph: "@username or 123456789",
       f_target: "Username or target ID", f_target_ph: "@username or 123456789",
-      f_text: "Text", f_text_ph: "Write the text here..."
+      f_text: "Text", f_text_ph: "Write the text here...",
+      back: "Back", sec_cmds: "Commands in this section",
+      s_groups: "Groups", s_groups_sub: "See the groups the attacker joined — choose which attackers are active in each group, or make them all leave.",
+      groups_note: "Only owners can open this section. Tap an attacker to mute or unmute it in that group — green means active, red means muted.",
+      groups_members: "{n} members", groups_hide: "🙈 Hide", groups_unhide: "👁️ Show",
+      groups_leave: "🗑️ Remove group", groups_leave_confirm: "All attackers leave this group?",
+      groups_attackers: "Attackers in this group", groups_not_joined: "Not in group",
+      groups_hide_title: "👥 Groups — hide",
+      atk_title: "🤖 This person's attackers",
+      repeat_groups: "👥 Groups the attacker joined — tap to pick one",
+      spam_texts_pick: "📝 Or pick a saved text:",
+      text_save_file: "💾 Save text file", text_load_file: "📥 Load text file",
+      text_export_sent: "File with {n} texts sent 📥",
+      text_import_started: "Import message sent — send the text file in the bot's private chat"
     }
   };
   function t(k){ var d = I18N[LANG] || I18N.fa; if (d[k] !== undefined) return d[k]; if (I18N.fa[k] !== undefined) return I18N.fa[k]; return k; }
@@ -739,6 +775,9 @@
   };
   var settings = {lang:"fa", theme:"purple", bg:"terror"};
   function bgFileFor(st){ return st.bg === "previous" ? "home-bg.jpg" : THEMES[st.theme].bgFile; }
+  // The old background was different on the two screens: the loader
+  // showed the castle, the home showed the angel. Keep it that way.
+  function loaderFileFor(st){ return st.bg === "previous" ? "loading-bg.jpg" : bgFileFor(st); }
   function applyBackground(st){
     var th = THEMES[st.theme] || THEMES.purple;
     var file = bgFileFor(st);
@@ -746,7 +785,7 @@
     var bgEl = document.querySelector(".bg");
     if (bgEl) bgEl.style.background = grad;
     var ld = $("loader");
-    if (ld) ld.style.background = "linear-gradient(rgba(" + th.bgRgb + ",.38),rgba(" + th.bgRgb + ",.65)), url(\"" + file + "\") center/cover no-repeat";
+    if (ld) ld.style.background = "linear-gradient(rgba(" + th.bgRgb + ",.38),rgba(" + th.bgRgb + ",.65)), url(\"" + loaderFileFor(st) + "\") center/cover no-repeat";
   }
   function applyLang(){
     document.documentElement.lang = LANG === "en" ? "en" : "fa";
@@ -757,6 +796,8 @@
     $("drawerSub").textContent = t("drawer_sub");
     $("drawerClose").textContent = t("close");
     $("pmClose").textContent = t("close");
+    $("backBtn").textContent = (LANG === "en" ? "‹ " : "› ") + t("back");
+    $("secCmdsTitle").textContent = t("sec_cmds");
     buildStrings();
     renderCommands();
     renderProfile();
@@ -798,7 +839,7 @@
       {t:t("g_system"), items:[[".system on",t("g_sys_on")],[".system off",t("g_sys_off")],[".panel",t("g_panel")]]}
     ];
     SECTIONS = [
-      {id:"appearance", icon:"🎨", title:t("app_title"), sub:t("app_sub"), roles:["main_owner","owner","admin"], group:-1, kind:"appearance"},
+      {id:"appearance", icon:"🎨", title:t("app_title"), sub:t("app_sub"), roles:["main_owner","owner","admin","user"], group:-1, kind:"appearance"},
       {id:"owner", icon:"👑", title:t("s_owners"), sub:t("s_owners_sub"), roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:t("s_owners_list"), label:t("f_user"), ph:t("f_user_ph")},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
       {id:"token", icon:"🤖", title:t("s_tokens"), sub:t("s_tokens_sub"), roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:t("s_tokens_list")},
@@ -806,6 +847,7 @@
       {id:"repeat", icon:"🔂", title:t("s_repeat"), sub:t("s_repeat_sub"), roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
       {id:"enemy", icon:"👥", title:t("s_enemies"), sub:t("s_enemies_sub"), roles:["main_owner","owner","admin"], group:5, kind:"person", action:"add_enemy", delAction:"del_enemy", list:"enemies", listTitle:t("s_enemies_list"), label:t("f_user"), ph:t("f_user_ph")},
       {id:"text", icon:"📝", title:t("s_texts"), sub:t("s_texts_sub"), roles:["main_owner","owner","admin"], group:6, kind:"text", action:"add_text", delAction:"del_text", list:"texts", listTitle:t("s_texts_list"), label:t("f_text"), ph:t("f_text_ph")},
+      {id:"groups", icon:"👥", title:t("s_groups"), sub:t("s_groups_sub"), roles:["main_owner","owner"], group:-1, kind:"groups"},
       {id:"system", icon:"⚙️", title:t("s_system"), sub:t("s_system_sub"), roles:["main_owner","owner","admin"], group:7, kind:"system"}
     ];
   }
@@ -884,8 +926,8 @@
   function renderCommands(){
     var host = $("commands");
     host.innerHTML = "";
-    // Appearance card first (above the owners group), then the thin
-    // half purple divider line, then the command groups.
+    // Appearance card first (above the owners group), then the
+    // command groups. The divider moved into the drawer menu. 
     var appSec = SECTIONS[0];
     var appCard = document.createElement("section");
     appCard.className = "cmd-group";
@@ -899,10 +941,26 @@
     ab.addEventListener("click", function(){ openSection(appSec); });
     appCard.appendChild(ab);
     host.appendChild(appCard);
-    var div = document.createElement("div");
-    div.className = "app-divider";
-    host.appendChild(div);
     GROUPS.forEach(function(g, gi){
+      // The Groups card sits right above the system group, and only
+      // owners see it.
+      if (gi === 7) {
+        var gsec = SECTIONS.filter(function(x){ return x.id === "groups"; })[0];
+        if (gsec && gsec.roles.indexOf(myRole) !== -1) {
+          var gcard = document.createElement("section");
+          gcard.className = "cmd-group";
+          gcard.style.animationDelay = (gi * 0.06) + "s";
+          var gh = document.createElement("h2");
+          gh.textContent = gsec.icon + " " + gsec.title;
+          gcard.appendChild(gh);
+          var gb = document.createElement("button");
+          gb.className = "app-open";
+          gb.textContent = gsec.sub;
+          gb.addEventListener("click", function(){ openSection(gsec); });
+          gcard.appendChild(gb);
+          host.appendChild(gcard);
+        }
+      }
       var sec = document.createElement("section");
       sec.className = "cmd-group";
       sec.style.animationDelay = (gi * 0.06) + "s";
@@ -1001,19 +1059,27 @@
   function renderMenu(){
     var host = $("menuItems");
     host.innerHTML = "";
-    SECTIONS.forEach(function(sec){
+    SECTIONS.forEach(function(sec, idx){
       var allowed = sec.roles.indexOf(myRole) !== -1;
       var b = document.createElement("button");
       b.className = "menu-item" + (allowed ? "" : " locked");
       b.innerHTML = '<span class="mi-ico">' + sec.icon + '</span><span>' + sec.title +
         '<small>' + (allowed ? sec.sub : t("locked_prefix") + sec.roles.map(roleName).join(t("and"))) + '</small></span>' +
-        '<span class="mi-chev">‹</span>';
+        '<span class="mi-chev">' + (LANG === "en" ? "›" : "‹") + '</span>';
       b.addEventListener("click", function(){
         if (!allowed) { toast(t("no_access"), true); return; }
         closeDrawer();
         openSection(sec);
       });
       host.appendChild(b);
+      if (idx === 0) {
+        // Edit 17: the thin half purple divider lives HERE — between
+        // the appearance option and the owners option in the drawer
+        // menu — not on the home page.
+        var dv = document.createElement("div");
+        dv.className = "app-divider";
+        host.appendChild(dv);
+      }
     });
   }
 
@@ -1174,8 +1240,8 @@
       var rtl = document.documentElement.dir !== "ltr";
       ind.style.transform = (cur.lang === "fa") === rtl ? "translateX(0)" : "translateX(-100%)";
     }
-    bFa.addEventListener("click", function(){ cur.lang = "fa"; paintLang(); haptic("light"); });
-    bEn.addEventListener("click", function(){ cur.lang = "en"; paintLang(); haptic("light"); });
+    bFa.addEventListener("click", function(){ cur.lang = "fa"; paintLang(); haptic("light"); applySettings({lang: cur.lang, theme: settings.theme, bg: settings.bg}); });
+    bEn.addEventListener("click", function(){ cur.lang = "en"; paintLang(); haptic("light"); applySettings({lang: cur.lang, theme: settings.theme, bg: settings.bg}); });
     paintLang();
     langBox.appendChild(seg);
     host.appendChild(langBox);
@@ -1194,6 +1260,7 @@
         row.querySelectorAll(".theme-dot").forEach(function(x){ x.classList.toggle("sel", x === d); });
         paintBgThumbs();
         haptic("light");
+        applySettings({lang: settings.lang, theme: cur.theme, bg: settings.bg});
       });
       row.appendChild(d);
     });
@@ -1226,8 +1293,8 @@
       optCur.classList.toggle("sel", cur.bg === "terror");
       optPrev.classList.toggle("sel", cur.bg === "previous");
     }
-    optCur.addEventListener("click", function(){ cur.bg = "terror"; paintBgThumbs(); haptic("light"); });
-    optPrev.addEventListener("click", function(){ cur.bg = "previous"; paintBgThumbs(); haptic("light"); });
+    optCur.addEventListener("click", function(){ cur.bg = "terror"; paintBgThumbs(); haptic("light"); applySettings({lang: settings.lang, theme: settings.theme, bg: cur.bg}); });
+    optPrev.addEventListener("click", function(){ cur.bg = "previous"; paintBgThumbs(); haptic("light"); applySettings({lang: settings.lang, theme: settings.theme, bg: cur.bg}); });
     paintBgThumbs();
     picks.appendChild(optCur); picks.appendChild(optPrev);
     bgBox.appendChild(picks);
@@ -1243,18 +1310,172 @@
       api("set_settings", {lang: cur.lang, theme: cur.theme, bg: cur.bg}).then(function(res){
         btn.disabled = false;
         if (res && res.ok) {
+          // Saved on the server AND in the local cache; applied live
+          // — no reload, so nothing flashes back to the defaults.
+          try { localStorage.setItem("teror_settings_v1", JSON.stringify({lang: cur.lang, theme: cur.theme, bg: cur.bg})); } catch (e) {}
+          applySettings({lang: cur.lang, theme: cur.theme, bg: cur.bg});
           toast("✅ " + t("app_saved"));
           haptic("success");
-          setTimeout(function(){ location.reload(); }, 700);
         } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     });
     host.appendChild(save);
   }
 
+  /* ---------- groups section (Edit 17): owner-only ----------
+     Lists every group the attacker has joined (photo + name +
+     member count), with one toggle chip per attacker — green when
+     the bot is active in the group, red when muted there — plus
+     a leave-group button. Only owners can open this section. */
+  function attackerChip(at, onToggle){
+    var chip = document.createElement("button");
+    var cls = !at.joined ? "na" : (at.active ? "on" : "off");
+    chip.className = "perm-chip " + cls;
+    chip.textContent = (at.joined ? (at.active ? "✓ " : "✗ ") : "○ ") + at.label + " (" + at.name + ")";
+    if (!at.joined) chip.title = t("groups_not_joined");
+    chip.addEventListener("click", function(){
+      if (!at.joined) { toast(t("groups_not_joined"), true); return; }
+      onToggle(at, chip);
+    });
+    return chip;
+  }
+  function buildGroups(sec, host){
+    var note = document.createElement("p");
+    note.className = "perm-note";
+    note.textContent = t("groups_note");
+    host.appendChild(note);
+    var listHost = document.createElement("div");
+    host.appendChild(listHost);
+    function load(){
+      listHost.innerHTML = "";
+      var loading = document.createElement("div");
+      loading.className = "list-empty";
+      loading.textContent = t("loading");
+      listHost.appendChild(loading);
+      api("groups", {}).then(function(res){
+        listHost.innerHTML = "";
+        if (!res || !res.ok || !res.groups) { toast("❌ " + t("err_generic"), true); return; }
+        if (!res.groups.length) { listEmpty(listHost); return; }
+        res.groups.forEach(function(g){
+          var card = document.createElement("div");
+          card.className = "manage";
+          card.style.marginBottom = "12px";
+          var row = document.createElement("div");
+          row.style.display = "flex";
+          row.style.alignItems = "center";
+          row.style.gap = "11px";
+          row.appendChild(avatarEl(g.title || "?", "photo.php?chat=" + g.chat_id));
+          var main = document.createElement("div");
+          main.className = "lr-main";
+          var n = document.createElement("div");
+          n.className = "lr-name";
+          n.textContent = g.title || ("ID: " + g.chat_id);
+          var sub = document.createElement("div");
+          sub.className = "lr-sub";
+          sub.textContent = tf("groups_members", {n: g.member_count}) + (g.username ? " — @" + g.username : "") + (g.hidden ? " — 🙈" : "");
+          main.appendChild(n);
+          main.appendChild(sub);
+          row.appendChild(main);
+          var leaveBtn = document.createElement("button");
+          leaveBtn.className = "lr-del";
+          leaveBtn.textContent = t("groups_leave");
+          leaveBtn.addEventListener("click", function(e){
+            e.stopPropagation();
+            confirmDelete(t("groups_leave_confirm"), function(){
+              api("leave_group", {chat_id: g.chat_id}).then(function(r){
+                if (r && r.ok) { toast("✅ " + t("done")); haptic("success"); load(); loadStats(); }
+                else toast("❌ " + ((r && r.error) || t("err_generic")), true);
+              }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+            });
+          });
+          row.appendChild(leaveBtn);
+          card.appendChild(row);
+          var atkHead = document.createElement("div");
+          atkHead.className = "list-head";
+          atkHead.textContent = t("groups_attackers");
+          card.appendChild(atkHead);
+          var grid = document.createElement("div");
+          grid.className = "perm-grid";
+          g.attackers.forEach(function(at){
+            grid.appendChild(attackerChip(at, function(a, chip){
+              chip.disabled = true;
+              api("set_group_attacker", {chat_id: g.chat_id, bot_id: a.bot_id, active: !a.active}).then(function(r){
+                if (r && r.ok) { toast("✅ " + t("saved")); haptic("success"); load(); }
+                else { chip.disabled = false; toast("❌ " + ((r && r.error) || t("err_generic")), true); }
+              }).catch(function(){ chip.disabled = false; toast("❌ " + t("err_conn"), true); });
+            }));
+          });
+          card.appendChild(grid);
+          if (res.is_main_owner) {
+            var hideBtn = document.createElement("button");
+            hideBtn.className = "btn-ghost";
+            hideBtn.textContent = g.hidden ? t("groups_unhide") : t("groups_hide");
+            hideBtn.addEventListener("click", function(){
+              hideBtn.disabled = true;
+              api(g.hidden ? "unhide_group" : "hide_group", {chat_id: g.chat_id}).then(function(r){
+                if (r && r.ok) { toast("✅ " + t("saved")); haptic("success"); load(); }
+                else { hideBtn.disabled = false; toast("❌ " + ((r && r.error) || t("err_generic")), true); }
+              }).catch(function(){ hideBtn.disabled = false; toast("❌ " + t("err_conn"), true); });
+            });
+            card.appendChild(hideBtn);
+          }
+          listHost.appendChild(card);
+        });
+      }).catch(function(){ listHost.innerHTML = ""; toast("❌ " + t("err_conn"), true); });
+    }
+    load();
+  }
+
+  /* Owners section, main owner only: the groups list with ONLY the
+     hide/show option. A hidden group disappears from the repeat
+     group picker and from the Groups section for every admin and
+     added owner (the server filters it out for them). */
+  function buildOwnerGroups(host){
+    var box = manageBox(t("groups_hide_title"));
+    var listHost = document.createElement("div");
+    box.appendChild(listHost);
+    host.appendChild(box);
+    api("groups", {}).then(function(res){
+      if (!res || !res.ok || !res.groups) return;
+      if (!res.groups.length) { listEmpty(listHost); return; }
+      res.groups.forEach(function(g){
+        var row = document.createElement("div");
+        row.className = "list-row";
+        row.appendChild(avatarEl(g.title || "?", "photo.php?chat=" + g.chat_id));
+        var main = document.createElement("div");
+        main.className = "lr-main";
+        var n = document.createElement("div");
+        n.className = "lr-name";
+        n.textContent = g.title || ("ID: " + g.chat_id);
+        var sub = document.createElement("div");
+        sub.className = "lr-sub";
+        sub.textContent = tf("groups_members", {n: g.member_count}) + (g.username ? " — @" + g.username : "");
+        main.appendChild(n);
+        main.appendChild(sub);
+        row.appendChild(main);
+        var hb = document.createElement("button");
+        hb.className = "lr-del";
+        hb.style.borderColor = g.hidden ? "rgba(74,222,128,.45)" : "rgba(248,113,113,.4)";
+        hb.style.color = g.hidden ? "var(--green)" : "var(--danger)";
+        hb.style.background = g.hidden ? "rgba(74,222,128,.1)" : "rgba(248,113,113,.12)";
+        hb.textContent = g.hidden ? t("groups_unhide") : t("groups_hide");
+        hb.addEventListener("click", function(){
+          hb.disabled = true;
+          api(g.hidden ? "unhide_group" : "hide_group", {chat_id: g.chat_id}).then(function(r){
+            if (r && r.ok) { toast("✅ " + t("saved")); haptic("success"); if (currentSection) openSection(currentSection); }
+            else { hb.disabled = false; toast("❌ " + ((r && r.error) || t("err_generic")), true); }
+          }).catch(function(){ hb.disabled = false; toast("❌ " + t("err_conn"), true); });
+        });
+        row.appendChild(hb);
+        listHost.appendChild(row);
+      });
+    }).catch(function(){});
+  }
+
   function buildManage(sec){
     var host = $("secManage");
     if (sec.kind === "appearance") buildAppearance(sec, host);
+    else if (sec.kind === "groups") buildGroups(sec, host);
     else if (sec.kind === "person") buildPerson(sec, host);
     else if (sec.kind === "text") buildText(sec, host);
     else if (sec.kind === "token") buildToken(sec, host);
@@ -1274,8 +1495,30 @@
     var count = mkInput("10", true);
     count.type = "number"; count.min = "5"; count.max = "1000"; count.value = "10";
     box.appendChild(mkField(t("spam_count"), count));
-    var text = mkInput(t("spam_text_ph"), true);
+    var text = mkTextarea(t("spam_text_ph"));
     box.appendChild(mkField(t("spam_text"), text));
+    // Saved texts picker: tap one to use it as the spam text
+    // (an empty field still means "cycle the saved texts").
+    var pickHost = document.createElement("div");
+    box.appendChild(pickHost);
+    api("lists", {}).then(function(res){
+      var texts = (res && res.ok && res.lists && res.lists.texts) || [];
+      if (!texts.length) return;
+      var lbl = document.createElement("div");
+      lbl.className = "list-head";
+      lbl.textContent = t("spam_texts_pick");
+      pickHost.appendChild(lbl);
+      var grid = document.createElement("div");
+      grid.className = "perm-grid";
+      texts.forEach(function(it){
+        var chip = document.createElement("button");
+        chip.className = "perm-chip on";
+        chip.textContent = it.text.length > 40 ? it.text.slice(0, 40) + "…" : it.text;
+        chip.addEventListener("click", function(){ text.value = it.text; haptic("light"); });
+        grid.appendChild(chip);
+      });
+      pickHost.appendChild(grid);
+    }).catch(function(){});
     box.appendChild(submitBtn(t("spam_start"), function(btn){
       var lv = (link.value || "").trim();
       if (!lv) { toast(t("spam_link_first"), true); return; }
@@ -1337,6 +1580,33 @@
         } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
+    // Save the texts as a .txt file (the bot sends it to your
+    // private chat) / load texts from a .txt file (the bot asks
+    // you to send the file, with a red Cancel button).
+    var saveFileBtn = document.createElement("button");
+    saveFileBtn.className = "btn-ghost";
+    saveFileBtn.textContent = t("text_save_file");
+    saveFileBtn.addEventListener("click", function(){
+      saveFileBtn.disabled = true;
+      api("export_texts", {}).then(function(res){
+        saveFileBtn.disabled = false;
+        if (res && res.ok) { toast("✅ " + tf("text_export_sent", {n: res.count || 0})); haptic("success"); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ saveFileBtn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    });
+    box.appendChild(saveFileBtn);
+    var loadFileBtn = document.createElement("button");
+    loadFileBtn.className = "btn-ghost";
+    loadFileBtn.textContent = t("text_load_file");
+    loadFileBtn.addEventListener("click", function(){
+      loadFileBtn.disabled = true;
+      api("import_texts_start", {}).then(function(res){
+        loadFileBtn.disabled = false;
+        if (res && res.ok) { toast("✅ " + t("text_import_started")); haptic("success"); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ loadFileBtn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    });
+    box.appendChild(loadFileBtn);
     host.appendChild(box);
     var listHost = document.createElement("div");
     host.appendChild(listHost);
@@ -1353,6 +1623,21 @@
     box.appendChild(mkField(t("repeat_count"), count));
     var group = mkInput(t("repeat_group_ph"), true);
     box.appendChild(mkField(t("repeat_group"), group));
+    // Joined groups, like the tokens list shows the bots: tap one
+    // to fill the group field (hidden groups never appear here
+    // for anyone but the main owner — the server filters them).
+    var pickHost = document.createElement("div");
+    box.appendChild(pickHost);
+    api("groups", {}).then(function(res){
+      if (!res || !res.ok || !res.groups || !res.groups.length) return;
+      listHeading(pickHost, t("repeat_groups"));
+      res.groups.forEach(function(g){
+        var row = listRow(avatarEl(g.title || "?", "photo.php?chat=" + g.chat_id), g.title || ("ID: " + g.chat_id), tf("groups_members", {n: g.member_count}) + (g.username ? " — @" + g.username : ""), null);
+        row.style.cursor = "pointer";
+        row.addEventListener("click", function(){ group.value = String(g.chat_id); haptic("light"); });
+        pickHost.appendChild(row);
+      });
+    }).catch(function(){});
     box.appendChild(submitBtn(t("repeat_start"), function(btn){
       var t = (target.value || "").trim();
       var c = parseInt(count.value || "0", 10);
@@ -1597,6 +1882,7 @@
     sec._permDelAction = delAction;
     sec._permDelLabel = delLabel;
     reloadList(sec);
+    if (sec.kind === "owner" && myRole === "main_owner") buildOwnerGroups(host);
   }
   function renderPermList(sec, res){
     var host = sec._listHost;
@@ -1656,6 +1942,35 @@
         grid.appendChild(chip);
       });
       card.appendChild(grid);
+      // Edit 17 — per-attacker access for this person, below the
+      // permission toggles, separated by the thin half purple line.
+      // A red attacker never answers this person's commands.
+      var atkDiv = document.createElement("div");
+      atkDiv.className = "app-divider";
+      card.appendChild(atkDiv);
+      var atkHead = document.createElement("div");
+      atkHead.className = "list-head";
+      atkHead.textContent = t("atk_title");
+      card.appendChild(atkHead);
+      var atkHost = document.createElement("div");
+      atkHost.className = "perm-grid";
+      card.appendChild(atkHost);
+      api("get_user_attackers", {user_id: a.user_id}).then(function(r){
+        if (!r || !r.ok || !r.attackers) return;
+        r.attackers.forEach(function(at){
+          var chip = document.createElement("button");
+          chip.className = "perm-chip " + (at.allowed ? "on" : "off");
+          chip.textContent = (at.allowed ? "✓ " : "✗ ") + at.label + " (" + at.name + ")";
+          chip.addEventListener("click", function(){
+            chip.disabled = true;
+            api("set_user_attacker", {user_id: a.user_id, bot_id: at.bot_id, allowed: !at.allowed}).then(function(rr){
+              if (rr && rr.ok) { toast("✅ " + t("saved")); haptic("success"); reloadList(sec); }
+              else { chip.disabled = false; toast("❌ " + ((rr && rr.error) || t("err_generic")), true); }
+            }).catch(function(){ chip.disabled = false; toast("❌ " + t("err_conn"), true); });
+          });
+          atkHost.appendChild(chip);
+        });
+      }).catch(function(){});
       host.appendChild(card);
     });
   }
@@ -1746,6 +2061,21 @@
     }).catch(function(){ host.style.display = "none"; });
   }
 
+  /* Edit 17 — cached settings: apply the last saved theme/lang/bg
+     synchronously at startup (before the first paint), so a
+     returning user never sees the default purple + Persian for a
+     second while get_settings travels. The server copy (fetched
+     in boot) stays authoritative and overwrites the cache. */
+  try {
+    var cachedSettings = JSON.parse(localStorage.getItem("teror_settings_v1") || "null");
+    if (cachedSettings && (cachedSettings.lang === "fa" || cachedSettings.lang === "en")) {
+      settings = {lang: cachedSettings.lang, theme: ["purple","blue","black"].indexOf(cachedSettings.theme) !== -1 ? cachedSettings.theme : "purple", bg: cachedSettings.bg === "previous" ? "previous" : "terror"};
+      LANG = settings.lang;
+      applyTheme();
+      applyLang();
+    }
+  } catch (e) {}
+
   /* ---------- boot ---------- */
   function boot(){
     if (tg) {
@@ -1784,7 +2114,14 @@
           }
           loadStats();
           api("get_settings").then(function(sres){
-            if (sres && sres.ok && sres.settings) applySettings(sres.settings);
+            if (sres && sres.ok && sres.settings) {
+              // The server copy is authoritative — but only re-render
+              // when it actually differs from the cached settings
+              // already applied, so nothing flashes.
+              var sv = sres.settings;
+              try { localStorage.setItem("teror_settings_v1", JSON.stringify(sv)); } catch (e) {}
+              if (sv.lang !== settings.lang || sv.theme !== settings.theme || sv.bg !== settings.bg) applySettings(sv);
+            }
           }).catch(function(){});
         } else {
           // Show the real server error instead of silently locking

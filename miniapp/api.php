@@ -104,6 +104,18 @@ function trApi($s)
         "✅ سیستم روشن شد." => "✅ System turned on.",
         "⛔ سیستم خاموش شد." => "⛔ System turned off.",
         "ذخیره تنظیمات ناموفق بود." => "Could not save the settings.",
+        "فقط مالک اصلی یا مالکی که این شخص رو اضافه کرده می‌تونه دسترسی‌هاش رو تغییر بده." => "Only the main owner, or the owner who added this person, can change their access.",
+        "گروه یا اتکر نامعتبر." => "Invalid group or attacker.",
+        "این اتکر توی گروه نیست — اول اددش کن." => "This attacker is not in the group — add it first.",
+        "ذخیره نشد." => "Could not save.",
+        "گروه نامعتبر." => "Invalid group.",
+        "کاربر یا اتکر نامعتبر." => "Invalid user or attacker.",
+        "فقط ادمین می‌تونه فایل متن رو بگیره." => "Only admins can export the text file.",
+        "هنوز متنی ثبت نشده." => "No texts saved yet.",
+        "ارسال فایل ناموفق بود — دوباره تلاش کن." => "Could not send the file — try again.",
+        "فقط ادمین می‌تونه فایل متن رو بارگذاری کنه." => "Only admins can import a text file.",
+        "پیام ارسال نشد — اول ربات رو استارت کن." => "Could not send the message — start the bot first.",
+        "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن." => "All attackers are muted for this group or for you — turn one on in the Groups or access section first.",
     ];
     if (isset($exact[$s])) {
         return $exact[$s];
@@ -426,6 +438,11 @@ switch ($action) {
                 apiOut(["ok" => false, "error" => "گروه رو بده — یا اول از پنل یه اسپم زمان‌بندی‌شده تنظیم کن."]);
             }
         }
+        // Edit 17: the commander must still have an active attacker
+        // for this group, or nothing could send.
+        if (!getActiveSenders($chatId, $uid)) {
+            apiOut(["ok" => false, "error" => "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن."]);
+        }
         // Detached job: same 5-message rotation as .تکرار, does not
         // block the API response.
         $job = __DIR__ . "/../repeat_job.php";
@@ -435,9 +452,16 @@ switch ($action) {
             . " " . escapeshellarg($target["username"] ?? "")
             . " " . escapeshellarg($target["first_name"] ?? "Unknown")
             . " " . escapeshellarg((string)$count)
+            . " " . escapeshellarg("0")
+            . " " . escapeshellarg((string)$uid)
+            . " " . escapeshellarg("0")
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
-        $msg = "تکرار شروع شد: " . $count . " بار برای " . ($target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? ""));
+        // The commander gets the "started" notice in their private
+        // chat with the red Cancel button.
+        $targetLabel = $target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? "");
+        sendOpStarted($uid, "تکرار", $count, "برای " . $targetLabel);
+        $msg = "تکرار شروع شد: " . $count . " بار برای " . $targetLabel;
         if ($groupRaw !== "") {
             $msg .= " (گروه: " . $chatId . ")";
         }
@@ -468,6 +492,11 @@ switch ($action) {
             apiOut(["ok" => false, "error" => "گروه پیدا نشد — ربات باید توی گروه باشه."]);
         }
         $chatId = (int)$chat["result"]["id"];
+        // Edit 17: the commander must still have an active attacker
+        // for this group, or nothing could send.
+        if (!getActiveSenders($chatId, $uid)) {
+            apiOut(["ok" => false, "error" => "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن."]);
+        }
         // Detached job: same 5-message rotation as .spam, does not
         // block the API response.
         $job = __DIR__ . "/../spam_job.php";
@@ -476,8 +505,16 @@ switch ($action) {
             . " " . escapeshellarg((string)($parsed["message_id"] ?? 0))
             . " " . escapeshellarg((string)$count)
             . " " . escapeshellarg(base64_encode($text))
+            . " " . escapeshellarg("text")
+            . " " . escapeshellarg(base64_encode(""))
+            . " " . escapeshellarg((string)$uid)
+            . " " . escapeshellarg("0")
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
+        // The commander gets the "started" notice in their private
+        // chat with the red Cancel button.
+        $spamDetail = !empty($parsed["message_id"]) ? "ریپلای روی پیام " . $parsed["message_id"] : "";
+        sendOpStarted($uid, "اسپم", $count, $spamDetail);
         $msg = "اسپم شروع شد: " . $count . " پیام";
         if (!empty($parsed["message_id"])) {
             $msg .= " (ریپلای روی پیام " . $parsed["message_id"] . ")";
@@ -683,6 +720,104 @@ switch ($action) {
             "texts" => $texts, "tokens" => $tokens, "spam_targets" => $spamTargets,
             "stickers" => $stickers, "gifs" => $gifs,
         ]]);
+
+    case "groups":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        apiOut(["ok" => true, "groups" => getGroupsList($uid), "is_main_owner" => $isMain]);
+
+    case "set_group_attacker":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $chatId = (int)($input["chat_id"] ?? 0);
+        $botId = (int)($input["bot_id"] ?? 0);
+        $active = !empty($input["active"]);
+        if ($chatId === 0 || $botId === 0) apiOut(["ok" => false, "error" => "گروه یا اتکر نامعتبر."], 400);
+        // Turning a bot back on requires it to actually be in the group.
+        if ($active && !checkBotJoined($chatId, $botId)) {
+            apiOut(["ok" => false, "error" => "این اتکر توی گروه نیست — اول اددش کن."]);
+        }
+        if (!setGroupAttacker($chatId, $botId, $active)) apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+        apiOut(["ok" => true]);
+
+    case "leave_group":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $chatId = (int)($input["chat_id"] ?? 0);
+        if ($chatId === 0) apiOut(["ok" => false, "error" => "گروه نامعتبر."], 400);
+        $left = 0;
+        // Every attacker leaves, one by one — the main bot last so
+        // its own leave call still goes through.
+        foreach (getAllBotTokens() as $tk) {
+            $r = botWithToken($tk["token"], "leaveChat", ["chat_id" => $chatId]);
+            if (!empty($r["ok"])) $left++;
+        }
+        $r = bot("leaveChat", ["chat_id" => $chatId]);
+        if (!empty($r["ok"])) $left++;
+        forgetKnownChat($chatId);
+        try { $stmt = $db->prepare("DELETE FROM group_attackers WHERE chat_id = ?"); $stmt->execute([$chatId]); } catch (Exception $e) {}
+        try { $stmt = $db->prepare("DELETE FROM hidden_groups WHERE chat_id = ?"); $stmt->execute([$chatId]); } catch (Exception $e) {}
+        apiOut(["ok" => true, "left" => $left]);
+
+    case "hide_group":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $chatId = (int)($input["chat_id"] ?? 0);
+        if ($chatId === 0) apiOut(["ok" => false, "error" => "گروه نامعتبر."], 400);
+        if (!hideGroup($chatId, $uid)) apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+        apiOut(["ok" => true]);
+
+    case "unhide_group":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $chatId = (int)($input["chat_id"] ?? 0);
+        if ($chatId === 0) apiOut(["ok" => false, "error" => "گروه نامعتبر."], 400);
+        if (!unhideGroup($chatId)) apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+        apiOut(["ok" => true]);
+
+    case "get_user_attackers":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $targetId = (int)($input["user_id"] ?? 0);
+        if ($targetId <= 0) apiOut(["ok" => false, "error" => "کاربر نامعتبر."], 400);
+        if (!canEditPermissions($uid, $targetId)) apiOut(["ok" => false, "error" => "فقط مالک اصلی یا مالکی که این شخص رو اضافه کرده می‌تونه دسترسی‌هاش رو تغییر بده."], 403);
+        $rows = getUserAttackerRows($targetId);
+        $list = [];
+        foreach (getBotDisplayList() as $b) {
+            $list[] = ["bot_id" => (int)$b["bot_id"], "label" => $b["label"], "name" => $b["first_name"] . ($b["username"] ? " @" . $b["username"] : ""), "allowed" => $rows[(int)$b["bot_id"]] ?? true];
+        }
+        apiOut(["ok" => true, "attackers" => $list]);
+
+    case "set_user_attacker":
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $targetId = (int)($input["user_id"] ?? 0);
+        $botId = (int)($input["bot_id"] ?? 0);
+        $allowed = !empty($input["allowed"]);
+        if ($targetId <= 0 || $botId === 0) apiOut(["ok" => false, "error" => "کاربر یا اتکر نامعتبر."], 400);
+        if (!canEditPermissions($uid, $targetId)) apiOut(["ok" => false, "error" => "فقط مالک اصلی یا مالکی که این شخص رو اضافه کرده می‌تونه دسترسی‌هاش رو تغییر بده."], 403);
+        if (!setUserAttacker($targetId, $botId, $allowed)) apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+        apiOut(["ok" => true]);
+
+    case "export_texts":
+        if (!$isAdm) apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه فایل متن رو بگیره."], 403);
+        $content = buildTextsExport();
+        if ($content === "") apiOut(["ok" => false, "error" => "هنوز متنی ثبت نشده."]);
+        $tmp = tempnam(sys_get_temp_dir(), "teror_texts_");
+        file_put_contents($tmp, $content);
+        $sent = botSendDocument($uid, $tmp, "texts.txt", "📝 فایل متن‌ها");
+        @unlink($tmp);
+        if (empty($sent["ok"])) apiOut(["ok" => false, "error" => "ارسال فایل ناموفق بود — دوباره تلاش کن."]);
+        apiOut(["ok" => true, "count" => count(getEnemyTexts())]);
+
+    case "import_texts_start":
+        if (!$isAdm) apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه فایل متن رو بارگذاری کنه."], 403);
+        try {
+            $stmt = $db->prepare("INSERT OR REPLACE INTO pending_imports (user_id, created_at) VALUES (?, ?)");
+            $stmt->execute([$uid, time()]);
+        } catch (Exception $e) {
+            apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+        }
+        $sent = bot("sendMessage", [
+            "chat_id" => $uid,
+            "text" => "📥 لطفا فایل رو وارد کنید.",
+            "reply_markup" => json_encode(["inline_keyboard" => [[["text" => "Cancel", "callback_data" => "cancel_import", "style" => "danger"]]]]),
+        ]);
+        if (empty($sent["ok"])) apiOut(["ok" => false, "error" => "پیام ارسال نشد — اول ربات رو استارت کن."]);
+        apiOut(["ok" => true]);
 
     default:
         apiOut(["ok" => false, "error" => "اکشن نامعتبر."], 400);
