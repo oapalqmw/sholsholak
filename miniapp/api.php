@@ -386,6 +386,13 @@ switch ($action) {
         if (!$isAdm) {
             apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه تارگت اسپم اضافه کنه."], 403);
         }
+        // Edit 20: a chat link is NOT a target (same guard as the bot
+        // panel — a link used to become an invisible, undeletable
+        // pending target).
+        $rawTarget = trim((string)($input["target"] ?? ""));
+        if (str_contains($rawTarget, "t.me/") || str_starts_with($rawTarget, "http") || str_contains($rawTarget, "://")) {
+            apiOut(["ok" => false, "error" => "این لینک گروهه، نه تارگت — گروه رو از پنل بات با 🔗 SET GROUP ست کن."], 400);
+        }
         $target = resolveTargetUser($input["target"] ?? "");
         if (!$target) {
             apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
