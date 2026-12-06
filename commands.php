@@ -2497,10 +2497,16 @@ if(
     }
 
 
-    $count = min(
-        (int)$count,
-        50
-    );
+    // Edit 25: same 5..1000 range as .تکرار — the old silent
+    // min(..., 50) clamp capped enemy replays at 50 with no message.
+    $count = (int)$count;
+    if ($count < 5 || $count > 1000) {
+        adminMessage(
+            $chat_id,
+            "❌ تعداد باید بین ۵ تا ۱۰۰۰ باشه.\n\nمثال:\n.replay 10"
+        );
+        return;
+    }
 
 
     /*

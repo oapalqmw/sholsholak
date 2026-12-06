@@ -210,6 +210,30 @@ try {
 
 }
 
+// Edit 25: last firing attempt + last loop error (shown in the
+// spam panel, so a dead scheduler explains itself).
+try {
+
+    $db->exec("
+        ALTER TABLE scheduler
+        ADD COLUMN last_attempt TEXT DEFAULT ''
+    ");
+
+}catch(Exception $e){
+
+}
+
+try {
+
+    $db->exec("
+        ALTER TABLE scheduler
+        ADD COLUMN loop_error TEXT DEFAULT ''
+    ");
+
+}catch(Exception $e){
+
+}
+
 try {
 
     $db->exec("

@@ -180,6 +180,25 @@ https://t.me/c/1234567890
         return;
     }
     $gid = (int)$chat["result"]["id"];
+    // Edit 25 — validate the group BEFORE storing it: a PV id can
+    // never be a spam group, and a group the bot is not in can
+    // never receive a message. A bad group can no longer be stored.
+    if ($gid > 0) {
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"❌ این آیدی پی‌وی یه کاربره، نه گروه — لینک گروه رو بفرست."
+        ]);
+        return;
+    }
+    $member = bot("getChatMember", ["chat_id" => $gid, "user_id" => (int)BOT_ID]);
+    $mstatus = $member["result"]["status"] ?? "";
+    if (empty($member["ok"]) || !in_array($mstatus, ["member", "administrator", "creator"], true)) {
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"❌ ربات توی این گروه نیست — اول ربات رو به گروه اضافه کن، بعد لینکش رو بفرست."
+        ]);
+        return;
+    }
     setSpamChat($gid);
     // Edit 23: the answered prompt loses its ✖ کنسل button.
     clearPromptKeyboard($user_id);

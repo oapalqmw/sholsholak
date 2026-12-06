@@ -40,6 +40,15 @@ if (
         return;
     }
 
+    // Edit 25 — group detection: .پنل sent inside a group makes
+    // that group the spam group (the bot is in it by definition —
+    // it received the command there). Only on a real panel open:
+    // a refresh of the spam panel must never move the group
+    // (that broke حذف گروه + a panel open in another group).
+    if ((int)$chat_id < 0) {
+        setSpamChat((int)$chat_id);
+    }
+
     $keyboard = [
     "inline_keyboard" => [
 

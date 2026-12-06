@@ -44,6 +44,11 @@ if ($oldPid > 0 && $oldPid !== $myPid && cronLoopIsAlive($oldPid)) {
 }
 @file_put_contents($pidFile, (string)$myPid);
 
+// Edit 25: prove the loop started (heartbeat + clear any old
+// spawn error) even if the first cycle crashes.
+schedulerHeartbeat();
+clearSchedulerLoopError();
+
 while (true) {
     // Edit 23: if another loop took over (its pid is in the file),
     // this one exits instead of double-ticking.
@@ -54,7 +59,9 @@ while (true) {
     try {
         runScheduledSpam();
     } catch (Throwable $e) {
+        // Edit 25: the panel shows the loop's last error.
         error_log("CRON LOOP ERROR: " . $e->getMessage());
+        setSchedulerLoopError("خطای ساعت: " . $e->getMessage());
     }
     sleep($interval);
 }

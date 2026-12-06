@@ -3586,8 +3586,11 @@ function runScheduledSpam()
     // (the same builder the TEST button uses) — with no text there
     // is nothing to send, and that failure is now reported at START
     // instead of failing silently here on every tick.
+    // Edit 25: every firing attempt records its outcome, so the
+    // panel can show WHY nothing arrived instead of guessing.
     $built = buildScheduledSpamMessage();
     if (isset($built["error"])) {
+        setSchedulerLastAttempt($built["error"]);
         return false;
     }
     $finalText = $built["text"];
@@ -3595,6 +3598,7 @@ function runScheduledSpam()
 
     $chat_id = schedulerChatId();
     if (!$chat_id) {
+        setSchedulerLastAttempt("گروه ست نشده.");
         return false;
     }
 
@@ -3608,6 +3612,7 @@ function runScheduledSpam()
     // out from the next bot in turn, so every relay bot takes part.
     $senders = getActiveSenders($chat_id);
     if (!$senders) {
+        setSchedulerLastAttempt("فرستنده فعالی نیست.");
         return false;
     }
     $senderIndex = ((int)($scheduler["send_count"] ?? 0)) % count($senders);
@@ -3623,9 +3628,11 @@ function runScheduledSpam()
             WHERE id = 1
         ");
         $stmt->execute();
+        setSchedulerLastAttempt("فرستاده شد.");
         return true;
     }
 
+    setSchedulerLastAttempt("ارسال نشد: " . ($result["description"] ?? "خطای تلگرام"));
     return false;
 }
 
@@ -3710,6 +3717,47 @@ function schedulerLastTickAge()
     return $tick > 0 ? (time() - $tick) : -1;
 }
 
+// Edit 25 — the scheduler used to fail SILENTLY: START on, loop
+// dead, no text, no group, no senders — every firing just returned
+// false and nobody could see why. The last firing attempt and the
+// last loop error are now written into the scheduler row, and the
+// panel shows them, so a dead scheduler explains itself instead of
+// looking exactly like a working one.
+// Times are Tehran (UTC+3:30, fixed — Iran has no DST since 2022).
+function schedulerTehranTime()
+{
+    return gmdate("H:i:s", time() + 12600);
+}
+
+function setSchedulerLastAttempt($text)
+{
+    global $db;
+    try {
+        $stmt = $db->prepare("UPDATE scheduler SET last_attempt = ? WHERE id = 1");
+        $stmt->execute([schedulerTehranTime() . " — " . $text]);
+    } catch (Exception $e) {
+    }
+}
+
+function setSchedulerLoopError($text)
+{
+    global $db;
+    try {
+        $stmt = $db->prepare("UPDATE scheduler SET loop_error = ? WHERE id = 1");
+        $stmt->execute([mb_substr($text, 0, 120)]);
+    } catch (Exception $e) {
+    }
+}
+
+function clearSchedulerLoopError()
+{
+    global $db;
+    try {
+        $db->exec("UPDATE scheduler SET loop_error = '' WHERE id = 1");
+    } catch (Exception $e) {
+    }
+}
+
 function ensureCronLoop()
 {
     // Only the web server spawns the loop. Plain CLI runs
@@ -3751,6 +3799,10 @@ function ensureCronLoop()
     $pid = (int)trim((string)$out);
     if ($pid > 0) {
         @file_put_contents($pidFile, (string)$pid);
+    } else {
+        // Edit 25: a failed spawn used to die silently — now the
+        // panel shows it (the loop clears the error once alive).
+        setSchedulerLoopError("ساعت روشن نشد (spawn ناموفق).");
     }
 
     flock($lock, LOCK_UN);
@@ -4237,6 +4289,16 @@ function showSpamPanel($chat_id, $message_id)
     $loopLine = schedulerLoopAlive()
         ? "⏱ ساعت: 🟢 فعال (آخرین تیک {$tickAge} ثانیه پیش)"
         : "⏱ ساعت: 🔴 خوابیده — با هر پیام یا اکشن مینی‌اپ دوباره روشن می‌شه";
+    // Edit 25: the last firing attempt + the last loop error, so the
+    // panel says what happened instead of staying silent.
+    $lastAttempt = trim($scheduler["last_attempt"] ?? "");
+    $attemptLine = ($lastAttempt !== "")
+        ? "\n📋 آخرین تلاش: {$lastAttempt}"
+        : "";
+    $loopErr = trim($scheduler["loop_error"] ?? "");
+    $loopErrLine = ($loopErr !== "")
+        ? "\n⚠️ خطای ساعت: {$loopErr}"
+        : "";
 
 
     bot("editMessageText",[
@@ -4261,7 +4323,7 @@ function showSpamPanel($chat_id, $message_id)
 
 {$readyLine}
 
-{$loopLine}\n\nSelect option 👇",
+{$loopLine}{$attemptLine}{$loopErrLine}\n\nSelect option 👇",
 
         "reply_markup"=>json_encode([
             "inline_keyboard"=>[
