@@ -460,7 +460,7 @@
     transform:translateX(105%);transition:transform .35s cubic-bezier(.32,.9,.35,1);
     display:flex;flex-direction:column;
     padding:calc(18px + env(safe-area-inset-top)) 18px calc(20px + env(safe-area-inset-bottom));
-    overflow-y:auto;
+    overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;
   }
   #drawer.open{transform:none}
   #drawer h2{
@@ -538,7 +538,7 @@
   }
   #profileModal.show{opacity:1;visibility:visible}
   .pm-card{
-    width:100%;max-width:480px;max-height:86vh;overflow-y:auto;
+    width:100%;max-width:480px;max-height:86vh;overflow-y:auto;overscroll-behavior:contain;
     background:linear-gradient(180deg,#251249,#180b2e);
     border:1px solid rgba(var(--acc),.35);border-bottom:none;
     border-radius:26px 26px 0 0;
@@ -1209,6 +1209,76 @@
   burger.addEventListener("click", function(){ drawer.classList.contains("open") ? closeDrawer() : openDrawer(); });
   overlay.addEventListener("click", closeDrawer);
   $("drawerClose").addEventListener("click", closeDrawer);
+
+  /* Edit 25 — edge-swipe drawer: drag left from the right edge of
+     the screen and the drawer follows the finger open; drag it
+     right and it follows closed. The drawer lives on the right in
+     both languages, so open = drag left, close = drag right.
+     Vertical drags are never hijacked — the drawer still scrolls.
+     A tap is never a drag (no move, no hijack), so buttons keep
+     working, and a click right after a drag is swallowed so a
+     half-dragged menu item cannot open a section by accident. */
+  (function(){
+    var EDGE = 32, drag = null, suppressClickUntil = 0;
+    function drawerW(){ return drawer.offsetWidth || 300; }
+    function setDragTx(tx){
+      var closed = drawerW() * 1.05;
+      tx = Math.max(0, Math.min(closed, tx));
+      drawer.style.transform = "translateX(" + tx + "px)";
+      overlay.style.opacity = String(1 - tx / closed);
+      overlay.style.visibility = "visible";
+    }
+    function endDrag(open){
+      drawer.style.transition = "";
+      drawer.style.transform = "";
+      overlay.style.opacity = "";
+      overlay.style.visibility = "";
+      if (open) { drawer.classList.add("open"); overlay.classList.add("show"); burger.classList.add("open"); }
+      else { drawer.classList.remove("open"); overlay.classList.remove("show"); burger.classList.remove("open"); }
+    }
+    document.addEventListener("touchstart", function(e){
+      if (drag) return;
+      var t = e.touches[0];
+      if (!drawer.classList.contains("open")) {
+        if ($("profileModal").classList.contains("show")) return;
+        if (window.innerWidth - t.clientX <= EDGE) {
+          drag = {mode:"open", startX:t.clientX, startY:t.clientY, active:false, moved:0};
+        }
+      } else if (drawer.contains(t.target)) {
+        drag = {mode:"close", startX:t.clientX, startY:t.clientY, active:false, moved:0};
+      }
+    }, {passive:true});
+    document.addEventListener("touchmove", function(e){
+      if (!drag) return;
+      var t = e.touches[0];
+      var dx = t.clientX - drag.startX, dy = t.clientY - drag.startY;
+      if (!drag.active) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (Math.abs(dy) > Math.abs(dx)) { drag = null; return; }
+        if (drag.mode === "open" && dx > 0) { drag = null; return; }
+        if (drag.mode === "close" && dx < 0) { drag = null; return; }
+        drag.active = true;
+        drawer.style.transition = "none";
+      }
+      e.preventDefault();
+      if (drag.mode === "open") setDragTx(drawerW() * 1.05 + dx);
+      else setDragTx(dx);
+      drag.moved = dx;
+    }, {passive:false});
+    document.addEventListener("touchend", function(){
+      if (!drag) return;
+      var d = drag; drag = null;
+      if (!d.active) return;
+      var w = drawerW();
+      var open = d.mode === "open" ? (-d.moved > w * 0.35) : (d.moved < w * 0.35);
+      suppressClickUntil = Date.now() + 350;
+      endDrag(open);
+      haptic("light");
+    }, {passive:true});
+    document.addEventListener("click", function(e){
+      if (suppressClickUntil > Date.now()) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+  })();
 
   function renderMenu(){
     var host = $("menuItems");
