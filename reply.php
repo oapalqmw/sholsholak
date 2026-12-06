@@ -76,6 +76,15 @@ if ($adminState === "spam_add_target") {
         return;
     }
 
+    // Edit 21: a USER's chat link (t.me/<username>) IS a target —
+    // the bot follows the link, resolves the username and locks
+    // onto them. Group links stay rejected below (they are not
+    // users — use SET GROUP for those).
+    $linkUser = userLinkUsername($text);
+    if ($linkUser !== null) {
+        $text = "@" . $linkUser;
+    }
+
     // Edit 20: a chat link is NOT a target. It used to fall through
     // to resolveTargetUser, which stored the whole link as a pending
     // (username-only) target — invisible in the list, undeletable,

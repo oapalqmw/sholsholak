@@ -825,6 +825,42 @@ function parseChatLink($link)
     return ["chat_id" => $chatId, "message_id" => $msgId];
 }
 
+/* Edit 21 — a USER's chat link (t.me/<username>) is a valid
+target: the bot follows the link, resolves the username to a user
+id and locks the target onto them. A GROUP link is NOT a user —
+t.me/c/... (private group message link), invite links (+... /
+joinchat) and message links (t.me/<name>/<msgid>) return null and
+stay rejected as targets (use SET GROUP for those). */
+function userLinkUsername($input)
+{
+    $raw = trim((string)$input);
+    if (!str_contains($raw, "t.me/")) {
+        return null;
+    }
+    $raw = preg_replace('#^https?://#i', '', $raw);
+    $raw = trim($raw, "/");
+    if (!preg_match('#^t\.me/#i', $raw)) {
+        return null;
+    }
+    $rest = substr($raw, 5);
+    $parts = array_values(array_filter(explode("/", $rest), function ($p) {
+        return $p !== "";
+    }));
+    // Exactly one path segment, and it must look like a username.
+    if (count($parts) !== 1) {
+        return null;
+    }
+    $seg = ltrim($parts[0], "@");
+    if (strtolower($seg) === "c" || str_starts_with($seg, "+")) {
+        return null;
+    }
+    if (!preg_match('/^[A-Za-z0-9_]{4,}$/', $seg)) {
+        return null;
+    }
+    return $seg;
+}
+
+
 function findKnownUserByName($name)
 {
     global $db;
@@ -3493,11 +3529,6 @@ function runScheduledSpam()
         return false;
     }
 
-    $text = trim($scheduler["text"] ?? "");
-    if ($text === "") {
-        return false;
-    }
-
     $delay = (int)($scheduler["delay"] ?? 10);
     if ($delay < 10) {
         $delay = 10;
@@ -3508,44 +3539,18 @@ function runScheduledSpam()
         return false;
     }
 
-    // getAllSpamTargets includes pending-by-username rows, mentioned
-    // as "@username" text until their id is known.
-    // Edit 18: no targets no longer blocks the scheduler — the
-    // text alone goes out. (A target that exists but builds to
-    // no mention text still blocks, as before.)
-    $targets = getAllSpamTargets();
-    $mentionEntities = [];
-    $finalText = $text;
-    if ($targets) {
-        $built = buildMentions($targets);
-        if ($built["text"] === "") {
-            return false;
-        }
-        // Shift the mention entities past the enemy text + blank line.
-        $mentionEntities = $built["entities"];
-        if (!empty($mentionEntities)) {
-            $shift = utf16Len($text . "\n\n");
-            foreach ($mentionEntities as &$e) {
-                $e["offset"] += $shift;
-            }
-            unset($e);
-        }
-        $finalText = $text . "\n\n" . $built["text"];
+    // Edit 21: the message is built by buildScheduledSpamMessage()
+    // (the same builder the TEST button uses) — with no text there
+    // is nothing to send, and that failure is now reported at START
+    // instead of failing silently here on every tick.
+    $built = buildScheduledSpamMessage();
+    if (isset($built["error"])) {
+        return false;
     }
+    $finalText = $built["text"];
+    $mentionEntities = $built["entities"];
 
-    // Target chat: the scheduler's own chat_id first, spam_settings
-    // as a fallback (older panel flows stored it there).
-    $chat_id = $scheduler["chat_id"] ?? null;
-    if (!$chat_id) {
-        $stmt = $db->query("
-            SELECT chat_id
-            FROM spam_settings
-            WHERE id = 1
-            LIMIT 1
-        ");
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        $chat_id = $row["chat_id"] ?? null;
-    }
+    $chat_id = schedulerChatId();
     if (!$chat_id) {
         return false;
     }
@@ -3971,6 +3976,129 @@ SPAM PANEL
 ====================  
 */  
   
+// Edit 21 — the scheduler's target chat, resolved the same way
+// runScheduledSpam does: the scheduler row first, spam_settings
+// as the fallback (older panel flows stored it there).
+function schedulerChatId()
+{
+    global $db;
+
+    $s = getScheduler();
+    $chatId = (int)($s["chat_id"] ?? 0);
+    if ($chatId !== 0) {
+        return $chatId;
+    }
+    $stmt = $db->query("
+        SELECT chat_id
+        FROM spam_settings
+        WHERE id = 1
+        LIMIT 1
+    ");
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    return (int)($row["chat_id"] ?? 0);
+}
+
+// Edit 21 — set last_send directly. START resets it to 0 so the
+// first message fires on the next loop tick instead of waiting
+// out a stale delay.
+function setSchedulerLastSend($ts)
+{
+    global $db;
+
+    $stmt = $db->prepare("
+        UPDATE scheduler
+        SET last_send = ?
+        WHERE id = 1
+    ");
+    return $stmt->execute([
+        (int)$ts
+    ]);
+}
+
+// Edit 21 — builds the exact message the scheduler would send
+// right now: the saved text + the targets as mentions (text_mention
+// entities, shifted past the text). Returns
+// ["text"=>..., "entities"=>[...]] or ["error"=> "fa reason"].
+// The scheduler REQUIRES a text — with no text it never sends
+// anything (that silent no-send was the Edit 21 spam bug: START
+// looked alive while nothing could ever fire).
+function buildScheduledSpamMessage()
+{
+    $scheduler = getScheduler();
+    if (!$scheduler) {
+        return ["error" => "زمان‌بندی پیدا نشد."];
+    }
+    $text = trim($scheduler["text"] ?? "");
+    if ($text === "") {
+        return ["error" => "متن تنظیم نشده — با CHANGE TEXT یه متن بذار."];
+    }
+    // getAllSpamTargets includes pending-by-username rows, mentioned
+    // as "@username" text until their id is known.
+    // Edit 18: no targets no longer blocks the scheduler — the
+    // text alone goes out. (A target that exists but builds to
+    // no mention text still blocks, as before.)
+    $targets = getAllSpamTargets();
+    $mentionEntities = [];
+    $finalText = $text;
+    if ($targets) {
+        $built = buildMentions($targets);
+        if ($built["text"] === "") {
+            return ["error" => "تارگت‌ها منشن نمی‌شن — تارگت‌ها رو چک کن."];
+        }
+        // Shift the mention entities past the enemy text + blank line.
+        $mentionEntities = $built["entities"];
+        if (!empty($mentionEntities)) {
+            $shift = utf16Len($text . "\n\n");
+            foreach ($mentionEntities as &$e) {
+                $e["offset"] += $shift;
+            }
+            unset($e);
+        }
+        $finalText = $text . "\n\n" . $built["text"];
+    }
+    return ["text" => $finalText, "entities" => $mentionEntities];
+}
+
+// Edit 21 — every reason the scheduled spam could NOT fire right
+// now. START used to enable the scheduler blindly and the loop
+// then failed silently (no text / no group / bot not in the group
+// / no active sender) — from the outside it just looked dead.
+// Now START refuses to enable until this is empty, and the panel
+// shows the problems.
+function checkSchedulerReady()
+{
+    $problems = [];
+    $scheduler = getScheduler();
+    if (!$scheduler) {
+        return ["زمان‌بندی پیدا نشد."];
+    }
+    $chatId = schedulerChatId();
+    if ($chatId === 0) {
+        $problems[] = "گروه ست نشده — با 🔗 SET GROUP گروه رو ست کن.";
+    } elseif ($chatId > 0) {
+        $problems[] = "این آیدی پی‌وی یه کاربره (ID {$chatId})، نه یه گروه — با 🔗 SET GROUP گروه واقعی رو ست کن.";
+    }
+    $text = trim($scheduler["text"] ?? "");
+    if ($text === "") {
+        $problems[] = "متن تنظیم نشده — با ✏️ CHANGE TEXT یه متن بذار.";
+    }
+    if ($chatId < 0) {
+        // Is the main bot actually in the group? A bot that was
+        // never added (or was kicked) makes every firing fail.
+        $member = bot("getChatMember", ["chat_id" => $chatId, "user_id" => (int)BOT_ID]);
+        $status = $member["result"]["status"] ?? "";
+        if (empty($member["ok"]) || !in_array($status, ["member", "administrator", "creator"], true)) {
+            $problems[] = "ربات اصلی توی گروه نیست — اول ربات رو به گروه اضافه کن.";
+        }
+        // At least one attacker must be able to send in this group.
+        if (!getActiveSenders($chatId)) {
+            $problems[] = "همه اتکرها برای این گروه خاموش هستن — از بخش 👥 گروه‌ها یکی رو روشن کن.";
+        }
+    }
+    return $problems;
+}
+
+
 function showSpamPanel($chat_id, $message_id)
 {
     $scheduler = getScheduler();
@@ -4004,6 +4132,17 @@ function showSpamPanel($chat_id, $message_id)
         $groupLabel = "Not set";
     }
 
+    // Edit 21: the panel shows whether the scheduler can actually
+    // fire — START used to enable it blindly while the loop failed
+    // silently (no text / no group / bot not in the group).
+    $readyProblems = checkSchedulerReady();
+    if ($readyProblems) {
+        $readyLine = "⚠️ آماده نیست:\n• " . implode("\n• ", $readyProblems);
+    } else {
+        $readyLine = "✅ آماده — با START شروع می‌شه";
+    }
+
+
     bot("editMessageText",[
         "chat_id"=>$chat_id,
         "message_id"=>$message_id,
@@ -4024,7 +4163,7 @@ function showSpamPanel($chat_id, $message_id)
 📝 Text:
 {$text}
 
-Select option 👇",
+{$readyLine}\n\nSelect option 👇",
 
         "reply_markup"=>json_encode([
             "inline_keyboard"=>[
@@ -4041,6 +4180,14 @@ Select option 👇",
                         "style"=>"danger"
                     ]
                 ],
+                [
+                    [
+                        "text"=>"🧪 تست ارسال",
+                        "callback_data"=>"spam_test",
+                        "style"=>"primary"
+                    ]
+                ],
+
 
                 [
                     [

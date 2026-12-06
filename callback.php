@@ -2100,7 +2100,39 @@ switch($data){
 
     case "spam_start":
 
+        // Edit 21: START validates first — the scheduler used to
+        // enable blindly while the loop then failed silently (no
+        // text / no group / bot not in the group / no sender), so
+        // from the outside it just looked dead. Now it refuses
+        // and says exactly what is missing.
+        $readyProblems = checkSchedulerReady();
+        if ($readyProblems) {
+            bot("answerCallbackQuery",[
+                "callback_query_id"=>$callback["id"],
+                "text"=>"⚠️ آماده نیست"
+            ]);
+
+            bot("sendMessage",[
+                "chat_id"=>$chat_id,
+                "text"=>"⚠️ اسپم آماده نیست:\n• " . implode("\n• ", $readyProblems)
+            ]);
+
+            showSpamPanel(
+                $chat_id,
+                $message_id
+            );
+
+            break;
+        }
+
         setSchedulerStatus(1);
+        // First message on the next loop tick, not after a stale delay.
+        setSchedulerLastSend(0);
+
+        bot("answerCallbackQuery",[
+            "callback_query_id"=>$callback["id"],
+            "text"=>"✅ شروع شد"
+        ]);
 
         showSpamPanel(
             $chat_id,
@@ -2113,6 +2145,69 @@ switch($data){
     case "spam_stop":
 
         setSchedulerStatus(0);
+
+        showSpamPanel(
+            $chat_id,
+            $message_id
+        );
+
+        break;
+
+
+    case "spam_test":
+
+        // Edit 21: sends ONE message right now through the exact
+        // scheduled path (same text + mentions, same sender
+        // rotation) and reports the real result — the fastest way
+        // to prove the whole chain works, or to see the real
+        // Telegram error when it does not.
+        $readyProblems = checkSchedulerReady();
+        if ($readyProblems) {
+            bot("answerCallbackQuery",[
+                "callback_query_id"=>$callback["id"],
+                "text"=>"⚠️ آماده نیست"
+            ]);
+
+            bot("sendMessage",[
+                "chat_id"=>$chat_id,
+                "text"=>"⚠️ تست ارسال نشد:\n• " . implode("\n• ", $readyProblems)
+            ]);
+
+            showSpamPanel(
+                $chat_id,
+                $message_id
+            );
+
+            break;
+        }
+
+        $built = buildScheduledSpamMessage();
+        if (isset($built["error"])) {
+            bot("answerCallbackQuery",[
+                "callback_query_id"=>$callback["id"],
+                "text"=>"❌ " . $built["error"]
+            ]);
+
+            break;
+        }
+
+        $testChatId = schedulerChatId();
+        $testSenders = getActiveSenders($testChatId);
+        $testSender = $testSenders[0];
+        $testResult = sendTaggedMessage($testSender, $testChatId, $built["text"], $built["entities"]);
+
+        if (!empty($testResult["ok"])) {
+            bot("answerCallbackQuery",[
+                "callback_query_id"=>$callback["id"],
+                "text"=>"✅ تست ارسال شد"
+            ]);
+        } else {
+            $testErr = $testResult["description"] ?? "خطای نامشخص";
+            bot("sendMessage",[
+                "chat_id"=>$chat_id,
+                "text"=>"❌ تست ارسال نشد:\n" . $testErr
+            ]);
+        }
 
         showSpamPanel(
             $chat_id,
@@ -2322,7 +2417,18 @@ if($data == "spam_set_group"){
 https://t.me/c/1234567890
 @groupname
 
-ربات باید توی گروه باشه."
+ربات باید توی گروه باشه.",
+        // Edit 21: red Cancel under the prompt — clears the
+        // waiting state without sending anything.
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[[
+                [
+                    "text"=>"✖ کنسل",
+                    "callback_data"=>"spam_prompt_cancel",
+                    "style"=>"danger"
+                ]
+            ]]
+        ])
     ]);
 
     return;
@@ -2348,7 +2454,48 @@ if($data == "spam_target"){
 
     bot("sendMessage",[
         "chat_id"=>$chat_id,
-        "text"=>"🎯 روی پیام شخص موردنظر ریپلای کن یا یوزرنیم/آیدیش رو بفرست."
+        "text"=>"🎯 روی پیام شخص موردنظر ریپلای کن یا یوزرنیم/آیدیش رو بفرست. لینک چت کاربر (t.me/username) هم قبول می‌شه.",
+        // Edit 21: red Cancel under the prompt — clears the
+        // waiting state without sending anything.
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[[
+                [
+                    "text"=>"✖ کنسل",
+                    "callback_data"=>"spam_prompt_cancel",
+                    "style"=>"danger"
+                ]
+            ]]
+        ])
+    ]);
+
+    return;
+}
+
+
+/*
+====================
+CANCEL A SPAM PROMPT (Edit 21)
+====================
+The red ✖ کنسل button under the ADD TARGET / SET GROUP prompts:
+clears the waiting state and edits the prompt away, so a stuck
+state never needs a random message to escape it.
+*/
+
+if($data == "spam_prompt_cancel"){
+
+    clearAdminState(
+        $callback["from"]["id"]
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✖ لغو شد"
+    ]);
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "text"=>"✖ لغو شد."
     ]);
 
     return;
