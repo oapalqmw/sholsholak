@@ -503,6 +503,8 @@
   .ico-texts-b{background-image:url("icons/notes-b.png")}
   .ico-system-a{background-image:url("icons/gear-a.png")}
   .ico-system-b{background-image:url("icons/gear-b.png")}
+  .ico-appearance-a{background-image:url("icons/appearance-a.png")}
+  .ico-appearance-b{background-image:url("icons/appearance-b.png")}
   .stat-chip .menu-ico{width:18px;height:18px}
   /* Edit 21 — refresh button (owners/admins/tokens lists): the
      repeat icon in a small glass circle; it spins (transform-only)
@@ -955,10 +957,12 @@
      key; secIconHtml returns the icon span (variant "b" everywhere
      since Edit 21 — Ali said the home-page icons are the good ones
      and the drawer must use exactly those), or the plain emoji for
-     sections with no icon (appearance, groups). */
+     sections with no icon (groups only, since Edit 22 gave the
+     appearance section its own palette icon). */
   var MENU_ICONS = {
     owner: "owners", admin: "admins", token: "tokens", spam: "spam",
-    repeat: "repeat", enemy: "enemies", text: "texts", system: "system"
+    repeat: "repeat", enemy: "enemies", text: "texts", system: "system",
+    appearance: "appearance"
   };
   var GROUP_ICONS = ["owners", "admins", "tokens", "spam", "repeat", "enemies", "texts", "system"];
   function secIconHtml(sec, variant){
@@ -1047,7 +1051,10 @@
     appCard.className = "cmd-group";
     appCard.style.animationDelay = "0s";
     var ah = document.createElement("h2");
-    ah.textContent = appSec.icon + " " + appSec.title;
+    var aic = document.createElement("span");
+    aic.className = "menu-ico ico-appearance-b";
+    ah.appendChild(aic);
+    ah.appendChild(document.createTextNode(" " + appSec.title));
     appCard.appendChild(ah);
     var ab = document.createElement("button");
     ab.className = "app-open";
