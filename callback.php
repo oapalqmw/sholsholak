@@ -2134,6 +2134,20 @@ switch($data){
             "text"=>"✅ شروع شد"
         ]);
 
+        // Edit 23: prove START works right now — fire one scheduled
+        // message synchronously in this request instead of trusting
+        // the background loop for the first one (the loop can be
+        // dead after a deploy; TEST proved the chain works but
+        // START never did). The loop still owns the later firings,
+        // and the claim-slot logic keeps the sync tick and the loop
+        // from double-sending.
+        if (!runScheduledSpam()) {
+            bot("sendMessage",[
+                "chat_id"=>$chat_id,
+                "text"=>"⚠️ تایمر روشن شد ولی اولین پیام فرستاده نشد — احتمالاً ارسال لحظه‌ای خطا داد؛ تایمر دوباره تلاش می‌کنه. اگه پیام بعدی هم نیومد، توی پنل خط «ساعت» رو چک کن."
+            ]);
+        }
+
         showSpamPanel(
             $chat_id,
             $message_id
@@ -2154,67 +2168,6 @@ switch($data){
         break;
 
 
-    case "spam_test":
-
-        // Edit 21: sends ONE message right now through the exact
-        // scheduled path (same text + mentions, same sender
-        // rotation) and reports the real result — the fastest way
-        // to prove the whole chain works, or to see the real
-        // Telegram error when it does not.
-        $readyProblems = checkSchedulerReady();
-        if ($readyProblems) {
-            bot("answerCallbackQuery",[
-                "callback_query_id"=>$callback["id"],
-                "text"=>"⚠️ آماده نیست"
-            ]);
-
-            bot("sendMessage",[
-                "chat_id"=>$chat_id,
-                "text"=>"⚠️ تست ارسال نشد:\n• " . implode("\n• ", $readyProblems)
-            ]);
-
-            showSpamPanel(
-                $chat_id,
-                $message_id
-            );
-
-            break;
-        }
-
-        $built = buildScheduledSpamMessage();
-        if (isset($built["error"])) {
-            bot("answerCallbackQuery",[
-                "callback_query_id"=>$callback["id"],
-                "text"=>"❌ " . $built["error"]
-            ]);
-
-            break;
-        }
-
-        $testChatId = schedulerChatId();
-        $testSenders = getActiveSenders($testChatId);
-        $testSender = $testSenders[0];
-        $testResult = sendTaggedMessage($testSender, $testChatId, $built["text"], $built["entities"]);
-
-        if (!empty($testResult["ok"])) {
-            bot("answerCallbackQuery",[
-                "callback_query_id"=>$callback["id"],
-                "text"=>"✅ تست ارسال شد"
-            ]);
-        } else {
-            $testErr = $testResult["description"] ?? "خطای نامشخص";
-            bot("sendMessage",[
-                "chat_id"=>$chat_id,
-                "text"=>"❌ تست ارسال نشد:\n" . $testErr
-            ]);
-        }
-
-        showSpamPanel(
-            $chat_id,
-            $message_id
-        );
-
-        break;
 
 
     case "spam_delay_up":
@@ -2408,7 +2361,10 @@ if($data == "spam_set_group"){
         "text"=>"🔗 Send the group link"
     ]);
 
-    bot("sendMessage",[
+    // Edit 23: remember which message this prompt is, so answering
+    // it can strip its ✖ کنسل button (setAdminState again with
+    // the prompt ids — INSERT OR REPLACE overwrites the row).
+    $promptRes = bot("sendMessage",[
         "chat_id"=>$chat_id,
         "text"=>
 "🔗 لینک گروه رو بفرست.
@@ -2430,6 +2386,12 @@ https://t.me/c/1234567890
             ]]
         ])
     ]);
+    setAdminState(
+        $callback["from"]["id"],
+        "spam_set_group",
+        $chat_id,
+        (int)($promptRes["result"]["message_id"] ?? 0)
+    );
 
     return;
 }
@@ -2452,7 +2414,9 @@ if($data == "spam_target"){
         "text"=>"🎯 Select target"
     ]);
 
-    bot("sendMessage",[
+    // Edit 23: remember which message this prompt is, so answering
+    // it can strip its ✖ کنسل button (see spam_set_group above).
+    $promptRes = bot("sendMessage",[
         "chat_id"=>$chat_id,
         "text"=>"🎯 روی پیام شخص موردنظر ریپلای کن یا یوزرنیم/آیدیش رو بفرست. لینک چت کاربر (t.me/username) هم قبول می‌شه.",
         // Edit 21: red Cancel under the prompt — clears the
@@ -2467,6 +2431,12 @@ if($data == "spam_target"){
             ]]
         ])
     ]);
+    setAdminState(
+        $callback["from"]["id"],
+        "spam_add_target",
+        $chat_id,
+        (int)($promptRes["result"]["message_id"] ?? 0)
+    );
 
     return;
 }

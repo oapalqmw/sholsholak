@@ -64,6 +64,8 @@ if ($adminState === "spam_add_target") {
         );
 
 
+        // Edit 23: the answered prompt loses its ✖ کنسل button.
+        clearPromptKeyboard($user_id);
         clearAdminState($user_id);
 
 
@@ -109,6 +111,8 @@ if ($adminState === "spam_add_target") {
     if ($target["kind"] === "username") {
         $pendName = $target["username"];
         if (pendingUserExists("spam", $pendName)) {
+            // Edit 23: the answered prompt loses its ✖ کنسل button.
+            clearPromptKeyboard($user_id);
             clearAdminState($user_id);
             bot("sendMessage",[
                 "chat_id"=>$chat_id,
@@ -117,6 +121,8 @@ if ($adminState === "spam_add_target") {
             return;
         }
         addPendingUser("spam", $pendName, $user_id);
+        // Edit 23: the answered prompt loses its ✖ کنسل button.
+        clearPromptKeyboard($user_id);
         clearAdminState($user_id);
         bot("sendMessage",[
             "chat_id"=>$chat_id,
@@ -130,6 +136,8 @@ if ($adminState === "spam_add_target") {
         $target["first_name"] ?? "Unknown",
         $user_id
     );
+    // Edit 23: the answered prompt loses its ✖ کنسل button.
+    clearPromptKeyboard($user_id);
     clearAdminState($user_id);
     bot("sendMessage",[
         "chat_id"=>$chat_id,
@@ -173,6 +181,8 @@ https://t.me/c/1234567890
     }
     $gid = (int)$chat["result"]["id"];
     setSpamChat($gid);
+    // Edit 23: the answered prompt loses its ✖ کنسل button.
+    clearPromptKeyboard($user_id);
     clearAdminState($user_id);
     $gname = trim($chat["result"]["title"] ?? "");
     if ($gname === "") {

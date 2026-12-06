@@ -195,6 +195,43 @@ try {
 
 }
 
+// Edit 23: scheduler heartbeat (last_tick) + the prompt message a
+// waiting admin state came from (so its cancel button can be
+// removed once answered). try/catch ALTERs: they run at every
+// container start and must be no-ops when the columns exist.
+try {
+
+    $db->exec("
+        ALTER TABLE scheduler
+        ADD COLUMN last_tick INTEGER DEFAULT 0
+    ");
+
+}catch(Exception $e){
+
+}
+
+try {
+
+    $db->exec("
+        ALTER TABLE admin_states
+        ADD COLUMN prompt_chat_id INTEGER DEFAULT 0
+    ");
+
+}catch(Exception $e){
+
+}
+
+try {
+
+    $db->exec("
+        ALTER TABLE admin_states
+        ADD COLUMN prompt_message_id INTEGER DEFAULT 0
+    ");
+
+}catch(Exception $e){
+
+}
+
 $db->exec("
 INSERT OR IGNORE INTO scheduler
 (

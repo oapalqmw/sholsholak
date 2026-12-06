@@ -45,6 +45,12 @@ if ($oldPid > 0 && $oldPid !== $myPid && cronLoopIsAlive($oldPid)) {
 @file_put_contents($pidFile, (string)$myPid);
 
 while (true) {
+    // Edit 23: if another loop took over (its pid is in the file),
+    // this one exits instead of double-ticking.
+    $currentPid = (int)@file_get_contents($pidFile);
+    if ($currentPid > 0 && $currentPid !== $myPid) {
+        exit(0);
+    }
     try {
         runScheduledSpam();
     } catch (Throwable $e) {

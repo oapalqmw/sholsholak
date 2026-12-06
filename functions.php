@@ -2579,22 +2579,62 @@ ADMIN STATE
 ====================  
 */  
   
-function setAdminState($admin_id,$state)  
+function setAdminState($admin_id,$state,$promptChatId = 0,$promptMessageId = 0)  
 {  
     global $db;  
   
     $stmt=$db->prepare("  
     INSERT OR REPLACE INTO admin_states(  
         admin_id,  
-        state  
+        state,
+        prompt_chat_id,
+        prompt_message_id
     )  
-    VALUES(?,?)  
+    VALUES(?,?,?,?)  
     ");  
   
     return $stmt->execute([  
         $admin_id,  
-        $state  
+        $state,
+        (int)$promptChatId,
+        (int)$promptMessageId
     ]);  
+}
+
+// Edit 23: the prompt message a waiting state came from (the ADD
+// TARGET / SET GROUP prompt with the red ✖ کنسل button). [chat_id,
+// message_id], or [0, 0] when there is none.
+function getAdminStatePrompt($admin_id)
+{
+    global $db;
+    $stmt = $db->prepare("
+    SELECT prompt_chat_id, prompt_message_id
+    FROM admin_states
+    WHERE admin_id = ?
+    ");
+    $stmt->execute([$admin_id]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        return [0, 0];
+    }
+    return [(int)($row["prompt_chat_id"] ?? 0), (int)($row["prompt_message_id"] ?? 0)];
+}
+
+// Edit 23: when a prompt WITH a cancel button is answered, the
+// prompt must lose its button — Ali saw stale ✖ کنسل buttons
+// sitting under answered prompts. Call BEFORE clearAdminState
+// (which deletes the stored prompt ids).
+function clearPromptKeyboard($admin_id)
+{
+    [$chatId, $messageId] = getAdminStatePrompt($admin_id);
+    if ($chatId === 0 || $messageId === 0) {
+        return;
+    }
+    bot("editMessageReplyMarkup", [
+        "chat_id" => $chatId,
+        "message_id" => $messageId,
+        "reply_markup" => json_encode(["inline_keyboard" => []])
+    ]);
 }  
   
   
@@ -3529,6 +3569,9 @@ function runScheduledSpam()
         return false;
     }
 
+    // Edit 23: heartbeat — this tick happened, whatever follows.
+    schedulerHeartbeat();
+
     $delay = (int)($scheduler["delay"] ?? 10);
     if ($delay < 10) {
         $delay = 10;
@@ -3619,7 +3662,52 @@ function cronLoopIsAlive($pid)
     if ($pid <= 0) {
         return false;
     }
-    return file_exists("/proc/" . $pid);
+    if (!file_exists("/proc/" . $pid)) {
+        return false;
+    }
+    // Edit 23: a bare /proc/<pid> check is NOT enough — after a
+    // container restart (every deploy) the old PID can be reused by
+    // an unrelated process, and the loop would then never respawn:
+    // START on, nothing ever sent (the Edit 23 spam bug — TEST
+    // worked because it sends synchronously, START never did).
+    // The process must really be this loop.
+    $cmdline = @file_get_contents("/proc/" . $pid . "/cmdline");
+    if ($cmdline === false || $cmdline === "") {
+        return false;
+    }
+    return str_contains($cmdline, "cron_loop.php");
+}
+
+// Edit 23: scheduler heartbeat — every tick (loop, webhook or mini
+// app) stamps last_tick, so the panel can SHOW whether the clock
+// is alive instead of the scheduler dying silently. Only stamped
+// while enabled, and at most once per 5s.
+function schedulerHeartbeat()
+{
+    global $db;
+    $stmt = $db->prepare("
+        UPDATE scheduler
+        SET last_tick = ?
+        WHERE id = 1 AND (last_tick IS NULL OR last_tick < ? - 5)
+    ");
+    $stmt->execute([time(), time()]);
+}
+
+function schedulerLoopAlive()
+{
+    $s = getScheduler();
+    if (!$s) {
+        return false;
+    }
+    $tick = (int)($s["last_tick"] ?? 0);
+    return $tick > 0 && (time() - $tick) <= 40;
+}
+
+function schedulerLastTickAge()
+{
+    $s = getScheduler();
+    $tick = (int)($s["last_tick"] ?? 0);
+    return $tick > 0 ? (time() - $tick) : -1;
 }
 
 function ensureCronLoop()
@@ -4142,6 +4230,14 @@ function showSpamPanel($chat_id, $message_id)
         $readyLine = "✅ آماده — با START شروع می‌شه";
     }
 
+    // Edit 23: the scheduler clock is visible now — a dead loop
+    // used to look exactly like a working one (START on, nothing
+    // ever sent). The heartbeat is stamped by every tick.
+    $tickAge = schedulerLastTickAge();
+    $loopLine = schedulerLoopAlive()
+        ? "⏱ ساعت: 🟢 فعال (آخرین تیک {$tickAge} ثانیه پیش)"
+        : "⏱ ساعت: 🔴 خوابیده — با هر پیام یا اکشن مینی‌اپ دوباره روشن می‌شه";
+
 
     bot("editMessageText",[
         "chat_id"=>$chat_id,
@@ -4163,7 +4259,9 @@ function showSpamPanel($chat_id, $message_id)
 📝 Text:
 {$text}
 
-{$readyLine}\n\nSelect option 👇",
+{$readyLine}
+
+{$loopLine}\n\nSelect option 👇",
 
         "reply_markup"=>json_encode([
             "inline_keyboard"=>[
@@ -4180,15 +4278,6 @@ function showSpamPanel($chat_id, $message_id)
                         "style"=>"danger"
                     ]
                 ],
-                [
-                    [
-                        "text"=>"🧪 تست ارسال",
-                        "callback_data"=>"spam_test",
-                        "style"=>"primary"
-                    ]
-                ],
-
-
                 [
                     [
                         "text"=>"🎯 𝗔𝗗𝗗 𝗧𝗔𝗥𝗚𝗘𝗧",
