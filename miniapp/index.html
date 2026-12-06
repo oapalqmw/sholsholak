@@ -312,7 +312,6 @@
   /* Edit 23 — every command row starts with its section icon
      (Ali: the rectangular rows from مالک‌ها to توکن‌ها had no
      emoji before them, while the home headers did). */
-  .cmd-row .menu-ico{width:20px;height:20px}
   .cmd-code{
     font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;font-weight:700;
     color:#e9d5ff;background:rgba(var(--acc-deep-rgb),.35);
@@ -1043,14 +1042,11 @@
   /* Edit 23 — iconHtml is the section icon span (variant "b"),
      placed first so it sits before the command in RTL reading
      order, like the section headers above the rows. */
-  function cmdRow(code, desc, iconHtml){
+  /* Edit 24: no icon here — the command rows are the copyable
+     commands; their icons live in the stats chips instead. */
+  function cmdRow(code, desc){
     var row = document.createElement("div");
     row.className = "cmd-row";
-    if (iconHtml) {
-      var ic = document.createElement("span");
-      ic.innerHTML = iconHtml;
-      row.appendChild(ic.firstChild);
-    }
     var c = document.createElement("span");
     c.className = "cmd-code";
     c.textContent = code;
@@ -1117,7 +1113,7 @@
       var card = document.createElement("div");
       card.className = "cmd-card";
       var gIcon = '<span class="menu-ico ico-' + GROUP_ICONS[gi] + '-b"></span>';
-      g.items.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1], gIcon)); });
+      g.items.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1])); });
       sec.appendChild(card);
       host.appendChild(sec);
     });
@@ -1180,7 +1176,7 @@
     $("secSub").textContent = sec.sub;
     var host = $("secCmds");
     host.innerHTML = "";
-    if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1], secIconHtml(sec, "b"))); });
+    if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
     $("secManage").innerHTML = "";
     buildManage(sec);
     $("view-home").style.display = "none";
@@ -2247,12 +2243,16 @@
       var s = res.stats;
       host.innerHTML = "";
       /* Edit 21 — the stats chips use the same home-page icons
-         (variant "b") as the menu, not emoji. */
+         (variant "b") as the menu, not emoji.
+         Edit 24: these keys are SECTION keys (ico-owners-b etc.),
+         matching the CSS rules — the old icon-file keys
+         (crown/people/notes/robot) have no CSS rule at all, so the
+         spans were invisible since Edit 21. */
       var items = [
-        ["crown", t("stat_owners"), s.owners],
-        ["people", t("stat_enemies"), s.enemies],
-        ["notes", t("stat_texts"), s.texts],
-        ["robot", t("stat_tokens"), s.tokens]
+        ["owners", t("stat_owners"), s.owners],
+        ["enemies", t("stat_enemies"), s.enemies],
+        ["texts", t("stat_texts"), s.texts],
+        ["tokens", t("stat_tokens"), s.tokens]
       ];
       items.forEach(function(it){
         var c = document.createElement("span");
