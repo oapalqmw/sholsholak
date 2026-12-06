@@ -386,10 +386,19 @@ switch ($action) {
         if (!$isAdm) {
             apiOut(["ok" => false, "error" => "فقط ادمین می‌تونه تارگت اسپم اضافه کنه."], 403);
         }
-        // Edit 20: a chat link is NOT a target (same guard as the bot
-        // panel — a link used to become an invisible, undeletable
-        // pending target).
+        // Edit 20/21: a GROUP chat link is NOT a target (same guard
+        // as the bot panel — a link used to become an invisible,
+        // undeletable pending target). A USER's chat link
+        // (t.me/<username>) is converted to @username just above.
         $rawTarget = trim((string)($input["target"] ?? ""));
+        // Edit 21: a USER's chat link (t.me/<username>) IS a target —
+        // resolve the username and lock onto them. Group links stay
+        // rejected below (they are not users).
+        $linkUser = userLinkUsername($rawTarget);
+        if ($linkUser !== null) {
+            $input["target"] = "@" . $linkUser;
+            $rawTarget = $input["target"];
+        }
         if (str_contains($rawTarget, "t.me/") || str_starts_with($rawTarget, "http") || str_contains($rawTarget, "://")) {
             apiOut(["ok" => false, "error" => "این لینک گروهه، نه تارگت — گروه رو از پنل بات با 🔗 SET GROUP ست کن."], 400);
         }
@@ -752,6 +761,61 @@ switch ($action) {
             "texts" => $texts, "tokens" => $tokens, "spam_targets" => $spamTargets,
             "stickers" => $stickers, "gifs" => $gifs,
         ]]);
+
+    case "refresh_people":
+        // Edit 21: re-fetch the stored name/username (and bot
+        // username) of owners / admins / tokens from Telegram and
+        // write the fresh values back, so a renamed user or bot
+        // shows up correctly in the lists. A row whose info cannot
+        // be fetched is kept as-is and counted as failed — never
+        // deleted.
+        $kind = trim((string)($input["kind"] ?? ""));
+        if ($kind === "owner") {
+            if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+            $rows = getAllOwners();
+        } elseif ($kind === "admin") {
+            if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+            $rows = getAdmins();
+        } elseif ($kind === "token") {
+            if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+            $rows = getAllBotTokens();
+        } else {
+            apiOut(["ok" => false, "error" => "نوع نامعتبر."], 400);
+        }
+        $updated = 0;
+        $failed = 0;
+        foreach ($rows as $row) {
+            if ($kind === "token") {
+                $me = botWithToken($row["token"] ?? "", "getMe");
+                $un = trim($me["result"]["username"] ?? "");
+                if (!empty($me["ok"]) && $un !== "") {
+                    $stmt = $db->prepare("UPDATE bot_tokens SET bot_username = ? WHERE id = ?");
+                    $stmt->execute([$un, (int)$row["id"]]);
+                    $updated++;
+                } else {
+                    $failed++;
+                }
+                continue;
+            }
+            $uidRow = (int)($row["user_id"] ?? 0);
+            if ($uidRow === 0) {
+                continue;
+            }
+            $chat = bot("getChat", ["chat_id" => $uidRow]);
+            $first = trim($chat["result"]["first_name"] ?? "");
+            if (empty($chat["ok"]) || $first === "") {
+                $failed++;
+                continue;
+            }
+            $un = ltrim(trim($chat["result"]["username"] ?? ""), "@");
+            $table = $kind === "owner" ? "owners" : "admins";
+            $stmt = $db->prepare("UPDATE {$table} SET username = ?, first_name = ? WHERE user_id = ?");
+            $stmt->execute([$un, $first, $uidRow]);
+            $stmt = $db->prepare("INSERT OR REPLACE INTO known_users (user_id, username, first_name, last_seen) VALUES (?, ?, ?, ?)");
+            $stmt->execute([$uidRow, $un, $first, time()]);
+            $updated++;
+        }
+        apiOut(["ok" => true, "updated" => $updated, "failed" => $failed, "message" => "به‌روز شد: {$updated} مورد" . ($failed > 0 ? " — {$failed} مورد نشد" : "")]);
 
     case "groups":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);

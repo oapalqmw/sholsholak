@@ -484,7 +484,7 @@
      keep their own neon colors in every theme; only the soft glow
      behind them follows the theme accent. */
   .menu-ico{display:inline-block;width:26px;height:26px;background-size:contain;background-position:center;background-repeat:no-repeat;flex:none;filter:drop-shadow(0 0 4px rgba(var(--acc),.45))}
-  .mi-ico .menu-ico{width:22px;height:22px}
+  .mi-ico .menu-ico{width:26px;height:26px}
   .cmd-group h2 .menu-ico{width:30px;height:30px}
   .section-head h1 .menu-ico{width:32px;height:32px;vertical-align:-7px}
   .ico-owners-a{background-image:url("icons/crown-a.png")}
@@ -503,6 +503,15 @@
   .ico-texts-b{background-image:url("icons/notes-b.png")}
   .ico-system-a{background-image:url("icons/gear-a.png")}
   .ico-system-b{background-image:url("icons/gear-b.png")}
+  .stat-chip .menu-ico{width:18px;height:18px}
+  /* Edit 21 — refresh button (owners/admins/tokens lists): the
+     repeat icon in a small glass circle; it spins (transform-only)
+     while the server re-fetches names from Telegram. */
+  .list-head.has-refresh{display:flex;align-items:center;justify-content:space-between}
+  .refresh-btn{width:34px;height:34px;flex:none;border-radius:50%;border:1px solid rgba(var(--acc),.35);background:rgba(var(--acc),.12);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+  .refresh-btn .menu-ico{width:20px;height:20px}
+  .refresh-btn.spinning .menu-ico{animation:spinOnce .9s linear infinite}
+  @keyframes spinOnce{to{transform:rotate(360deg)}}
   .menu-item .mi-chev{margin-inline-start:auto;color:var(--muted);font-size:16px}
   .menu-item.locked{opacity:.45}
   .menu-item small{display:block;font-size:11.5px;color:var(--muted);font-weight:400;margin-top:2px}
@@ -666,6 +675,7 @@
       empty: "هنوز چیزی ثبت نشده.", confirm_delete: "حذف بشه؟",
       err_conn: "خطا در اتصال", err_generic: "خطا",
       saved: "ثبت شد", deleted: "حذف شد", done: "انجام شد",
+      refresh_btn: "به‌روزرسانی", refresh_done: "به‌روز شد", refresh_fail: "به‌روزرسانی انجام نشد",
       write_first: "❌ اول یه چیزی بنویس", submit: "✅ ثبت کن",
       add_new_x: "➕ {x} جدید", add_text: "➕ متن جدید", add_token: "➕ ست توکن", add_new: "➕ اضافه کردن",
       token_note: "توکن‌ها رو دستی وارد کن — هر توکن توی یه خط. بعد از زدن «ست توکن»، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.",
@@ -757,6 +767,7 @@
       empty: "Nothing saved yet.", confirm_delete: "Delete it?",
       err_conn: "Connection error", err_generic: "Error",
       saved: "Saved", deleted: "Deleted", done: "Done",
+      refresh_btn: "Refresh", refresh_done: "Refreshed", refresh_fail: "Refresh failed",
       write_first: "❌ Write something first", submit: "✅ Save",
       add_new_x: "➕ New {x}", add_text: "➕ New text", add_token: "➕ Set token", add_new: "➕ Add",
       token_note: "Enter tokens manually — one per line. After tapping “Set token”, you will see the bots one by one with their name and profile.",
@@ -941,9 +952,10 @@
   buildStrings();
 
   /* Edit 20 — menu icons. MENU_ICONS maps a section id to its icon
-     key; secIconHtml returns the icon span (variant "a" for the small
-     drawer item, "b" for the bigger home card + section header), or
-     the plain emoji for sections with no icon (appearance, groups). */
+     key; secIconHtml returns the icon span (variant "b" everywhere
+     since Edit 21 — Ali said the home-page icons are the good ones
+     and the drawer must use exactly those), or the plain emoji for
+     sections with no icon (appearance, groups). */
   var MENU_ICONS = {
     owner: "owners", admin: "admins", token: "tokens", spam: "spam",
     repeat: "repeat", enemy: "enemies", text: "texts", system: "system"
@@ -1178,7 +1190,7 @@
       var allowed = sec.roles.indexOf(myRole) !== -1;
       var b = document.createElement("button");
       b.className = "menu-item" + (allowed ? "" : " locked");
-      b.innerHTML = '<span class="mi-ico">' + secIconHtml(sec, "a") + '</span><span>' + sec.title +
+      b.innerHTML = '<span class="mi-ico">' + secIconHtml(sec, "b") + '</span><span>' + sec.title +
         '<small>' + (allowed ? sec.sub : t("locked_prefix") + sec.roles.map(roleName).join(t("and"))) + '</small></span>' +
         // The drawer stays on the right in both languages (Edit 18),
         // so the chevron always points left.
@@ -1280,6 +1292,39 @@
     h.className = "list-head";
     h.textContent = title;
     host.appendChild(h);
+    return h;
+  }
+  /* Edit 21 — the refresh button for the owners/admins/tokens
+     lists: the repeat icon (the gold circular arrows); it spins
+     while the server re-fetches each row's current name and
+     username from Telegram. */
+  function refreshButton(sec){
+    var b = document.createElement("button");
+    b.className = "refresh-btn";
+    b.title = t("refresh_btn");
+    b.innerHTML = '<span class="menu-ico ico-refresh-b"></span>';
+    b.addEventListener("click", function(){ refreshPeople(sec, b); });
+    return b;
+  }
+  function refreshPeople(sec, btn){
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add("spinning");
+    haptic("light");
+    api("refresh_people", {kind: sec.kind === "token" ? "token" : sec.kind}).then(function(res){
+      btn.disabled = false;
+      btn.classList.remove("spinning");
+      if (res && res.ok) {
+        toast("✅ " + (res.message || t("refresh_done")));
+        haptic("success");
+        reloadList(sec);
+        loadStats();
+      } else toast("❌ " + ((res && res.error) || t("refresh_fail")), true);
+    }).catch(function(){
+      btn.disabled = false;
+      btn.classList.remove("spinning");
+      toast("❌ " + t("err_conn"), true);
+    });
   }
   function listEmpty(host){
     var e = document.createElement("div");
@@ -2014,7 +2059,9 @@
     var host = sec._listHost;
     host.innerHTML = "";
     var items = res[sec._permListKey] || [];
-    listHeading(host, sec.listTitle);
+    var head = listHeading(host, sec.listTitle);
+    head.classList.add("has-refresh");
+    head.appendChild(refreshButton(sec));
     if (!items.length) { listEmpty(host); return; }
     var note = document.createElement("p");
     note.className = "perm-note";
@@ -2116,7 +2163,11 @@
       var items = res.lists[sec.list] || [];
       var host = sec._listHost;
       host.innerHTML = "";
-      listHeading(host, sec.listTitle || t("list_current"));
+      var head = listHeading(host, sec.listTitle || t("list_current"));
+      if (sec.list === "tokens") {
+        head.classList.add("has-refresh");
+        head.appendChild(refreshButton(sec));
+      }
       if (!items.length) { listEmpty(host); return; }
       items.forEach(function(it){
         var row;
@@ -2164,16 +2215,21 @@
       if (!res || !res.ok || !res.stats) { host.style.display = "none"; return; }
       var s = res.stats;
       host.innerHTML = "";
+      /* Edit 21 — the stats chips use the same home-page icons
+         (variant "b") as the menu, not emoji. */
       var items = [
-        ["👑", t("stat_owners"), s.owners],
-        ["👥", t("stat_enemies"), s.enemies],
-        ["📝", t("stat_texts"), s.texts],
-        ["🤖", t("stat_tokens"), s.tokens]
+        ["crown", t("stat_owners"), s.owners],
+        ["people", t("stat_enemies"), s.enemies],
+        ["notes", t("stat_texts"), s.texts],
+        ["robot", t("stat_tokens"), s.tokens]
       ];
       items.forEach(function(it){
         var c = document.createElement("span");
         c.className = "stat-chip";
-        c.textContent = it[0] + " " + it[1] + " ";
+        var ic = document.createElement("span");
+        ic.className = "menu-ico ico-" + it[0] + "-b";
+        c.appendChild(ic);
+        c.appendChild(document.createTextNode(" " + it[1] + " "));
         var b = document.createElement("b");
         b.textContent = it[2];
         c.appendChild(b);
