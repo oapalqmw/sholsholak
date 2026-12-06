@@ -309,6 +309,10 @@
   }
   .cmd-row:last-child{border-bottom:none}
   .cmd-row:active{transform:scale(.985);background:rgba(var(--acc),.14)}
+  /* Edit 23 — every command row starts with its section icon
+     (Ali: the rectangular rows from مالک‌ها to توکن‌ها had no
+     emoji before them, while the home headers did). */
+  .cmd-row .menu-ico{width:20px;height:20px}
   .cmd-code{
     font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;font-weight:700;
     color:#e9d5ff;background:rgba(var(--acc-deep-rgb),.35);
@@ -484,7 +488,7 @@
      keep their own neon colors in every theme; only the soft glow
      behind them follows the theme accent. */
   .menu-ico{display:inline-block;width:26px;height:26px;background-size:contain;background-position:center;background-repeat:no-repeat;flex:none;filter:drop-shadow(0 0 4px rgba(var(--acc),.45))}
-  .mi-ico .menu-ico{width:26px;height:26px}
+  .mi-ico .menu-ico{width:30px;height:30px}
   .cmd-group h2 .menu-ico{width:30px;height:30px}
   .section-head h1 .menu-ico{width:32px;height:32px;vertical-align:-7px}
   .ico-owners-a{background-image:url("icons/crown-a.png")}
@@ -505,6 +509,15 @@
   .ico-system-b{background-image:url("icons/gear-b.png")}
   .ico-appearance-a{background-image:url("icons/appearance-a.png")}
   .ico-appearance-b{background-image:url("icons/appearance-b.png")}
+  /* Edit 23 — the refresh button used class ico-refresh-b, which
+     never had a rule (the icon file is shared with the spam
+     section, whose class is ico-spam-b) — so the button was an
+     empty glass circle. And the groups section finally gets its
+     own icon: the people glyph hue-shifted blue -> green, so it
+     stays distinct from the (blue) enemies icon. */
+  .ico-refresh-b{background-image:url("icons/refresh-b.png")}
+  .ico-groups-a{background-image:url("icons/groups-a.png")}
+  .ico-groups-b{background-image:url("icons/groups-b.png")}
   .stat-chip .menu-ico{width:18px;height:18px}
   /* Edit 21 — refresh button (owners/admins/tokens lists): the
      repeat icon in a small glass circle; it spins (transform-only)
@@ -956,13 +969,13 @@
   /* Edit 20 — menu icons. MENU_ICONS maps a section id to its icon
      key; secIconHtml returns the icon span (variant "b" everywhere
      since Edit 21 — Ali said the home-page icons are the good ones
-     and the drawer must use exactly those), or the plain emoji for
-     sections with no icon (groups only, since Edit 22 gave the
-     appearance section its own palette icon). */
+     and the drawer must use exactly those). Since Edit 23 every
+     section has an icon (groups got its own green people icon), so
+     the emoji fallback is dead code kept for safety. */
   var MENU_ICONS = {
     owner: "owners", admin: "admins", token: "tokens", spam: "spam",
     repeat: "repeat", enemy: "enemies", text: "texts", system: "system",
-    appearance: "appearance"
+    appearance: "appearance", groups: "groups"
   };
   var GROUP_ICONS = ["owners", "admins", "tokens", "spam", "repeat", "enemies", "texts", "system"];
   function secIconHtml(sec, variant){
@@ -1027,9 +1040,17 @@
   }
 
   /* ---------- home ---------- */
-  function cmdRow(code, desc){
+  /* Edit 23 — iconHtml is the section icon span (variant "b"),
+     placed first so it sits before the command in RTL reading
+     order, like the section headers above the rows. */
+  function cmdRow(code, desc, iconHtml){
     var row = document.createElement("div");
     row.className = "cmd-row";
+    if (iconHtml) {
+      var ic = document.createElement("span");
+      ic.innerHTML = iconHtml;
+      row.appendChild(ic.firstChild);
+    }
     var c = document.createElement("span");
     c.className = "cmd-code";
     c.textContent = code;
@@ -1072,7 +1093,9 @@
           gcard.className = "cmd-group";
           gcard.style.animationDelay = (gi * 0.06) + "s";
           var gh = document.createElement("h2");
-          gh.textContent = gsec.icon + " " + gsec.title;
+          // Edit 23: same icon span as every other home card (was a
+          // plain 👥 emoji via textContent).
+          gh.innerHTML = secIconHtml(gsec, "b") + " " + gsec.title;
           gcard.appendChild(gh);
           var gb = document.createElement("button");
           gb.className = "app-open";
@@ -1093,7 +1116,8 @@
       sec.appendChild(h);
       var card = document.createElement("div");
       card.className = "cmd-card";
-      g.items.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1])); });
+      var gIcon = '<span class="menu-ico ico-' + GROUP_ICONS[gi] + '-b"></span>';
+      g.items.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1], gIcon)); });
       sec.appendChild(card);
       host.appendChild(sec);
     });
@@ -1156,7 +1180,7 @@
     $("secSub").textContent = sec.sub;
     var host = $("secCmds");
     host.innerHTML = "";
-    if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
+    if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1], secIconHtml(sec, "b"))); });
     $("secManage").innerHTML = "";
     buildManage(sec);
     $("view-home").style.display = "none";
@@ -2293,6 +2317,10 @@
       api("me", {}).then(function(res){
         if (res && res.ok) {
           myRole = res.role || "user";
+          // Edit 23: the home was already rendered with the
+          // default "user" role — re-render so role-gated cards
+          // (the owner-only groups card) actually appear.
+          renderCommands();
           if (res.user) {
             meData = res.user;
             if (res.user.first_name) {

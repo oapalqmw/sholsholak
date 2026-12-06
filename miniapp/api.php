@@ -255,6 +255,14 @@ $isMain = isMainOwner($uid);
 $isOwn = isOwner($uid);
 $isAdm = isAdmin($uid);
 
+// Edit 23: the mini app is how Ali drives the bot, so every
+// authenticated mini-app call also ticks the scheduler and makes
+// sure the loop is alive — the scheduler must not depend on the
+// detached loop alone (it can die silently after a deploy, and
+// then START does nothing while TEST still works).
+runScheduledSpam();
+ensureCronLoop();
+
 switch ($action) {
 
     case "me":
