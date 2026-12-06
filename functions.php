@@ -3783,11 +3783,188 @@ function clearSpamTargets()
     $db->exec("  
         DELETE FROM spam_targets  
     ");  
+
+    // Edit 20: CLEAR ALL must also wipe the pending (username-only)
+    // rows — the chat links Ali once pasted as targets lived there,
+    // invisible in the list, so CLEAR ALL never removed them.
+    try {
+        $db->exec("
+            DELETE FROM pending_spam_targets
+        ");
+    } catch (Exception $e) {
+    }
   
     return true;  
 }  
   
   
+/*
+====================
+SPAM TARGETS LIST (Edit 20)
+====================
+Shared renderer for the panel TARGETS LIST (used by the list
+button and after a delete). Shows real rows AND pending rows
+(username-only targets that never resolved — including the chat
+links Ali once pasted as targets, which used to be invisible
+and undeletable). Pending rows carry a delete button keyed by
+an md5 prefix of the username: the pending table has no numeric
+id, and a raw username (or a pasted link) can be longer than the
+64-byte callback_data limit.
+*/
+function renderSpamTargetsList($chat_id, $message_id)
+{
+    $targets = getAllSpamTargets();
+
+    $text = "『 👥 𝗧𝗔𝗥𝗚𝗘𝗧𝗦 』\n\n";
+
+    $keyboard = [];
+
+    if (!$targets) {
+
+        $text .= "❌ No targets.";
+
+    } else {
+
+        foreach ($targets as $i => $target) {
+
+            $num = $i + 1;
+
+            $name = trim(
+                $target["first_name"] ?? ""
+            );
+
+            if ($name == "") {
+                $name = "Unknown";
+            }
+
+            $username = trim(
+                $target["username"] ?? ""
+            );
+
+            if ($username != "") {
+
+                if ($username[0] != "@") {
+                    $username = "@" . $username;
+                }
+
+                $usernameText = $username;
+
+            } else {
+
+                $usernameText = "❌ No username";
+            }
+
+            $user_id = $target["user_id"] ?? 0;
+
+            if (!empty($target["pending"])) {
+
+                // A pasted chat link is long — show only its head.
+                $shown = $usernameText;
+                if (strlen($shown) > 30) {
+                    $shown = substr($shown, 0, 30) . "…";
+                }
+
+                $text .=
+                    "{$num}. ⏳ {$shown} (در انتظار)\n" .
+                    "🆔 در انتظار\n\n";
+
+                $keyboard[] = [
+
+                    [
+                        "text" => "🗑 Delete {$num}",
+                        "callback_data" => "spam_target_delete_pend_" . substr(md5(ltrim($target["username"], "@")), 0, 12),
+                        "style" => "danger"
+                    ]
+
+                ];
+
+            } else {
+
+                $text .=
+                    "{$num}. 👤 {$name}\n" .
+                    "🔗 {$usernameText}\n" .
+                    "🆔 <code>{$user_id}</code>\n\n";
+
+                $keyboard[] = [
+
+                    [
+                        "text" => "🗑 Delete {$num}",
+                        "callback_data" => "spam_target_delete_" . $target["id"],
+                        "style" => "danger"
+                    ]
+
+                ];
+            }
+        }
+
+        $keyboard[] = [
+
+            [
+                "text" => "🗑 CLEAR ALL",
+                "callback_data" => "spam_target_clear_confirm",
+                "style" => "danger"
+            ]
+
+        ];
+    }
+
+    $keyboard[] = [
+
+        [
+            "text" => "🔙 BACK",
+            "callback_data" => "panel_spam",
+            "style" => "danger"
+        ]
+
+    ];
+
+    bot("editMessageText", [
+        "chat_id" => $chat_id,
+        "message_id" => $message_id,
+        "parse_mode" => "HTML",
+        "text" => $text,
+        "reply_markup" => json_encode([
+            "inline_keyboard" => $keyboard
+        ])
+    ]);
+}
+
+/*
+====================
+SCHEDULER GROUP LABEL (Edit 20)
+====================
+Human-readable label for the scheduler's group, shown in the
+panel so the set group is visible, changeable and deletable —
+it used to be invisible, and ADD TARGET silently overwrote it
+with the current chat, which is how Ali's PV became the
+scheduler's group. A positive id is a user PV, not a group.
+*/
+function spamGroupLabel($chatId)
+{
+    $chatId = (int)$chatId;
+
+    if ($chatId === 0) {
+        return "";
+    }
+
+    if ($chatId > 0) {
+        return "👤 پی‌وی کاربر — ID {$chatId} (گروه نیست!)";
+    }
+
+    $res = bot("getChat", ["chat_id" => $chatId]);
+
+    if (!empty($res["ok"]) && is_array($res["result"] ?? null)) {
+        $r = $res["result"];
+        $title = trim($r["title"] ?? "");
+        $un = trim($r["username"] ?? "");
+        if ($title !== "") {
+            return $title . ($un !== "" ? " (@{$un})" : "") . " — {$chatId}";
+        }
+    }
+
+    return "ID {$chatId} (ربات توی گروه نیست؟)";
+}
+
 /*  
 ====================  
 SPAM PANEL  
@@ -3819,6 +3996,14 @@ function showSpamPanel($chat_id, $message_id)
         $text = "Not Set";
     }
 
+    // Edit 20: the set group is shown here, so it can be seen,
+    // changed and deleted like the target list.
+    $groupId = (int)($scheduler["chat_id"] ?? 0);
+    $groupLabel = spamGroupLabel($groupId);
+    if ($groupLabel === "") {
+        $groupLabel = "Not set";
+    }
+
     bot("editMessageText",[
         "chat_id"=>$chat_id,
         "message_id"=>$message_id,
@@ -3829,6 +4014,9 @@ function showSpamPanel($chat_id, $message_id)
 
 📡 Status:
 {$status}
+
+👥 Group:
+{$groupLabel}
 
 ⏱️ Delay:
 {$delay}s
@@ -3866,6 +4054,22 @@ Select option 👇",
                         "style"=>"primary"
                     ]
                 ],
+
+                // Edit 20: only when a group is set — change it or
+                // delete it (the group row lives next to the target
+                // list, with the same change/delete shape).
+                ...( $groupId !== 0 ? [[
+                    [
+                        "text"=>"🔄 عوض کردن گروه",
+                        "callback_data"=>"spam_set_group",
+                        "style"=>"primary"
+                    ],
+                    [
+                        "text"=>"🗑 حذف گروه",
+                        "callback_data"=>"spam_group_clear",
+                        "style"=>"danger"
+                    ]
+                ]] : []),
 
                 [
                     [

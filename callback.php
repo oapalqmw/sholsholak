@@ -2217,6 +2217,39 @@ SPAM TEXT
 ====================
 */
 
+/*
+====================
+CLEAR SCHEDULER TEXT (Edit 20)
+====================
+The red glass DELETE TEXT button under the "send the new text"
+prompt: clears any previously set scheduler text (no text at
+all) and drops the waiting-for-text state, so the next message
+does not set a text again.
+*/
+
+if($data == "spam_text_clear"){
+
+    setSchedulerText("");
+
+    clearAdminState(
+        $callback["from"]["id"]
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"🗑 متن پاک شد"
+    ]);
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "text"=>"🗑 متن اسپم پاک شد — بدون متن تنظیم شد."
+    ]);
+
+    return;
+}
+
+
 if($data == "spam_text"){
 
     setAdminState(
@@ -2231,7 +2264,18 @@ if($data == "spam_text"){
 
     bot("sendMessage",[
         "chat_id"=>$chat_id,
-        "text"=>"✏️ متن اسپم را ارسال کن."
+        "text"=>"✏️ متن اسپم را ارسال کن.",
+        // Edit 20: a red glass DELETE TEXT button under the prompt —
+        // tapping it clears any previously set text (no text at all).
+        "reply_markup"=>json_encode([
+            "inline_keyboard"=>[[
+                [
+                    "text"=>"🗑 حذف متن",
+                    "callback_data"=>"spam_text_clear",
+                    "style"=>"danger"
+                ]
+            ]]
+        ])
     ]);
 
     return;
@@ -2291,7 +2335,11 @@ if($data == "spam_target"){
         "spam_add_target"
     );
 
-    setSpamChat($chat_id);
+    // Edit 20: NO setSpamChat here any more. This used to point
+    // the scheduler at the CURRENT chat every time ADD TARGET was
+    // pressed — in a private chat that meant the scheduler's group
+    // became Ali's own PV, so the scheduled spam fired into his PV
+    // instead of the group. Only 🔗 SET GROUP sets the group now.
 
     bot("answerCallbackQuery",[
         "callback_query_id"=>$callback["id"],
@@ -2312,6 +2360,33 @@ if($data == "spam_target"){
 CLEAR TARGET
 ====================
 */
+
+/*
+====================
+CLEAR SCHEDULER GROUP (Edit 20)
+====================
+The 🗑 حذف گروه button in the Spam panel: unsets the scheduler
+group (both the scheduler row and its fallback), so the
+scheduled spam has nowhere to go until a new group is set.
+*/
+
+if($data == "spam_group_clear"){
+
+    setSpamChat(0);
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✅ گروه پاک شد"
+    ]);
+
+    showSpamPanel(
+        $chat_id,
+        $message_id
+    );
+
+    return;
+}
+
 
 if($data == "spam_target_clear"){
 
@@ -2408,95 +2483,45 @@ TARGET LIST
 
 if($data == "spam_targets_list"){
 
-    $targets = getSpamTargets();
+    // Edit 20: shared renderer (real + pending rows, both deletable).
+    renderSpamTargetsList($chat_id, $message_id);
 
-    $text = "『 👥 𝗧𝗔𝗥𝗚𝗘𝗧𝗦 』\n\n";
+    return;
+}
 
-    $keyboard = [];
 
-    if(!$targets){
+/*
+====================
+DELETE PENDING TARGET (Edit 20)
+====================
+Pending (username-only) targets have no numeric id — the button
+carries an md5 prefix of the username, so the handler finds the
+matching pending row and removes it.
+*/
 
-        $text .= "❌ No targets.";
+if(strpos($data,"spam_target_delete_pend_") === 0){
 
-    }else{
+    $prefix = str_replace(
+        "spam_target_delete_pend_",
+        "",
+        $data
+    );
 
-        foreach($targets as $i => $target){
-
-            $num = $i + 1;
-
-            $name = trim(
-                $target["first_name"] ?? ""
-            );
-
-            if($name == ""){
-                $name = "Unknown";
-            }
-
-            $username = trim(
-                $target["username"] ?? ""
-            );
-
-            if($username != ""){
-
-                if($username[0] != "@"){
-                    $username = "@".$username;
-                }
-
-                $usernameText = $username;
-
-            }else{
-
-                $usernameText = "❌ No username";
-            }
-
-            $user_id = $target["user_id"] ?? 0;
-
-            $text .=
-                "{$num}. 👤 {$name}\n".
-                "🔗 {$usernameText}\n".
-                "🆔 <code>{$user_id}</code>\n\n";
-
-            $keyboard[] = [
-
-                [
-                    "text"=>"🗑 Delete {$num}",
-                    "callback_data"=>"spam_target_delete_".$target["id"],
-                    "style"=>"danger"
-                ]
-
-            ];
+    foreach (getPendingUsers("spam") as $p) {
+        $name = ltrim($p["username"] ?? "", "@");
+        if (substr(md5($name), 0, 12) === $prefix) {
+            removePendingUser("spam", $name);
+            break;
         }
-
-        $keyboard[] = [
-
-            [
-                "text"=>"🗑 CLEAR ALL",
-                "callback_data"=>"spam_target_clear_confirm",
-                "style"=>"danger"
-            ]
-
-        ];
     }
 
-    $keyboard[] = [
-
-        [
-            "text"=>"🔙 BACK",
-            "callback_data"=>"panel_spam",
-            "style"=>"danger"
-        ]
-
-    ];
-
-    bot("editMessageText",[
-        "chat_id"=>$chat_id,
-        "message_id"=>$message_id,
-        "parse_mode"=>"HTML",
-        "text"=>$text,
-        "reply_markup"=>json_encode([
-            "inline_keyboard"=>$keyboard
-        ])
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"✅ Target deleted"
     ]);
+
+    // Edit 20: shared renderer (real + pending rows, both deletable).
+    renderSpamTargetsList($chat_id, $message_id);
 
     return;
 }
@@ -2523,93 +2548,8 @@ if(strpos($data,"spam_target_delete_") === 0){
         "text"=>"✅ Target deleted"
     ]);
 
-    $targets = getSpamTargets();
-
-    $text = "『 👥 𝗧𝗔𝗥𝗚𝗘𝗧𝗦 』\n\n";
-
-    $keyboard = [];
-
-    if(!$targets){
-
-        $text .= "❌ No targets.";
-
-    }else{
-
-        foreach($targets as $i => $target){
-
-            $num = $i + 1;
-
-            $name = trim(
-                $target["first_name"] ?? ""
-            );
-
-            if($name == ""){
-                $name = "Unknown";
-            }
-
-            $username = trim(
-                $target["username"] ?? ""
-            );
-
-            if($username != ""){
-
-                if($username[0] != "@"){
-                    $username = "@".$username;
-                }
-
-            }else{
-
-                $username = "❌ No username";
-            }
-
-            $user_id = $target["user_id"] ?? 0;
-
-            $text .=
-                "{$num}. 👤 {$name}\n".
-                "🔗 {$username}\n".
-                "🆔 <code>{$user_id}</code>\n\n";
-
-            $keyboard[] = [
-
-                [
-                    "text"=>"🗑 Delete {$num}",
-                    "callback_data"=>"spam_target_delete_".$target["id"],
-                    "style"=>"danger"
-                ]
-
-            ];
-        }
-
-        $keyboard[] = [
-
-            [
-                "text"=>"🗑 CLEAR ALL",
-                "callback_data"=>"spam_target_clear_confirm",
-                "style"=>"danger"
-            ]
-
-        ];
-    }
-
-    $keyboard[] = [
-
-        [
-            "text"=>"🔙 BACK",
-            "callback_data"=>"panel_spam",
-            "style"=>"danger"
-        ]
-
-    ];
-
-    bot("editMessageText",[
-        "chat_id"=>$chat_id,
-        "message_id"=>$message_id,
-        "parse_mode"=>"HTML",
-        "text"=>$text,
-        "reply_markup"=>json_encode([
-            "inline_keyboard"=>$keyboard
-        ])
-    ]);
+    // Edit 20: shared renderer (real + pending rows, both deletable).
+    renderSpamTargetsList($chat_id, $message_id);
 
     return;
 }

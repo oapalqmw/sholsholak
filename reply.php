@@ -76,6 +76,19 @@ if ($adminState === "spam_add_target") {
         return;
     }
 
+    // Edit 20: a chat link is NOT a target. It used to fall through
+    // to resolveTargetUser, which stored the whole link as a pending
+    // (username-only) target — invisible in the list, undeletable,
+    // and mentioned by the scheduler next to the real target. The
+    // state stays set, so the correct target can be sent right after.
+    if (str_contains($text, "t.me/") || str_starts_with($text, "http") || str_contains($text, "://")) {
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"❌ این لینک گروهه، نه تارگت — برای ست کردن گروه از 🔗 SET GROUP استفاده کن."
+        ]);
+        return;
+    }
+
     $target = resolveTargetUser($text);
     if (!$target) {
         bot("sendMessage",[
