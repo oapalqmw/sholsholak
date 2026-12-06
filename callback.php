@@ -36,9 +36,20 @@ block the webhook, which is exactly why Cancel could never
 answer before).
 */
 
-if ($data == "cancel_op") {
+// Edit 19: the Cancel button carries the TARGET chat
+// ("cancel_op:<chat_id>"), so it stops exactly that operation
+// when several groups run at once. A bare "cancel_op" (older
+// notices) stops everything, the old global behaviour.
+if ($data == "cancel_op" || str_starts_with($data, "cancel_op:")) {
 
-    requestLongOperationStop();
+    $stopChat = null;
+    if (str_starts_with($data, "cancel_op:")) {
+        $stopChat = (int)substr($data, strlen("cancel_op:"));
+        if ($stopChat === 0) {
+            $stopChat = null;
+        }
+    }
+    requestLongOperationStop($stopChat);
 
     bot("answerCallbackQuery",[
         "callback_query_id"=>$callback["id"],
@@ -2233,6 +2244,46 @@ SPAM TARGET
 ====================
 */
 
+/*
+====================
+SET SCHEDULER GROUP BY CHAT LINK (Edit 19)
+====================
+
+The scheduler used to be pointed at a group only by pressing
+ADD TARGET inside that group (which also set the chat). Now the
+group is set from anywhere: send a chat link, the bot verifies
+it is in the group, and the scheduler (and its fallback) point
+there. No target is needed — with no targets the scheduler
+sends the bare text on schedule.
+*/
+
+if($data == "spam_set_group"){
+
+    setAdminState(
+        $callback["from"]["id"],
+        "spam_set_group"
+    );
+
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"🔗 Send the group link"
+    ]);
+
+    bot("sendMessage",[
+        "chat_id"=>$chat_id,
+        "text"=>
+"🔗 لینک گروه رو بفرست.
+
+مثال:
+https://t.me/c/1234567890
+@groupname
+
+ربات باید توی گروه باشه."
+    ]);
+
+    return;
+}
+
 if($data == "spam_target"){
 
     setAdminState(
@@ -2249,7 +2300,7 @@ if($data == "spam_target"){
 
     bot("sendMessage",[
         "chat_id"=>$chat_id,
-        "text"=>"🎯 روی پیام شخص موردنظر ریپلای کن و هر متنی بفرست."
+        "text"=>"🎯 روی پیام شخص موردنظر ریپلای کن یا یوزرنیم/آیدیش رو بفرست."
     ]);
 
     return;

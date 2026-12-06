@@ -21,10 +21,12 @@ Modes (same as .spam):
   savedtext — extra_b64 is the saved enemy text.
 
 Usage:
-  php spam_job.php <chat_id> <reply_to|0> <count> <text_b64> <mode> <extra_b64> <commander_id> <use_html> [op_msg_id]
-  op_msg_id: the "operation started" notice's message id — the job
-  edits THAT message with the result when it ends (and the edit
-  drops the Cancel button), instead of sending a second message.
+  php spam_job.php <chat_id> <reply_to|0> <count> <text_b64> <mode> <extra_b64> <commander_id> <use_html> [op_msg_id] [owner_msg_id]
+  op_msg_id: the commander's "operation started" notice id, and
+  owner_msg_id: the main owner's copy (0 when the commander IS
+  the main owner) — the job edits BOTH with the result when it
+  ends (and the edit drops the Cancel button), instead of
+  sending a second message.
 */
 
 if ($argc < 9) {
@@ -53,6 +55,7 @@ if ($extra === false) {
 $commanderId = (int)$argv[7];
 $useHtml = (int)$argv[8] === 1;
 $opMsgId = isset($argv[9]) ? (int)$argv[9] : 0;
+$ownerMsgId = isset($argv[10]) ? (int)$argv[10] : 0;
 
 // The single text for text/savedtext mode, or the saved-texts
 // cycle when no text was given (mini app spam with an empty field).
@@ -70,13 +73,13 @@ if ($mode === "text" && !$texts) {
     exit(0);
 }
 
-$operationLock = acquireLongOperationLock();
+$operationLock = acquireLongOperationLock($chatId);
 if ($operationLock === false) {
     // Another long operation is running; the caller already told
     // the user the spam started, so just skip quietly.
     exit(0);
 }
-clearLongOperationStop();
+clearLongOperationStop($chatId);
 
 // Rotation across the ACTIVE attackers for this chat + commander
 // (Edit 17: muted bots never send), exactly like .spam:
@@ -103,7 +106,7 @@ $textCount = ($mode === "text" && $texts) ? count($texts) : 1;
 
 while ($remaining > 0) {
 
-    if (isLongOperationStopRequested()) {
+    if (isLongOperationStopRequested($chatId)) {
         break;
     }
 
@@ -113,14 +116,14 @@ while ($remaining > 0) {
 
     if ($turn > 0) {
         sleep(1);
-        if (isLongOperationStopRequested()) {
+        if (isLongOperationStopRequested($chatId)) {
             break;
         }
     }
 
     for ($i = 0; $i < $chunk; $i++) {
 
-        if (isLongOperationStopRequested()) {
+        if (isLongOperationStopRequested($chatId)) {
             break 2;
         }
 
@@ -215,15 +218,15 @@ if ($commanderId > 0) {
     // message, and the edit drops the Cancel button. When it was
     // cancelled, the notice (already edited to "لغو شد" by the
     // callback) is overwritten with the partial result.
-    if (isLongOperationStopRequested()) {
+    if (isLongOperationStopRequested($chatId)) {
         $reportText = "⛔ عملیات لغو شد.\n" . $reportText;
     }
-    if ($opMsgId > 0) {
-        bot("editMessageText", [
-            "chat_id" => $commanderId,
-            "message_id" => $opMsgId,
-            "text" => $reportText,
-        ]);
+    // Edit 19: the result edits BOTH "started" notices (the
+    // commander's and the main owner's copy) — the edit drops
+    // the Cancel button on each. With no notice at all, fall
+    // back to sending the report as a message.
+    if ($opMsgId > 0 || $ownerMsgId > 0) {
+        editOpNotices($commanderId, $opMsgId, $ownerMsgId, $reportText);
     } else {
         bot("sendMessage", [
             "chat_id" => $commanderId,

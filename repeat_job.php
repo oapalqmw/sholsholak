@@ -15,10 +15,10 @@ chat + commander in 5-message turns (1s between turns),
 honouring .stop / Cancel via the operation lock.
 
 Usage:
-  php repeat_job.php <chat_id> <user_id> <username> <first_name> <count> [reply_to] [commander_id] [random] [op_msg_id]
-  op_msg_id: the "operation started" notice's message id — the job
-  edits THAT message with the result when it ends (and the edit
-  drops the Cancel button).
+  php repeat_job.php <chat_id> <user_id> <username> <first_name> <count> [reply_to] [commander_id] [random] [op_msg_id] [owner_msg_id]
+  op_msg_id / owner_msg_id: the commander's and the main owner's
+  "operation started" notice ids — the job edits BOTH with the
+  result when it ends (and the edit drops the Cancel button).
   reply_to:    message id to reply to (0 = none).
   commander_id: who started it — their muted bots never send.
   random:      1 = pick a random saved text per message (.تکرار دشمن
@@ -44,6 +44,7 @@ $replyTo = isset($argv[6]) && (int)$argv[6] > 0 ? (int)$argv[6] : null;
 $commanderId = isset($argv[7]) ? (int)$argv[7] : 0;
 $random = isset($argv[8]) && (int)$argv[8] === 1;
 $opMsgId = isset($argv[9]) ? (int)$argv[9] : 0;
+$ownerMsgId = isset($argv[10]) ? (int)$argv[10] : 0;
 
 $texts = getEnemyTexts();
 if (!$texts) {
@@ -61,13 +62,13 @@ $built = buildMentions([[
 $mentionText = $built["text"];
 $mentionEntities = $built["entities"];
 
-$operationLock = acquireLongOperationLock();
+$operationLock = acquireLongOperationLock($chatId);
 if ($operationLock === false) {
     // Another long operation is running; the caller already told
     // the user the repeat started, so just skip quietly.
     exit(0);
 }
-clearLongOperationStop();
+clearLongOperationStop($chatId);
 
 // Rotation across the ACTIVE attackers for this chat + commander
 // (Edit 17: muted bots never send), exactly like .spam / .تکرار:
@@ -85,7 +86,7 @@ $textCount = count($texts);
 
 while ($remaining > 0) {
 
-    if (isLongOperationStopRequested()) {
+    if (isLongOperationStopRequested($chatId)) {
         break;
     }
 
@@ -95,14 +96,14 @@ while ($remaining > 0) {
 
     if ($turn > 0) {
         sleep(1);
-        if (isLongOperationStopRequested()) {
+        if (isLongOperationStopRequested($chatId)) {
             break;
         }
     }
 
     for ($i = 0; $i < $chunk; $i++) {
 
-        if (isLongOperationStopRequested()) {
+        if (isLongOperationStopRequested($chatId)) {
             break 2;
         }
 
@@ -132,17 +133,15 @@ releaseLongOperationLock($operationLock);
 // edited into the result — no second message, and the edit drops
 // the Cancel button. (Without an op message id there is no
 // notice to edit, so — as before — nothing is sent.)
-if ($commanderId > 0 && $opMsgId > 0) {
+if ($commanderId > 0 && ($opMsgId > 0 || $ownerMsgId > 0)) {
     $sent = $count - $remaining;
     $kind = $random ? "تکرار دشمن" : "تکرار";
-    if (isLongOperationStopRequested()) {
+    if (isLongOperationStopRequested($chatId)) {
         $doneText = "⛔ عملیات لغو شد — {$kind}: {$sent} از {$count} بار برای {$mentionText}";
     } else {
         $doneText = "✅ {$kind} تمام شد: {$sent} از {$count} بار برای {$mentionText}";
     }
-    bot("editMessageText", [
-        "chat_id" => $commanderId,
-        "message_id" => $opMsgId,
-        "text" => $doneText,
-    ]);
+    // Edit 19: edit BOTH "started" notices (commander + main
+    // owner) — the edit drops the Cancel button on each.
+    editOpNotices($commanderId, $opMsgId, $ownerMsgId, $doneText);
 }

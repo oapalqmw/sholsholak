@@ -1313,7 +1313,7 @@ function systemStatus()
 /*
 ====================
 MINI APP APPEARANCE SETTINGS (Edit 17)
-Per-Telegram-user: lang (fa/en), theme (purple/blue/black),
+Per-Telegram-user: lang (fa/en), theme (purple/blue/black/yellow/red),
 bg (terror/previous). Unknown values fall back to defaults.
 ====================
 */
@@ -1334,7 +1334,7 @@ function getUserSettings($userId)
         }
         return [
             "lang" => ($row["lang"] === "en") ? "en" : "fa",
-            "theme" => in_array($row["theme"], ["purple", "blue", "black"], true) ? $row["theme"] : "purple",
+            "theme" => in_array($row["theme"], ["purple", "blue", "black", "yellow", "red"], true) ? $row["theme"] : "purple",
             "bg" => ($row["bg"] === "previous") ? "previous" : "terror",
         ];
     } catch (Exception $e) {
@@ -1349,7 +1349,7 @@ function setUserSettings($userId, $lang, $theme, $bg)
         return false;
     }
     $lang = ($lang === "en") ? "en" : "fa";
-    $theme = in_array($theme, ["purple", "blue", "black"], true) ? $theme : "purple";
+    $theme = in_array($theme, ["purple", "blue", "black", "yellow", "red"], true) ? $theme : "purple";
     $bg = ($bg === "previous") ? "previous" : "terror";
     try {
         $stmt = $db->prepare("INSERT INTO user_settings (user_id, lang, theme, bg, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang, theme = excluded.theme, bg = excluded.bg, updated_at = excluded.updated_at");
@@ -1707,18 +1707,22 @@ function isBotMutedForUser($userId, $botId)
 // turn — so it works even while a detached job is sending: the
 // webhook is never blocked, because the job runs in its own
 // process and the webhook only answers callbacks.
-function sendOpStarted($userId, $kindLabel, $count, $detail = "")
+function sendOpStarted($userId, $kindLabel, $count, $detail = "", $targetChatId = 0)
 {
     $text = "🚀 " . $kindLabel . " شروع شد: " . $count . " پیام";
     if ($detail !== "") {
         $text .= "\n" . $detail;
     }
+    // Edit 19: the Cancel button carries the TARGET chat, so it
+    // stops exactly this operation even when several groups run
+    // at once (one global stop flag could never tell them apart).
+    $cbData = ((int)$targetChatId !== 0) ? "cancel_op:" . (int)$targetChatId : "cancel_op";
     $res = bot("sendMessage", [
         "chat_id" => (int)$userId,
         "text" => $text,
         "reply_markup" => json_encode([
             "inline_keyboard" => [[
-                ["text" => "Cancel", "callback_data" => "cancel_op", "style" => "danger"],
+                ["text" => "Cancel", "callback_data" => $cbData, "style" => "danger"],
             ]],
         ]),
     ]);
@@ -1726,6 +1730,56 @@ function sendOpStarted($userId, $kindLabel, $count, $detail = "")
     // this very message with the final result (and drops the
     // Cancel button) when the operation ends.
     return (int)($res["result"]["message_id"] ?? 0);
+}
+
+// Edit 19: the "operation started" notice goes to the commander
+// AND to the main owner (unless they are the same person), so
+// the owner always sees who started a spam / repeat / replay
+// and can Cancel it from their own copy. Returns
+// ["commander" => msgId, "owner" => msgId] (owner 0 when no
+// second notice was sent). The detached job gets both ids and
+// edits both notices with the result when it ends.
+function notifyOpStarted($commanderId, $kindLabel, $count, $detail, $targetChatId, $starterName = "")
+{
+    $commanderId = (int)$commanderId;
+    $cmdMsgId = sendOpStarted($commanderId, $kindLabel, $count, $detail, $targetChatId);
+    $ownerMsgId = 0;
+    if ($commanderId !== (int)OWNER_ID) {
+        $by = ($starterName !== "") ? "👤 توسط " . $starterName : "👤 توسط " . $commanderId;
+        $ownerDetail = ($detail !== "" ? $detail . "\n" : "") . $by;
+        $ownerMsgId = sendOpStarted((int)OWNER_ID, $kindLabel, $count, $ownerDetail, $targetChatId);
+    }
+    return ["commander" => $cmdMsgId, "owner" => $ownerMsgId];
+}
+
+// Edit the "started" notices with the final result (the edit
+// drops the Cancel button). The commander's copy is edited
+// as-is; the main owner's copy is prefixed with who started it.
+function editOpNotices($commanderId, $opMsgId, $ownerMsgId, $text)
+{
+    $commanderId = (int)$commanderId;
+    if ($commanderId > 0 && (int)$opMsgId > 0) {
+        bot("editMessageText", [
+            "chat_id" => $commanderId,
+            "message_id" => (int)$opMsgId,
+            "text" => $text,
+        ]);
+    }
+    if ((int)$ownerMsgId > 0 && $commanderId !== (int)OWNER_ID) {
+        $who = findKnownUser($commanderId);
+        $name = "";
+        if (is_array($who)) {
+            $name = trim(($who["first_name"] ?? "") . (!empty($who["username"]) ? " (@" . $who["username"] . ")" : ""));
+        }
+        if ($name === "") {
+            $name = (string)$commanderId;
+        }
+        bot("editMessageText", [
+            "chat_id" => (int)OWNER_ID,
+            "message_id" => (int)$ownerMsgId,
+            "text" => "👤 " . $name . "\n" . $text,
+        ]);
+    }
 }
 
 // sendDocument needs a multipart upload (the JSON bot() helper
@@ -3365,6 +3419,22 @@ function setSpamChat($chat_id)
 {  
     global $db;  
   
+    // Edit 19: the scheduler reads scheduler.chat_id first and
+    // spam_settings only as a fallback — keep both in sync, or
+    // the panel would point the scheduler at a group the loop
+    // never sends to.
+    try {
+        $stmt = $db->prepare("
+            UPDATE scheduler
+            SET chat_id = ?
+            WHERE id = 1
+        ");
+        $stmt->execute([
+            (int)$chat_id
+        ]);
+    } catch (Exception $e) {
+    }
+  
     $stmt = $db->prepare("  
         UPDATE spam_settings  
         SET chat_id = ?  
@@ -3789,6 +3859,11 @@ Select option 👇",
                         "text"=>"🎯 𝗔𝗗𝗗 𝗧𝗔𝗥𝗚𝗘𝗧",
                         "callback_data"=>"spam_target",
                         "style"=>"success"
+                    ],
+                    [
+                        "text"=>"🔗 𝗦𝗘𝗧 𝗚𝗥𝗢𝗨𝗣",
+                        "callback_data"=>"spam_set_group",
+                        "style"=>"primary"
                     ]
                 ],
 
@@ -3853,23 +3928,71 @@ LONG OPERATION SAFETY CONTROLS
 ====================
 */
 
-function requestLongOperationStop(){
-    return file_put_contents(__DIR__ . "/operation.stop", (string)time(), LOCK_EX) !== false;
+// Edit 19 — per-chat long operations: every spam / repeat /
+// replay is keyed by its TARGET chat, so several groups can run
+// at once and one group never blocks another. The lock and the
+// stop flag live in files named after the chat id; a stop for
+// one chat never touches the others. (The old single
+// operation.lock / operation.stop files are no longer used.)
+function opLockFile($chatId){
+    return __DIR__ . "/operation-" . (int)$chatId . ".lock";
 }
 
-function clearLongOperationStop(){
-    $file = __DIR__ . "/operation.stop";
+function opStopFile($chatId){
+    return __DIR__ . "/operation-" . (int)$chatId . ".stop";
+}
+
+// The chats with a long operation REALLY running right now
+// (a lock file alone proves nothing — probes create one too —
+// so each file is tested for a held flock).
+function getActiveOpChats(){
+    $chats = [];
+    foreach (glob(__DIR__ . "/operation-*.lock") ?: [] as $f) {
+        if (!preg_match('/operation-(-?\d+)\.lock$/', $f, $m)) {
+            continue;
+        }
+        $h = @fopen($f, "c+");
+        if (!$h) {
+            continue;
+        }
+        if (!@flock($h, LOCK_EX | LOCK_NB)) {
+            $chats[] = (int)$m[1];
+        } else {
+            @flock($h, LOCK_UN);
+        }
+        fclose($h);
+    }
+    return $chats;
+}
+
+function requestLongOperationStop($chatId = null){
+    if ($chatId === null) {
+        // No chat given (a .stop from a private chat): stop every
+        // running operation — the old global behaviour.
+        $ok = true;
+        foreach (getActiveOpChats() as $c) {
+            if (file_put_contents(opStopFile($c), (string)time(), LOCK_EX) === false) {
+                $ok = false;
+            }
+        }
+        return $ok;
+    }
+    return file_put_contents(opStopFile($chatId), (string)time(), LOCK_EX) !== false;
+}
+
+function clearLongOperationStop($chatId){
+    $file = opStopFile($chatId);
     if(is_file($file)){
         @unlink($file);
     }
 }
 
-function isLongOperationStopRequested(){
-    return is_file(__DIR__ . "/operation.stop");
+function isLongOperationStopRequested($chatId){
+    return is_file(opStopFile($chatId));
 }
 
-function acquireLongOperationLock(){
-    $handle = @fopen(__DIR__ . "/operation.lock", "c+");
+function acquireLongOperationLock($chatId){
+    $handle = @fopen(opLockFile($chatId), "c+");
     if(!$handle){
         return false;
     }

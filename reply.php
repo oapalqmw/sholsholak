@@ -47,37 +47,120 @@ $adminState = $context["admin_state"] ?? null;
 
 if ($adminState === "spam_add_target") {
 
-    if(!isset($message["reply_to_message"])){
+    // Reply to the target's message (the old way) — or just send
+    // their @username / id as plain text (Edit 19: no reply, no
+    // need to be in the group at all).
+    if(isset($message["reply_to_message"])){
+
+        $target =
+        $message["reply_to_message"]["from"];
+
+
+        addSpamTarget(
+            $target["id"],
+            $target["username"] ?? "",
+            $target["first_name"] ?? "",
+            $user_id
+        );
+
+
+        clearAdminState($user_id);
+
 
         bot("sendMessage",[
             "chat_id"=>$chat_id,
-            "text"=>"❌ باید روی پیام شخص ریپلای کنی."
+            "text"=>"✅ Target added"
         ]);
+
 
         return;
     }
 
-
-    $target =
-    $message["reply_to_message"]["from"];
-
-
+    $target = resolveTargetUser($text);
+    if (!$target) {
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"❌ روی پیام شخص ریپلای کن یا یوزرنیم/آیدیش رو بفرست."
+        ]);
+        return;
+    }
+    if ($target["kind"] === "username") {
+        $pendName = $target["username"];
+        if (pendingUserExists("spam", $pendName)) {
+            clearAdminState($user_id);
+            bot("sendMessage",[
+                "chat_id"=>$chat_id,
+                "text"=>"این یوزرنیم قبلاً به‌عنوان تارگت اسپم در انتظار ثبت شده."
+            ]);
+            return;
+        }
+        addPendingUser("spam", $pendName, $user_id);
+        clearAdminState($user_id);
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"⏳ تارگت اسپم ثبت شد: @{$pendName} — تا وقتی آیدیش معلوم بشه با یوزرنیم منشن می‌شه."
+        ]);
+        return;
+    }
     addSpamTarget(
-        $target["id"],
+        (int)$target["id"],
         $target["username"] ?? "",
-        $target["first_name"] ?? "",
+        $target["first_name"] ?? "Unknown",
         $user_id
     );
-
-
     clearAdminState($user_id);
-
-
     bot("sendMessage",[
         "chat_id"=>$chat_id,
-        "text"=>"✅ Target added"
+        "text"=>"✅ Target added: " . ($target["first_name"] ?? "")
     ]);
 
+    return;
+}
+
+/*
+====================
+SET SCHEDULER GROUP BY CHAT LINK (Edit 19)
+====================
+
+The scheduler's group used to be set only by pressing ADD
+TARGET inside that group. Now the admin sends a chat link from
+anywhere; the bot verifies it is in the group and points the
+scheduler there. No target is needed — with no targets the
+scheduler sends the bare text on schedule.
+*/
+
+if ($adminState === "spam_set_group") {
+
+    $parsed = parseChatLink($text);
+    if (!$parsed) {
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"❌ لینک چت درست نیست. مثال:
+https://t.me/c/1234567890
+@groupname"
+        ]);
+        return;
+    }
+    $chat = bot("getChat", ["chat_id" => $parsed["chat_id"]]);
+    if (empty($chat["ok"]) || empty($chat["result"]["id"])) {
+        bot("sendMessage",[
+            "chat_id"=>$chat_id,
+            "text"=>"❌ گروه پیدا نشد — ربات باید توی گروه باشه."
+        ]);
+        return;
+    }
+    $gid = (int)$chat["result"]["id"];
+    setSpamChat($gid);
+    clearAdminState($user_id);
+    $gname = trim($chat["result"]["title"] ?? "");
+    if ($gname === "") {
+        $gname = !empty($chat["result"]["username"]) ? "@" . $chat["result"]["username"] : (string)$gid;
+    }
+    bot("sendMessage",[
+        "chat_id"=>$chat_id,
+        "text"=>"✅ گروه اسپم تنظیم شد: " . $gname . "
+بدون تارگت هم کار می‌کنه — فقط متن رو با ✏️ CHANGE TEXT بذار و ▶️ START رو بزن."
+    ]);
 
     return;
 }

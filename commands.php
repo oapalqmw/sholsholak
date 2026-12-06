@@ -106,8 +106,16 @@ EMERGENCY STOP
 */
 
 if($text === ".stop" || $text === ".لغو") {
-    requestLongOperationStop();
-    adminMessage($chat_id, "⛔ درخواست توقف ثبت شد. عملیات در حال اجرا در اولین نقطهٔ امن متوقف می‌شود.");
+    // Edit 19: operations are per-chat now. In a group this
+    // stops only that group's operation; from a private chat
+    // (no group context) it stops every running operation.
+    if ($chat_id < 0) {
+        requestLongOperationStop($chat_id);
+        adminMessage($chat_id, "⛔ درخواست توقف ثبت شد. عملیات این گپ در اولین نقطهٔ امن متوقف می‌شود.");
+    } else {
+        requestLongOperationStop();
+        adminMessage($chat_id, "⛔ درخواست توقف ثبت شد. همهٔ عملیات‌های در حال اجرا در اولین نقطهٔ امن متوقف می‌شوند.");
+    }
     return;
 }
 
@@ -2383,9 +2391,9 @@ if(
         adminMessage($chat_id, "❌ همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن.");
         return;
     }
-    $probeLock = acquireLongOperationLock();
+    $probeLock = acquireLongOperationLock($chat_id);
     if ($probeLock === false) {
-        adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
+        adminMessage($chat_id, "⏳ توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن.");
         return;
     }
     releaseLongOperationLock($probeLock);
@@ -2416,7 +2424,12 @@ if(
     if ($enemyMode) {
         $modeLabel = ($modeLabel !== "" ? $modeLabel . " — " : "") . "🎯 دشمن";
     }
-    $opMsgId = sendOpStarted($commanderId, "اسپم", $count, $modeLabel);
+    // Edit 19: the "started" notice goes to the commander AND
+    // to the main owner (with who started it); the job gets both
+    // message ids and edits both notices with the result.
+    $starterName = trim(($message["from"]["first_name"] ?? "") . (!empty($message["from"]["username"]) ? " (@" . $message["from"]["username"] . ")" : ""));
+    $opIds = notifyOpStarted($commanderId, "اسپم", $count, $modeLabel, $chat_id, $starterName);
+    $opMsgId = $opIds["commander"];
 
     $job = __DIR__ . "/spam_job.php";
     $cmd = "nohup php " . escapeshellarg($job)
@@ -2429,6 +2442,7 @@ if(
         . " " . escapeshellarg((string)$commanderId)
         . " " . escapeshellarg($useHtml ? "1" : "0")
         . " " . escapeshellarg((string)$opMsgId)
+        . " " . escapeshellarg((string)$opIds["owner"])
         . " > /dev/null 2>&1 &";
     shell_exec($cmd);
 
@@ -2517,15 +2531,17 @@ if(
         adminMessage($chat_id, "❌ همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن.");
         return;
     }
-    $probeLock = acquireLongOperationLock();
+    $probeLock = acquireLongOperationLock($chat_id);
     if ($probeLock === false) {
-        adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
+        adminMessage($chat_id, "⏳ توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن.");
         return;
     }
     releaseLongOperationLock($probeLock);
 
     $enemyFrom = $message["reply_to_message"]["from"];
-    $opMsgId = sendOpStarted($commanderId, "تکرار دشمن", $count, "برای " . ($enemyFrom["first_name"] ?? "دشمن"));
+    $starterName = trim(($message["from"]["first_name"] ?? "") . (!empty($message["from"]["username"]) ? " (@" . $message["from"]["username"] . ")" : ""));
+    $opIds = notifyOpStarted($commanderId, "تکرار دشمن", $count, "برای " . ($enemyFrom["first_name"] ?? "دشمن"), $chat_id, $starterName);
+    $opMsgId = $opIds["commander"];
 
     $job = __DIR__ . "/repeat_job.php";
     $cmd = "nohup php " . escapeshellarg($job)
@@ -2538,6 +2554,7 @@ if(
         . " " . escapeshellarg((string)$commanderId)
         . " " . escapeshellarg("1")
         . " " . escapeshellarg((string)$opMsgId)
+        . " " . escapeshellarg((string)$opIds["owner"])
         . " > /dev/null 2>&1 &";
     shell_exec($cmd);
 
@@ -2706,9 +2723,9 @@ if (
         adminMessage($chat_id, "❌ همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن.");
         return;
     }
-    $probeLock = acquireLongOperationLock();
+    $probeLock = acquireLongOperationLock($chat_id);
     if ($probeLock === false) {
-        adminMessage($chat_id, "⏳ یک عملیات طولانی دیگر در حال اجراست. ابتدا آن را متوقف کن.");
+        adminMessage($chat_id, "⏳ توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن.");
         return;
     }
     releaseLongOperationLock($probeLock);
@@ -2727,7 +2744,9 @@ if (
         $jobUserId = (int)($targetUser["id"] ?? 0);
         $jobFirstName = $display;
     }
-    $opMsgId = sendOpStarted($commanderId, "تکرار", $count, "برای " . $mentionText);
+    $starterName = trim(($message["from"]["first_name"] ?? "") . (!empty($message["from"]["username"]) ? " (@" . $message["from"]["username"] . ")" : ""));
+    $opIds = notifyOpStarted($commanderId, "تکرار", $count, "برای " . $mentionText, $chat_id, $starterName);
+    $opMsgId = $opIds["commander"];
 
     $job = __DIR__ . "/repeat_job.php";
     $cmd = "nohup php " . escapeshellarg($job)
@@ -2740,6 +2759,7 @@ if (
         . " " . escapeshellarg((string)$commanderId)
         . " " . escapeshellarg("0")
         . " " . escapeshellarg((string)$opMsgId)
+        . " " . escapeshellarg((string)$opIds["owner"])
         . " > /dev/null 2>&1 &";
     shell_exec($cmd);
 
