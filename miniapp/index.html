@@ -28,6 +28,18 @@
     --bg:#050505; --bg-rgb:5,5,5;
     --text:#f1f5f9; --muted:#cbd5e1;
   }
+  [data-theme="yellow"]{
+    --acc:234,179,8; --acc-solid:#eab308; --acc-deep:#a16207; --acc-deep-rgb:161,98,7;
+    --acc-light:#fde047; --acc-neon:#fef08a; --acc-dark:#713f12;
+    --bg:#1f1602; --bg-rgb:31,22,2;
+    --text:#fefce8; --muted:#fde68a;
+  }
+  [data-theme="red"]{
+    --acc:239,68,68; --acc-solid:#ef4444; --acc-deep:#b91c1c; --acc-deep-rgb:185,28,28;
+    --acc-light:#fca5a5; --acc-neon:#fecaca; --acc-dark:#7f1d1d;
+    --bg:#1f0505; --bg-rgb:31,5,5;
+    --text:#fef2f2; --muted:#fecaca;
+  }
   /* Self-hosted fonts: Vazirmatn (all Persian text) + Cinzel Decorative
      (the English welcome line). Files live in miniapp/fonts/. */
   @font-face{font-family:'Vazirmatn';font-style:normal;font-weight:400;font-display:swap;src:url("fonts/vazirmatn-arabic-400-normal.woff2") format("woff2");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF,U+200C-200D,U+0640;}
@@ -55,8 +67,17 @@
   /* Background: the hooded figure + purple moon + chains (terror-bg.jpg).
      One image for the whole app, loader included; the overlay is kept
      light so the figure and the moon stay visible behind the cards. */
+  /* Edit 19 (FPS): the background image is blurred ONCE here, on
+     this fixed layer — it never moves while scrolling, so the
+     browser rasterises it once and caches it. That replaces the
+     per-card backdrop-filter blurs below, which re-blurred on
+     every scroll frame and capped the app at ~25-30 FPS. The
+     cards keep their translucent fills, so the frosted-glass
+     look stays — it is now the background that is soft, not
+     each card re-blurring it. */
   .bg{position:fixed;inset:0;z-index:0;pointer-events:none;
-    background:url("terror-bg.jpg") center top/cover no-repeat;}
+    background:url("terror-bg.jpg") center top/cover no-repeat;
+    filter:blur(8px) saturate(1.12);transform:translateZ(0);}
   .bg::after{content:"";position:absolute;inset:0;
     background:linear-gradient(180deg,rgba(var(--bg-rgb),.42) 0%,rgba(var(--bg-rgb),.55) 55%,rgba(var(--bg-rgb),.78) 100%);}
 
@@ -74,10 +95,14 @@
   .loader-logo-img{
     width:270px;max-width:78vw;aspect-ratio:900/328;margin:0 auto;
     background:url("logo.png?v=18") center/contain no-repeat;
+    /* Edit 19 (FPS): the glow is STATIC now (painted once, cached
+       in the layer). Only the scale animates — transform is
+       composited, while animating drop-shadow repainted the whole
+       logo every frame. The breathe stays, the jank goes. */
     filter:drop-shadow(0 0 30px rgba(var(--acc),.95)) drop-shadow(0 0 64px rgba(var(--acc-deep-rgb),.55));
     animation:logoPulse 1.6s ease-in-out infinite;
   }
-  @keyframes logoPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 26px rgba(var(--acc),.8)) drop-shadow(0 0 60px rgba(var(--acc-deep-rgb),.55))}50%{transform:scale(1.05);filter:drop-shadow(0 0 48px rgba(var(--acc),1)) drop-shadow(0 0 100px rgba(var(--acc-deep-rgb),.8))}}
+  @keyframes logoPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}
   .loader-ring{width:54px;height:54px;border-radius:50%;border:3px solid rgba(var(--acc),.2);border-top-color:var(--violet-light);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   .loader-bar{width:180px;height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
@@ -94,7 +119,6 @@
     display:flex;align-items:center;justify-content:space-between;
     padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
     background:rgba(var(--bg-rgb),.75);
-    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
     border-bottom:1px solid rgba(var(--acc),.18);
   }
   .profile{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
@@ -159,9 +183,13 @@
   .theme-dot[data-theme="purple"]{background:radial-gradient(circle at 35% 35%,#d8b4fe,#a855f7 55%,#7e22ce);box-shadow:0 0 16px rgba(168,85,247,.8)}
   .theme-dot[data-theme="blue"]{background:radial-gradient(circle at 35% 35%,#bfdbfe,#3b82f6 55%,#1d4ed8);box-shadow:0 0 16px rgba(59,130,246,.8)}
   .theme-dot[data-theme="black"]{background:radial-gradient(circle at 35% 35%,#f8fafc,#94a3b8 55%,#0a0a0a);box-shadow:0 0 16px rgba(226,232,240,.55)}
+  .theme-dot[data-theme="yellow"]{background:radial-gradient(circle at 35% 35%,#fef08a,#eab308 55%,#a16207);box-shadow:0 0 16px rgba(234,179,8,.8)}
+  .theme-dot[data-theme="red"]{background:radial-gradient(circle at 35% 35%,#fecaca,#ef4444 55%,#b91c1c);box-shadow:0 0 16px rgba(239,68,68,.8)}
   .theme-dot.sel[data-theme="purple"]{box-shadow:0 0 24px rgba(168,85,247,1)}
   .theme-dot.sel[data-theme="blue"]{box-shadow:0 0 24px rgba(59,130,246,1)}
   .theme-dot.sel[data-theme="black"]{box-shadow:0 0 24px rgba(226,232,240,.9)}
+  .theme-dot.sel[data-theme="yellow"]{box-shadow:0 0 24px rgba(234,179,8,1)}
+  .theme-dot.sel[data-theme="red"]{box-shadow:0 0 24px rgba(239,68,68,1)}
   .bg-picks{display:flex;gap:12px}
   .bg-opt{flex:1;cursor:pointer;border-radius:14px;overflow:hidden;border:2px solid transparent;transition:border-color .2s,transform .2s}
   .bg-opt:active{transform:scale(.97)}
@@ -173,7 +201,6 @@
     display:block;width:100%;text-align:right;padding:13px 14px;border-radius:14px;cursor:pointer;
     font:inherit;font-size:13.5px;font-weight:700;line-height:1.8;color:var(--text);
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     box-shadow:0 4px 18px rgba(0,0,0,.25);transition:transform .15s;
   }
   .app-open:active{transform:scale(.98)}
@@ -198,9 +225,12 @@
     font-family:'Cinzel Decorative',serif;font-weight:900;font-size:13.5px;letter-spacing:.5px;
     background:linear-gradient(135deg,#ffffff,var(--acc-light));
     -webkit-background-clip:text;background-clip:text;color:transparent;
+    /* Edit 19 (FPS): static glow + a gentle opacity pulse
+       (composited, free) instead of an animated drop-shadow. */
+    filter:drop-shadow(0 0 8px rgba(var(--acc),.8));
     animation:welcomeGlow 2.4s ease-in-out infinite;
   }
-  @keyframes welcomeGlow{0%,100%{filter:drop-shadow(0 0 5px rgba(var(--acc),.55))}50%{filter:drop-shadow(0 0 12px rgba(var(--acc),1))}}
+  @keyframes welcomeGlow{0%,100%{opacity:.85}50%{opacity:1}}
   .avatar-wrap{position:relative;flex-shrink:0}
   .online-dot{
     position:absolute;bottom:1px;right:1px;z-index:2;
@@ -216,31 +246,49 @@
   .hero-logo{
     width:300px;max-width:84vw;aspect-ratio:900/328;margin:0 auto;
     background:url("logo.png?v=18") center/contain no-repeat;
+    /* Edit 19 (FPS): same as the loader logo — static glow,
+       transform-only breathe. The strong neon stays. */
     filter:drop-shadow(0 0 34px rgba(var(--acc),1)) drop-shadow(0 0 80px rgba(var(--acc-deep-rgb),.7)) drop-shadow(0 0 120px rgba(var(--acc),.4));
     animation:heroGlow 2.2s ease-in-out infinite;
   }
-  @keyframes heroGlow{0%,100%{filter:drop-shadow(0 0 26px rgba(var(--acc),.8)) drop-shadow(0 0 60px rgba(var(--acc-deep-rgb),.55))}50%{filter:drop-shadow(0 0 48px rgba(var(--acc),1)) drop-shadow(0 0 110px rgba(var(--acc-deep-rgb),.85))}}
+  @keyframes heroGlow{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
   .hero p{
     margin-top:12px;padding:12px 16px;border-radius:16px;
     font-size:14px;font-weight:800;line-height:1.9;color:var(--text);
     background:rgba(var(--acc),.16);border:1px solid rgba(var(--acc),.4);
-    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
     box-shadow:0 8px 28px rgba(0,0,0,.35),0 0 24px rgba(var(--acc),.22) inset;
   }
   .hero p b{color:var(--neon)}
 
-  /* ---------- live stats strip ---------- */
-  .stats{display:flex;flex-wrap:wrap;gap:8px;margin:0 2px 20px;animation:fadeUp .6s .1s ease both}
+  /* ---------- live stats strip (Edit 19) ---------- */
+  /* Four stat tiles in one neat row, the system tile full-width
+     below them; rectangular (12px corners, not pills), bigger,
+     and the system tile carries a real neon dot instead of an
+     emoji — the same blinking dot as the profile corner, bigger
+     and faster (1s). Green while on, red while off. */
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:0 2px 20px;animation:fadeUp .6s .1s ease both}
   .stat-chip{
-    display:flex;align-items:center;gap:6px;
-    padding:8px 13px;border-radius:99px;
+    display:flex;align-items:center;justify-content:center;gap:5px;
+    padding:11px 6px;border-radius:12px;
     background:rgba(var(--acc),.14);border:1px solid rgba(var(--acc),.35);
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
-    font-size:13px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.3);
+    font-size:14px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.3);
+    min-width:0;white-space:nowrap;
   }
-  .stat-chip b{color:#fff;font-size:14px}
+  .stat-chip b{color:#fff;font-size:15px}
+  .stat-chip.sys{grid-column:1/-1;justify-content:center;padding:12px 6px;font-size:14.5px}
   .stat-chip.sys-on{border-color:rgba(74,222,128,.5);background:rgba(74,222,128,.12)}
   .stat-chip.sys-off{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.12)}
+  .sys-dot{
+    width:14px;height:14px;border-radius:50%;flex-shrink:0;
+    background:radial-gradient(circle at 35% 35%,#bbf7d0,#4ade80 55%,#16a34a);
+    box-shadow:0 0 10px rgba(74,222,128,.95),0 0 22px rgba(74,222,128,.5);
+    animation:sysBlink 1s ease-in-out infinite;
+  }
+  .stat-chip.sys-off .sys-dot{
+    background:radial-gradient(circle at 35% 35%,#fecaca,#f87171 55%,#b91c1c);
+    box-shadow:0 0 10px rgba(248,113,113,.95),0 0 22px rgba(248,113,113,.5);
+  }
+  @keyframes sysBlink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.75)}}
 
   .cmd-group{margin-bottom:22px;animation:fadeUp .6s ease both}
   .cmd-group h2{
@@ -251,7 +299,6 @@
   .cmd-card{
     background:var(--card);border:1px solid var(--card-border);
     border-radius:var(--radius);overflow:hidden;
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     box-shadow:0 8px 28px rgba(0,0,0,.35);
   }
   .cmd-row{
@@ -286,13 +333,11 @@
     margin-top:10px;padding:11px 14px;border-radius:14px;
     color:var(--text);font-size:13.5px;font-weight:800;line-height:1.8;
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     box-shadow:0 4px 18px rgba(0,0,0,.25);
   }
   .manage{
     background:var(--card);border:1px solid var(--card-border);
     border-radius:var(--radius);padding:16px;
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     box-shadow:0 8px 28px rgba(0,0,0,.35);
     margin-bottom:22px;animation:fadeUp .6s .08s ease both;
   }
@@ -356,7 +401,6 @@
     color:var(--text);font-size:13px;font-weight:800;line-height:1.8;
     padding:10px 14px;border-radius:14px;
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
   }
 
   /* ---------- token loading box ---------- */
@@ -397,13 +441,11 @@
     font-size:12px;font-weight:800;color:var(--text);margin-top:10px;line-height:1.7;
     padding:10px 14px;border-radius:14px;
     background:rgba(var(--acc),.12);border:1px solid rgba(var(--acc),.35);
-    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
   }
 
   /* ---------- drawer ---------- */
   #overlay{
     position:fixed;inset:0;z-index:40;background:rgba(10,4,20,.6);
-    backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
     opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s;
   }
   #overlay.show{opacity:1;visibility:visible}
@@ -441,7 +483,7 @@
   /* ---------- profile modal (Telegram-style) ---------- */
   #profileModal{
     position:fixed;inset:0;z-index:70;display:flex;align-items:flex-end;justify-content:center;
-    background:rgba(10,4,20,.65);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);
+    background:rgba(10,4,20,.65);
     opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s;
   }
   #profileModal.show{opacity:1;visibility:visible}
@@ -625,7 +667,7 @@
       sys_on: "وضعیت فعلی: ✅ سیستم روشنه", sys_off: "وضعیت فعلی: ⛔ سیستم خاموشه",
       sys_unread: "وضعیت سیستم رو نتونستم بخونم.",
       stat_owners: "مالک", stat_enemies: "دشمن", stat_texts: "متن", stat_tokens: "توکن",
-      sys_on_chip: "🟢 سیستم روشن", sys_off_chip: "🔴 سیستم خاموش",
+      sys_on_chip: "سیستم روشن", sys_off_chip: "سیستم خاموش",
       perm_note_owner: "برای هر مالک مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.",
       perm_note_admin: "برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه — ✓ یعنی دسترسی داره، ✗ یعنی نداره. روی هر گزینه بزن تا عوض بشه.",
       pend_note: "⏳ در انتظار ثبت نهایی — به محض اینکه کاربر با ربات کار کنه (توی گروه دستور بزنه یا مینی اپ رو باز کنه)، آیدیش ثبت می‌شه و دسترسی‌هاش قابل تنظیم می‌شن.",
@@ -634,7 +676,7 @@
       list_current: "فعلی‌ها", text_row: "متن #", spam_target_row: "تارگت اسپم",
       app_title: "تنظیمات ظاهری", app_sub: "زبان، تم و بک‌گراند مینی اپ",
       app_lang: "زبان", app_theme: "تم",
-      app_theme_purple: "بنفش", app_theme_blue: "آبی", app_theme_black: "مشکی",
+      app_theme_purple: "بنفش", app_theme_blue: "آبی", app_theme_black: "مشکی", app_theme_yellow: "زرد", app_theme_red: "قرمز",
       app_bg: "بک‌گراند", app_bg_current: "فعلی (ترور)", app_bg_prev: "قبلی (فرشته)",
       app_save: "💾 ذخیره تنظیمات", app_saved: "تنظیمات ذخیره شد ✅",
       app_note: "تنظیمات برای اکانت تلگرام شما ذخیره می‌شه و هر بار که مینی اپ رو باز می‌کنی اعمال می‌شه.",
@@ -716,7 +758,7 @@
       sys_on: "Current status: ✅ System is on", sys_off: "Current status: ⛔ System is off",
       sys_unread: "Could not read the system status.",
       stat_owners: "Owners", stat_enemies: "Enemies", stat_texts: "Texts", stat_tokens: "Tokens",
-      sys_on_chip: "🟢 System on", sys_off_chip: "🔴 System off",
+      sys_on_chip: "System on", sys_off_chip: "System off",
       perm_note_owner: "Choose which commands each owner can use — ✓ means allowed, ✗ means not. Tap any option to change it.",
       perm_note_admin: "Choose which commands each admin can use — ✓ means allowed, ✗ means not. Tap any option to change it.",
       pend_note: "⏳ Waiting to be finalized — as soon as the user talks to the bot (sends a command in a group or opens the mini app), their ID is saved and their permissions can be set.",
@@ -725,7 +767,7 @@
       list_current: "Current", text_row: "Text #", spam_target_row: "Spam target",
       app_title: "Appearance settings", app_sub: "Mini app language, theme and background",
       app_lang: "Language", app_theme: "Theme",
-      app_theme_purple: "Purple", app_theme_blue: "Blue", app_theme_black: "Black",
+      app_theme_purple: "Purple", app_theme_blue: "Blue", app_theme_black: "Black", app_theme_yellow: "Yellow", app_theme_red: "Red",
       app_bg: "Background", app_bg_current: "Current (Terror)", app_bg_prev: "Previous (Angel)",
       app_save: "💾 Save settings", app_saved: "Settings saved ✅",
       app_note: "Settings are saved for your Telegram account and apply every time you open the mini app.",
@@ -780,7 +822,9 @@
   var THEMES = {
     purple: {bgHex:"#150826", bgRgb:"21,8,38", bgFile:"terror-bg.jpg"},
     blue: {bgHex:"#050b1f", bgRgb:"5,11,31", bgFile:"terror-bg-blue.jpg"},
-    black: {bgHex:"#050505", bgRgb:"5,5,5", bgFile:"terror-bg-black.jpg"}
+    black: {bgHex:"#050505", bgRgb:"5,5,5", bgFile:"terror-bg-black.jpg"},
+    yellow: {bgHex:"#1f1602", bgRgb:"31,22,2", bgFile:"terror-bg-yellow.jpg"},
+    red: {bgHex:"#1f0505", bgRgb:"31,5,5", bgFile:"terror-bg-red.jpg"}
   };
   var settings = {lang:"fa", theme:"purple", bg:"terror"};
   function bgFileFor(st){ return st.bg === "previous" ? "home-bg.jpg" : THEMES[st.theme].bgFile; }
@@ -829,7 +873,7 @@
   }
   function applySettings(st){
     if (st && st.lang) LANG = st.lang === "en" ? "en" : "fa";
-    if (st) settings = {lang: LANG, theme: (st.theme === "blue" || st.theme === "black") ? st.theme : "purple", bg: st.bg === "previous" ? "previous" : "terror"};
+    if (st) settings = {lang: LANG, theme: THEMES[st.theme] ? st.theme : "purple", bg: st.bg === "previous" ? "previous" : "terror"};
     applyTheme();
     applyLang();
   }
@@ -1264,11 +1308,11 @@
     langBox.appendChild(seg);
     host.appendChild(langBox);
 
-    // Theme — three neon circles.
+    // Theme — five neon circles.
     var themeBox = manageBox(t("app_theme"));
     var row = document.createElement("div");
     row.className = "theme-row";
-    ["purple", "blue", "black"].forEach(function(th){
+    ["purple", "blue", "black", "yellow", "red"].forEach(function(th){
       var d = document.createElement("div");
       d.className = "theme-dot" + (cur.theme === th ? " sel" : "");
       d.setAttribute("data-theme", th);
@@ -2081,10 +2125,13 @@
         host.appendChild(c);
       });
       var sys = document.createElement("span");
-      sys.className = "stat-chip " + (s.system === 1 ? "sys-on" : "sys-off");
-      sys.textContent = s.system === 1 ? t("sys_on_chip") : t("sys_off_chip");
+      sys.className = "stat-chip sys " + (s.system === 1 ? "sys-on" : "sys-off");
+      var dot = document.createElement("span");
+      dot.className = "sys-dot";
+      sys.appendChild(dot);
+      sys.appendChild(document.createTextNode(s.system === 1 ? t("sys_on_chip") : t("sys_off_chip")));
       host.appendChild(sys);
-      host.style.display = "flex";
+      host.style.display = "grid";
     }).catch(function(){ host.style.display = "none"; });
   }
 
@@ -2096,7 +2143,7 @@
   try {
     var cachedSettings = JSON.parse(localStorage.getItem("teror_settings_v1") || "null");
     if (cachedSettings && (cachedSettings.lang === "fa" || cachedSettings.lang === "en")) {
-      settings = {lang: cachedSettings.lang, theme: ["purple","blue","black"].indexOf(cachedSettings.theme) !== -1 ? cachedSettings.theme : "purple", bg: cachedSettings.bg === "previous" ? "previous" : "terror"};
+      settings = {lang: cachedSettings.lang, theme: THEMES[cachedSettings.theme] ? cachedSettings.theme : "purple", bg: cachedSettings.bg === "previous" ? "previous" : "terror"};
       LANG = settings.lang;
       applyTheme();
       applyLang();

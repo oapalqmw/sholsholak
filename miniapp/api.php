@@ -116,6 +116,7 @@ function trApi($s)
         "فقط ادمین می‌تونه فایل متن رو بارگذاری کنه." => "Only admins can import a text file.",
         "پیام ارسال نشد — اول ربات رو استارت کن." => "Could not send the message — start the bot first.",
         "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن." => "All attackers are muted for this group or for you — turn one on in the Groups or access section first.",
+        "توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن." => "Another operation is already running in this group. Stop it first.",
     ];
     if (isset($exact[$s])) {
         return $exact[$s];
@@ -448,8 +449,17 @@ switch ($action) {
         // The commander gets the "started" notice in their private
         // chat with the red Cancel button FIRST — the job needs its
         // message id to edit it with the result when it ends.
+        // Edit 19: one operation per TARGET chat — a running
+        // repeat in another group never blocks this one.
+        $probeLock = acquireLongOperationLock($chatId);
+        if ($probeLock === false) {
+            apiOut(["ok" => false, "error" => "توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن."], 409);
+        }
+        releaseLongOperationLock($probeLock);
         $targetLabel = $target["kind"] === "username" ? "@" . $target["username"] : ($target["first_name"] ?? "");
-        $opMsgId = sendOpStarted($uid, "تکرار", $count, "برای " . $targetLabel);
+        $starterName = trim(($user["first_name"] ?? "") . (!empty($user["username"]) ? " (@" . $user["username"] . ")" : ""));
+        $opIds = notifyOpStarted($uid, "تکرار", $count, "برای " . $targetLabel, $chatId, $starterName);
+        $opMsgId = $opIds["commander"];
         $job = __DIR__ . "/../repeat_job.php";
         $cmd = "nohup php " . escapeshellarg($job)
             . " " . escapeshellarg((string)$chatId)
@@ -461,6 +471,7 @@ switch ($action) {
             . " " . escapeshellarg((string)$uid)
             . " " . escapeshellarg("0")
             . " " . escapeshellarg((string)$opMsgId)
+            . " " . escapeshellarg((string)$opIds["owner"])
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
         $msg = "تکرار شروع شد: " . $count . " بار برای " . $targetLabel;
@@ -504,8 +515,17 @@ switch ($action) {
         // The commander gets the "started" notice in their private
         // chat with the red Cancel button FIRST — the job needs its
         // message id to edit it with the result when it ends.
+        // Edit 19: one operation per TARGET chat — a running
+        // spam in another group never blocks this one.
+        $probeLock = acquireLongOperationLock($chatId);
+        if ($probeLock === false) {
+            apiOut(["ok" => false, "error" => "توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن."], 409);
+        }
+        releaseLongOperationLock($probeLock);
         $spamDetail = !empty($parsed["message_id"]) ? "ریپلای روی پیام " . $parsed["message_id"] : "";
-        $opMsgId = sendOpStarted($uid, "اسپم", $count, $spamDetail);
+        $starterName = trim(($user["first_name"] ?? "") . (!empty($user["username"]) ? " (@" . $user["username"] . ")" : ""));
+        $opIds = notifyOpStarted($uid, "اسپم", $count, $spamDetail, $chatId, $starterName);
+        $opMsgId = $opIds["commander"];
         $job = __DIR__ . "/../spam_job.php";
         $cmd = "nohup php " . escapeshellarg($job)
             . " " . escapeshellarg((string)$chatId)
@@ -517,6 +537,7 @@ switch ($action) {
             . " " . escapeshellarg((string)$uid)
             . " " . escapeshellarg("0")
             . " " . escapeshellarg((string)$opMsgId)
+            . " " . escapeshellarg((string)$opIds["owner"])
             . " > /dev/null 2>&1 &";
         shell_exec($cmd);
         $msg = "اسپم شروع شد: " . $count . " پیام";
