@@ -380,7 +380,7 @@ switch ($action) {
         if ((int)($me["id"] ?? 0) === (int)BOT_ID) {
             apiOut(["ok" => false, "error" => "این توکن خود ربات اصلیه؛ نمی‌تونی همون رو به‌عنوان رله ست کنی."]);
         }
-        $added = addBotToken($token, (int)$me["id"], $me["username"] ?? "", $uid);
+        $added = addBotToken($token, (int)$me["id"], $me["username"] ?? "", $uid, $me["first_name"] ?? "");
         if (!$added) {
             apiOut(["ok" => false, "error" => "این توکن قبلاً ثبت شده."]);
         }
@@ -713,8 +713,20 @@ switch ($action) {
         $prefix = trim((string)($input["prefix"] ?? "+98"));
         if ($prefix === "" || $prefix[0] !== "+") $prefix = "+98";
         $r = selfSendCode((string)($input["phone"] ?? ""), $prefix);
-        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا.", "need_api" => !empty($r["need_api"])], 400);
         apiOut(["ok" => true, "phone" => $r["phone"]]);
+
+    case "self_save_api":
+        // Edit 28 — API ID/Hash entered in the mini app (masked).
+        // Stored only; never returned back to any client.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfSaveApi((string)($input["api_id"] ?? ""), (string)($input["api_hash"] ?? ""));
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true]);
+
+    case "self_api_status":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        apiOut(["ok" => true, "configured" => selfbotConfigured()]);
 
     case "self_login_status":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
@@ -796,7 +808,7 @@ switch ($action) {
         // and re-enable them; getBotTokens() only returns enabled ones.
         $tokens = [];
         foreach (getAllBotTokens() as $tk) {
-            $tokens[] = ["id" => (int)$tk["id"], "bot_id" => (int)($tk["bot_id"] ?? 0), "username" => $tk["bot_username"] ?? "", "label" => maskToken($tk["token"] ?? ""), "enabled" => (int)($tk["enabled"] ?? 1) === 1];
+            $tokens[] = ["id" => (int)$tk["id"], "bot_id" => (int)($tk["bot_id"] ?? 0), "username" => $tk["bot_username"] ?? "", "first_name" => $tk["bot_first_name"] ?? "", "label" => maskToken($tk["token"] ?? ""), "enabled" => (int)($tk["enabled"] ?? 1) === 1];
         }
         $spamTargets = [];
         foreach (getAllSpamTargets() as $st) {
@@ -843,8 +855,8 @@ switch ($action) {
                 $me = botWithToken($row["token"] ?? "", "getMe");
                 $un = trim($me["result"]["username"] ?? "");
                 if (!empty($me["ok"]) && $un !== "") {
-                    $stmt = $db->prepare("UPDATE bot_tokens SET bot_username = ? WHERE id = ?");
-                    $stmt->execute([$un, (int)$row["id"]]);
+                    $stmt = $db->prepare("UPDATE bot_tokens SET bot_username = ?, bot_first_name = ? WHERE id = ?");
+                    $stmt->execute([$un, trim($me["result"]["first_name"] ?? ""), (int)$row["id"]]);
                     $updated++;
                 } else {
                     $failed++;

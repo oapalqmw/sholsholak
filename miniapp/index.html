@@ -121,7 +121,11 @@
     background:rgba(var(--bg-rgb),.75);
     border-bottom:1px solid rgba(var(--acc),.18);
   }
-  .profile{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
+  /* Edit 28 (Ali): the profile area is a glass pill now, and the
+     welcome line is faded — positions stay EXACTLY where they are. */
+  .profile{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer;
+    background:rgba(255,255,255,.05);border:1px solid rgba(var(--acc),.22);
+    border-radius:14px;padding:6px 10px}
   .profile:active{opacity:.75}
   .avatar{
     width:44px;height:44px;border-radius:50%;flex-shrink:0;
@@ -226,11 +230,12 @@
     background:linear-gradient(135deg,#ffffff,var(--acc-light));
     -webkit-background-clip:text;background-clip:text;color:transparent;
     /* Edit 19 (FPS): static glow + a gentle opacity pulse
-       (composited, free) instead of an animated drop-shadow. */
-    filter:drop-shadow(0 0 8px rgba(var(--acc),.8));
+       (composited, free) instead of an animated drop-shadow.
+       Edit 28 (Ali): faded now, so it never fights the profile. */
+    filter:drop-shadow(0 0 6px rgba(var(--acc),.45));
     animation:welcomeGlow 2.4s ease-in-out infinite;
   }
-  @keyframes welcomeGlow{0%,100%{opacity:.85}50%{opacity:1}}
+  @keyframes welcomeGlow{0%,100%{opacity:.45}50%{opacity:.6}}
   .avatar-wrap{position:relative;flex-shrink:0}
   .online-dot{
     position:absolute;bottom:1px;right:1px;z-index:2;
@@ -808,6 +813,9 @@
       self_pass_title: "رمز دومرحله‌ای", self_pass_sub: "این اکانت رمز دومرحله‌ای داره — رمزش رو وارد کن.",
       self_pass_ph: "رمز", self_verify_pass: "ورود",
       self_code_sent: "کد فرستاده شد ✅", self_not_configured: "سلف‌بات تنظیم نشده — اول API رو توی Railway ست کن.",
+      self_api_title: "API تلگرام", self_api_sub: "برای ورود سلف‌بات، API ID و API Hash اکانتت رو وارد کن (از my.telegram.org). موقع تایپ به‌صورت * نشون داده می‌شن و فقط توی سرور خودت ذخیره می‌شن.",
+      self_api_id_ph: "API ID (فقط عدد)", self_api_hash_ph: "API Hash (۳۲ کاراکتر)",
+      self_api_save: "ذخیره و ارسال کد",
       token_enabled: "بات فعال شد", token_disabled: "بات غیرفعال شد",
       token_del: "حذف توکن", token_disabled_lbl: " — ⛔ غیرفعال", bot_fallback: "ربات",
       repeat_title: "🔂 تکرار", repeat_user: "یوزرنیم یا آیدی کاربر",
@@ -915,6 +923,9 @@
       self_pass_title: "Two-step password", self_pass_sub: "This account has two-step verification — enter its password.",
       self_pass_ph: "Password", self_verify_pass: "Log in",
       self_code_sent: "Code sent ✅", self_not_configured: "Self bot is not configured — set the API in Railway first.",
+      self_api_title: "Telegram API", self_api_sub: "For the self-bot login, enter your account's API ID and API Hash (from my.telegram.org). They show as * while typing and are stored only on your own server.",
+      self_api_id_ph: "API ID (digits only)", self_api_hash_ph: "API Hash (32 chars)",
+      self_api_save: "Save and send code",
       token_enabled: "Bot enabled", token_disabled: "Bot disabled",
       token_del: "Delete token", token_disabled_lbl: " — ⛔ Disabled", bot_fallback: "Bot",
       repeat_title: "🔂 Repeat", repeat_user: "Username or user ID",
@@ -2006,10 +2017,50 @@
       var v = (num.value || "").trim();
       if (!v) { toast(t("write_first"), true); return; }
       btn.disabled = true;
-      api("self_send_code", {phone: v, prefix: sel.value}).then(function(res){
-        btn.disabled = false;
-        if (res && res.ok) { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
-        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      selfLoginPhone = v;
+      selfLoginPrefix = sel.value;
+      sendSelfCode(btn);
+    }));
+    host.appendChild(box);
+  }
+  var selfLoginPhone = "";
+  var selfLoginPrefix = "+98";
+  function sendSelfCode(btn){
+    api("self_send_code", {phone: selfLoginPhone, prefix: selfLoginPrefix}).then(function(res){
+      if (btn) btn.disabled = false;
+      if (res && res.ok) { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
+      else if (res && res.need_api) { renderSelfApiStep(); }
+      else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ if (btn) btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+  }
+  /* Edit 28 — API ID/Hash step: shown after the phone step when the
+     self-bot has no API creds yet (neither Railway vars nor a saved
+     pair). Both inputs are password-type, so they show as * while
+     typing; the values are stored only, never echoed back. */
+  function renderSelfApiStep(){
+    if (selfLoginStep === "api") return;
+    selfLoginStep = "api";
+    var host = $("selfLoginHost");
+    host.innerHTML = "";
+    var box = manageBox(t("self_api_title"));
+    selfLoginSub(box, t("self_api_sub"));
+    var apiId = document.createElement("input");
+    apiId.type = "password";
+    apiId.setAttribute("inputmode", "numeric");
+    apiId.placeholder = t("self_api_id_ph");
+    box.appendChild(mkField("", apiId));
+    var apiHash = document.createElement("input");
+    apiHash.type = "password";
+    apiHash.placeholder = t("self_api_hash_ph");
+    box.appendChild(mkField("", apiHash));
+    box.appendChild(submitBtn(t("self_api_save"), function(btn){
+      var id = (apiId.value || "").trim();
+      var hash = (apiHash.value || "").trim();
+      if (!id || !hash) { toast(t("write_first"), true); return; }
+      btn.disabled = true;
+      api("self_save_api", {api_id: id, api_hash: hash}).then(function(res){
+        if (res && res.ok) { toast("✅ " + t("saved")); haptic("success"); sendSelfCode(null); }
+        else { btn.disabled = false; toast("❌ " + ((res && res.error) || t("err_generic")), true); }
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
@@ -2370,10 +2421,13 @@
     main.className = "lr-main";
     var n = document.createElement("div");
     n.className = "lr-name";
-    n.textContent = (bot.first_name || "") + (bot.username ? " @" + bot.username : "");
+    // Edit 28: show the bot's display NAME (first_name from getMe);
+    // fall back to @username when no name is stored yet (it fills in
+    // on the next token refresh). Never duplicate name + username.
+    n.textContent = bot.first_name || (bot.username ? "@" + bot.username : t("bot_fallback"));
     var s = document.createElement("div");
     s.className = "lr-sub";
-    s.textContent = bot.username ? "@" + bot.username : ("ID: " + bot.id);
+    s.textContent = (bot.first_name && bot.username) ? "@" + bot.username : "";
     main.appendChild(n);
     main.appendChild(s);
     frag.appendChild(main);
@@ -2653,7 +2707,7 @@
           row = document.createElement("div");
           row.className = "list-row";
           if (it.enabled === false) row.style.opacity = ".55";
-          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || t("bot_fallback")}, it.id, it.enabled !== false));
+          row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.first_name || ""}, it.id, it.enabled !== false));
           // Edit 26 — reorder buttons: the list order is the send
           // order (top token sends first among the relays).
           var mv = document.createElement("div");
@@ -2673,8 +2727,13 @@
           mv.appendChild(upBtn);
           mv.appendChild(dnBtn);
           row.appendChild(mv);
-          var lbl = row.querySelector(".lr-sub");
-          if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "") + (it.enabled === false ? t("token_disabled_lbl") : "");
+          // Edit 28: the sub line stays "@username" (tokenRowContent
+          // sets it) — the masked token fragment is NOT shown anymore;
+          // the row shows the bot's NAME, not its id/token.
+          if (it.enabled === false) {
+            var lbl2 = row.querySelector(".lr-sub");
+            if (lbl2) lbl2.textContent = (lbl2.textContent || "") + t("token_disabled_lbl");
+          }
         } else if (sec.list === "spam_targets") {
           row = listRow(avatarEl(it.first_name || it.username || "?", "photo.php?user=" + it.user_id), personLabel(it), t("spam_target_row"), delButton(t("del_generic"), function(){
             var payload = it.pending ? {username: it.username} : {id: it.id};
