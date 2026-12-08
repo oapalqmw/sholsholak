@@ -277,6 +277,7 @@ switch ($action) {
                 "username" => $user["username"] ?? "",
                 "photo_url" => $user["photo_url"] ?? "",
             ],
+            "self_active" => selfIsActive($uid),
         ]);
 
     case "get_settings":
@@ -686,6 +687,32 @@ switch ($action) {
         if ($id <= 0) apiOut(["ok" => false, "error" => "آیدی نامعتبر."], 400);
         setBotTokenEnabled($id, $enabled);
         apiOut(["ok" => true, "enabled" => $enabled]);
+
+    case "move_token":
+        // Edit 26 — reorder relay tokens: the list order is the send
+        // order (top token sends first among the relays).
+        if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
+        $id = (int)($input["id"] ?? 0);
+        $dir = (int)($input["dir"] ?? 0);
+        if ($id <= 0 || ($dir !== -1 && $dir !== 1)) apiOut(["ok" => false, "error" => "درخواست نامعتبر."], 400);
+        apiOut(["ok" => moveBotToken($id, $dir)]);
+
+    case "self_activate":
+        // Edit 26 — activate the self attacker with the mini app's own
+        // Telegram identity (no phone/code). Main owner only: the
+        // option lives in the owners section.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        selfActivate($uid, $user["first_name"] ?? "", $user["username"] ?? "");
+        apiOut(["ok" => true, "active" => true]);
+
+    case "self_logout":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        selfLogout($uid);
+        apiOut(["ok" => true, "active" => false]);
+
+    case "self_status":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        apiOut(["ok" => true, "active" => selfIsActive($uid)]);
 
     case "get_permissions":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);

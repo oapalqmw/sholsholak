@@ -400,6 +400,65 @@
     transition:transform .12s ease;
   }
   .lr-del:active{transform:scale(.93)}
+  /* Edit 26 — token reorder: the list order is the send order. */
+  .token-move{display:flex;flex-direction:column;gap:4px;margin-inline-start:6px;flex-shrink:0}
+  .token-move-btn{
+    width:26px;height:22px;padding:0;border-radius:7px;cursor:pointer;
+    border:1px solid var(--border);background:var(--card);color:var(--text);
+    font-size:10px;line-height:1;font-family:inherit;
+  }
+  .token-move-btn:active{transform:scale(.92)}
+  .token-move-btn:disabled{opacity:.28;cursor:default}
+  /* Edit 26 — self attacker (سلف اتکر): glass card, neon border of
+     the selected theme, light neon center; account page below. */
+  .self-card{
+    display:flex;align-items:center;gap:12px;width:100%;text-align:right;cursor:pointer;
+    border-radius:18px;padding:14px 16px;margin-bottom:14px;font-family:inherit;
+    border:1.5px solid rgba(var(--acc),.55);
+    background:linear-gradient(135deg, rgba(var(--acc),.16), rgba(var(--acc),.05));
+    box-shadow:0 0 18px rgba(var(--acc),.22);
+    color:var(--text);transition:transform .12s ease;
+  }
+  .self-card:active{transform:scale(.97)}
+  .self-card .menu-ico{width:34px;height:34px;flex-shrink:0}
+  .self-card-t{flex:1;min-width:0}
+  .self-card-t b{display:block;font-size:15px;font-weight:800}
+  .self-card-t span{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+  .self-card.logged{padding:12px 14px}
+  .self-card .lr-avatar{width:46px;height:46px;font-size:18px}
+  .self-card .self-chev{font-size:20px;color:var(--muted);flex-shrink:0}
+  /* Self account page */
+  #view-self .self-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+  .self-logout{
+    cursor:pointer;padding:9px 16px;border-radius:12px;font-family:inherit;
+    font-size:13px;font-weight:800;color:#f87171;
+    border:1.5px solid rgba(248,113,113,.85);background:rgba(248,113,113,.14);
+    box-shadow:0 0 14px rgba(248,113,113,.35);
+  }
+  .self-logout:active{transform:scale(.95)}
+  .self-refresh{
+    cursor:pointer;width:40px;height:40px;border-radius:12px;font-family:inherit;
+    font-size:19px;line-height:1;color:var(--text);
+    border:1.5px solid var(--border);background:var(--card);
+  }
+  .self-refresh:active{transform:scale(.92)}
+  .self-refresh.spinning{animation:spin .8s linear infinite}
+  .self-profile{text-align:center;margin:14px 0 4px}
+  .self-avatar{
+    width:96px;height:96px;font-size:38px;margin:0 auto;
+    border:2.5px solid rgba(var(--acc),.75);
+    box-shadow:0 0 22px rgba(var(--acc),.4);
+  }
+  .self-name{font-size:17px;font-weight:800;margin-top:10px}
+  .self-sub{font-size:13px;color:var(--muted);margin-top:2px;direction:ltr}
+  /* 3-second login loading (plain dim background, FPS rule Edit 19) */
+  #selfLoading{
+    position:fixed;inset:0;z-index:200;display:none;
+    flex-direction:column;align-items:center;justify-content:center;gap:16px;
+    background:rgba(0,0,0,.62);
+  }
+  #selfLoading.show{display:flex}
+  #selfLoading .loader-text{font-size:15px}
   .list-empty{
     color:var(--text);font-size:13px;font-weight:800;line-height:1.8;
     padding:10px 14px;border-radius:14px;
@@ -638,6 +697,23 @@
       </div>
       <div id="secManage"></div>
     </div>
+    <!-- self attacker account page (Edit 26) -->
+    <div id="view-self" style="display:none">
+      <button class="back-btn" id="selfBackBtn">› بازگشت</button>
+      <div class="self-top">
+        <button class="self-logout" id="selfLogoutBtn"></button>
+        <button class="self-refresh" id="selfRefreshBtn" aria-label="refresh">↻</button>
+      </div>
+      <div class="self-profile">
+        <div id="selfAvatarHost"></div>
+        <div class="self-name" id="selfName"></div>
+        <div class="self-sub" id="selfSub"></div>
+      </div>
+      <div class="cmd-group">
+        <h2 id="selfCmdsTitle"></h2>
+        <div class="cmd-card" id="selfCmds"></div>
+      </div>
+    </div>
   </main>
 </div>
 
@@ -661,6 +737,12 @@
   </div>
 </div>
 
+<!-- self attacker login loading (Edit 26): 3 seconds, theme neon -->
+<div id="selfLoading">
+  <div class="loader-ring"></div>
+  <div class="loader-text" id="selfLoadingText"></div>
+</div>
+
 <div id="toast"></div>
 <script>
 (function(){
@@ -669,6 +751,7 @@
   var initData = tg ? (tg.initData || "") : "";
   var tgUser = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? tg.initDataUnsafe.user : null;
   var myRole = "user"; // main_owner | owner | admin | user
+  var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
   var meData = null; // full user object from the server (photo + names)
 
   /* ---------- i18n + appearance settings (Edit 17) ---------- */
@@ -700,6 +783,14 @@
       token_done: "✅ {ok} از {n} توکن ست شد",
       token_err: "توکن {i} — {e}", token_conn_err: "توکن {i} — خطا در اتصال",
       token_deleted: "توکن حذف شد", token_enable: "▶️ فعال", token_disable: "⏸ غیرفعال",
+      token_move_up: "بالا", token_move_down: "پایین",
+      self_title: "سلف اتکر", self_sub: "ورود با اکانت تلگرام خودت — بدون شماره و کد",
+      self_active_lbl: "وارد شده ✓", self_login_loading: "در حال ورود به اکانت...",
+      self_logout: "خروج از حساب", self_refresh: "بروزرسانی",
+      self_cmds_title: "دستورات سلف اتکر",
+      self_cmd_panel: "نمایش دستورات (متن کپی‌شونده)", self_cmd_ping: "بررسی آنلاین بودن اتکر",
+      self_cmd_install: "اد کردن اتکرها به‌عنوان ادمین گروه",
+      self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
       token_enabled: "بات فعال شد", token_disabled: "بات غیرفعال شد",
       token_del: "حذف توکن", token_disabled_lbl: " — ⛔ غیرفعال", bot_fallback: "ربات",
       repeat_title: "🔂 تکرار", repeat_user: "یوزرنیم یا آیدی کاربر",
@@ -792,6 +883,14 @@
       token_done: "✅ {ok} of {n} tokens set",
       token_err: "Token {i} — {e}", token_conn_err: "Token {i} — connection error",
       token_deleted: "Token deleted", token_enable: "▶️ Enable", token_disable: "⏸ Disable",
+      token_move_up: "Up", token_move_down: "Down",
+      self_title: "Self Attacker", self_sub: "Log in with your own Telegram account — no number, no code",
+      self_active_lbl: "Logged in ✓", self_login_loading: "Logging into your account...",
+      self_logout: "Log out", self_refresh: "Refresh",
+      self_cmds_title: "Self attacker commands",
+      self_cmd_panel: "Show the commands (copyable text)", self_cmd_ping: "Check the attacker is online",
+      self_cmd_install: "Add the attackers as group admins",
+      self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
       token_enabled: "Bot enabled", token_disabled: "Bot disabled",
       token_del: "Delete token", token_disabled_lbl: " — ⛔ Disabled", bot_fallback: "Bot",
       repeat_title: "🔂 Repeat", repeat_user: "Username or user ID",
@@ -1158,6 +1257,7 @@
     currentSection = null;
     $("view-home").style.display = "";
     $("view-section").style.display = "none";
+    $("view-self").style.display = "none";
     window.scrollTo(0, 0);
   }
   function openSection(sec){
@@ -1181,6 +1281,7 @@
     buildManage(sec);
     $("view-home").style.display = "none";
     $("view-section").style.display = "";
+    $("view-self").style.display = "none";
     window.scrollTo(0, 0);
     haptic("light");
   }
@@ -1746,8 +1847,126 @@
     else if (sec.kind === "repeat") buildRepeat(sec, host);
     else if (sec.kind === "system") buildSystem(sec, host);
     else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", t("del_admin"));
-    else if (sec.kind === "owner") buildPermSection(sec, host, "owners", "del_owner", t("del_owner"));
+    else if (sec.kind === "owner") { buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
   }
+
+  /* ---------- Edit 26 — self attacker (سلف اتکر) ----------
+     No phone/code: the mini app already knows the user (initData),
+     so the "account" IS his own Telegram account. The option sits
+     at the top of the owners section; tapping it plays the 3s login
+     loading, activates the account server-side, and opens the
+     account page. Once active, the owners section shows a long card
+     (profile + name) that opens the same page directly. The
+     commands box lists the self commands as copyable text; the
+     Saved Messages welcome + پنل/پینگ/نصب اتکرها execution runs in
+     the Telethon self-bot (cPanel), not in this panel. */
+  function selfUser(){
+    if (meData) return meData;
+    if (tgUser) return {id: tgUser.id, first_name: tgUser.first_name || "", last_name: tgUser.last_name || "", username: tgUser.username || "", photo_url: ""};
+    return null;
+  }
+  function ownerSection(){
+    for (var i = 0; i < SECTIONS.length; i++) if (SECTIONS[i].id === "owner") return SECTIONS[i];
+    return null;
+  }
+  function buildSelfCard(host){
+    var card = document.createElement("button");
+    card.className = "self-card" + (selfActive ? " logged" : "");
+    card.id = "selfCard";
+    if (selfActive) {
+      var u = selfUser();
+      card.appendChild(avatarEl((u && (u.first_name || u.username)) || "?", (u && u.id) ? ("photo.php?user=" + u.id) : null));
+      var txt = document.createElement("div");
+      txt.className = "self-card-t";
+      var b = document.createElement("b");
+      b.textContent = (u && u.first_name) ? (u.first_name + (u.last_name ? " " + u.last_name : "")) : ((u && u.username) ? "@" + u.username : "");
+      var sp = document.createElement("span");
+      sp.textContent = ((u && u.username) ? "@" + u.username : "") + " — " + t("self_active_lbl");
+      txt.appendChild(b); txt.appendChild(sp);
+      card.appendChild(txt);
+      var ch = document.createElement("span");
+      ch.className = "self-chev";
+      ch.textContent = "‹";
+      card.appendChild(ch);
+      card.addEventListener("click", function(){ haptic("light"); openSelfPage(); });
+    } else {
+      var ic = document.createElement("span");
+      ic.className = "menu-ico ico-tokens-b";
+      card.appendChild(ic);
+      var txt2 = document.createElement("div");
+      txt2.className = "self-card-t";
+      var b2 = document.createElement("b");
+      b2.textContent = t("self_title");
+      var sp2 = document.createElement("span");
+      sp2.textContent = t("self_sub");
+      txt2.appendChild(b2); txt2.appendChild(sp2);
+      card.appendChild(txt2);
+      card.addEventListener("click", function(){ activateSelf(); });
+    }
+    host.appendChild(card);
+  }
+  function activateSelf(){
+    var ov = $("selfLoading");
+    $("selfLoadingText").textContent = t("self_login_loading");
+    ov.classList.add("show");
+    haptic("light");
+    var apiP = api("self_activate", {}).then(function(res){ return !!(res && res.ok); }).catch(function(){ return false; });
+    var timerP = new Promise(function(res){ setTimeout(res, 3000); });
+    Promise.all([apiP, timerP]).then(function(vals){
+      ov.classList.remove("show");
+      if (vals[0]) { selfActive = true; toast("✅ " + t("self_activated")); haptic("success"); openSelfPage(); }
+      else toast("❌ " + t("err_generic"), true);
+    });
+  }
+  function openSelfPage(){
+    renderSelfPage();
+    $("view-home").style.display = "none";
+    $("view-section").style.display = "none";
+    $("view-self").style.display = "";
+    window.scrollTo(0, 0);
+    haptic("light");
+  }
+  function renderSelfPage(){
+    var u = selfUser();
+    $("selfLogoutBtn").textContent = t("self_logout");
+    $("selfRefreshBtn").setAttribute("aria-label", t("self_refresh"));
+    var host = $("selfAvatarHost");
+    host.innerHTML = "";
+    var av = avatarEl((u && (u.first_name || u.username)) || "?", (u && u.id) ? ("photo.php?user=" + u.id) : null);
+    av.classList.add("self-avatar");
+    host.appendChild(av);
+    $("selfName").textContent = (u && u.first_name) ? (u.first_name + (u.last_name ? " " + u.last_name : "")) : ((u && u.username) ? "@" + u.username : "");
+    $("selfSub").textContent = (u && u.username) ? "@" + u.username : ((u && u.id) ? ("ID: " + u.id) : "");
+    $("selfCmdsTitle").textContent = t("self_cmds_title");
+    var cmds = $("selfCmds");
+    cmds.innerHTML = "";
+    [["پنل", t("self_cmd_panel")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]].forEach(function(it){
+      cmds.appendChild(cmdRow(it[0], it[1]));
+    });
+  }
+  $("selfLogoutBtn").addEventListener("click", function(){
+    api("self_logout", {}).then(function(res){
+      if (res && res.ok) {
+        selfActive = false;
+        toast("✅ " + t("self_logged_out")); haptic("success");
+        var os = ownerSection();
+        if (os && myRole === "main_owner") openSection(os); else showHome();
+      } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  });
+  $("selfRefreshBtn").addEventListener("click", function(){
+    var b = $("selfRefreshBtn");
+    b.classList.add("spinning");
+    api("me", {}).then(function(res){
+      b.classList.remove("spinning");
+      if (res && res.ok && res.user) { meData = res.user; selfActive = !!res.self_active; renderSelfPage(); toast("✅ " + t("refresh_done")); }
+      else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ b.classList.remove("spinning"); toast("❌ " + t("err_conn"), true); });
+  });
+  $("selfBackBtn").addEventListener("click", function(){
+    var os = ownerSection();
+    if (os && myRole === "main_owner") openSection(os); else showHome();
+  });
 
   /* Spam box (Edit 16): chat link + count + optional reply text.
      Start finds the message from the link and replies to it;
@@ -2040,6 +2259,14 @@
     }
     return frag;
   }
+  // Edit 26 — reorder a relay token: the list order is the send
+  // order (the top token sends first among the relays).
+  function moveToken(id, dir){
+    api("move_token", {id: id, dir: dir}).then(function(res){
+      if (res && res.ok) { haptic("light"); reloadList(currentSection); }
+      else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  }
   function submitTokens(btn, input, sec){
     var lines = (input.value || "").split("\n").map(function(s){ return s.trim(); }).filter(function(s){ return s !== ""; });
     // Dedupe, keep order.
@@ -2266,7 +2493,7 @@
         head.appendChild(refreshButton(sec));
       }
       if (!items.length) { listEmpty(host); return; }
-      items.forEach(function(it){
+      items.forEach(function(it, idx){
         var row;
         if (sec.list === "texts") {
           row = listRow(avatarEl("📝", null), it.text, t("text_row") + it.id, delButton(t("del_generic"), function(){
@@ -2280,6 +2507,25 @@
           row.className = "list-row";
           if (it.enabled === false) row.style.opacity = ".55";
           row.appendChild(tokenRowContent({id: it.bot_id, username: it.username, first_name: it.username || t("bot_fallback")}, it.id, it.enabled !== false));
+          // Edit 26 — reorder buttons: the list order is the send
+          // order (top token sends first among the relays).
+          var mv = document.createElement("div");
+          mv.className = "token-move";
+          var upBtn = document.createElement("button");
+          upBtn.className = "token-move-btn";
+          upBtn.textContent = "▲";
+          upBtn.setAttribute("aria-label", t("token_move_up"));
+          upBtn.disabled = idx === 0;
+          upBtn.addEventListener("click", function(e){ e.stopPropagation(); moveToken(it.id, -1); });
+          var dnBtn = document.createElement("button");
+          dnBtn.className = "token-move-btn";
+          dnBtn.textContent = "▼";
+          dnBtn.setAttribute("aria-label", t("token_move_down"));
+          dnBtn.disabled = idx === items.length - 1;
+          dnBtn.addEventListener("click", function(e){ e.stopPropagation(); moveToken(it.id, 1); });
+          mv.appendChild(upBtn);
+          mv.appendChild(dnBtn);
+          row.appendChild(mv);
           var lbl = row.querySelector(".lr-sub");
           if (lbl) lbl.textContent = it.label + (it.username ? " — @" + it.username : "") + (it.enabled === false ? t("token_disabled_lbl") : "");
         } else if (sec.list === "spam_targets") {
@@ -2393,6 +2639,7 @@
           renderCommands();
           if (res.user) {
             meData = res.user;
+            selfActive = !!res.self_active; // Edit 26
             if (res.user.first_name) {
               var full = res.user.first_name + (res.user.last_name ? " " + res.user.last_name : "");
               $("profileName").textContent = full;
