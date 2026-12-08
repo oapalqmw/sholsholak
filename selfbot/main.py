@@ -20,9 +20,9 @@ apart. No number = all relay bots.
 
 The session string lives in self_accounts (same /data volume as the
 PHP bot) — never in git. TELETHON_API_ID / TELETHON_API_HASH come
-from the container env (Railway variables, set by Ali himself).
-Without them this process stays idle and the mini app login fails
-with a clear message.
+from the container env (Railway variables) or from the mini app
+(masked inputs, stored in self_login) — see get_api_creds().
+Without them the mini app login asks for them first.
 """
 
 import asyncio
@@ -49,8 +49,6 @@ from telethon.sessions import StringSession  # noqa: E402
 from telethon.tl.functions.channels import EditAdminRequest  # noqa: E402
 from telethon.tl.types import ChatAdminRights  # noqa: E402
 
-API_ID = int(os.environ.get("TELETHON_API_ID", "0") or 0)
-API_HASH = os.environ.get("TELETHON_API_HASH", "") or ""
 DB_PATH = os.environ.get("DB_PATH", "/data/attack.db")
 if not os.path.exists(DB_PATH):
     DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "attack.db")
@@ -77,6 +75,24 @@ def get_login_row():
     except Exception as e:  # table missing until setup_database runs
         log("login row read failed:", e)
         return None
+
+
+def get_api_creds():
+    """(api_id, api_hash): Railway env vars win; otherwise the values
+    Ali entered in the mini app (masked inputs, stored in self_login).
+    Read at use time, not import time — the creds may arrive after
+    this process started."""
+    env_id = os.environ.get("TELETHON_API_ID", "") or ""
+    env_hash = os.environ.get("TELETHON_API_HASH", "") or ""
+    if env_id and env_hash:
+        return int(env_id), env_hash
+    row = get_login_row()
+    if row:
+        try:
+            return int(row.get("api_id") or 0), row.get("api_hash") or ""
+        except (TypeError, ValueError):
+            return 0, ""
+    return 0, ""
 
 
 def set_login(state=None, **fields):
@@ -213,7 +229,11 @@ class SelfBot:
         sess = get_session()
         if not sess:
             return False
-        self.client = TelegramClient(StringSession(sess), API_ID, API_HASH)
+        api_id, api_hash = get_api_creds()
+        if not api_id or not api_hash:
+            log("no API creds — enter them in the mini app")
+            return False
+        self.client = TelegramClient(StringSession(sess), api_id, api_hash)
         try:
             await self.client.connect()
         except Exception as e:
@@ -331,7 +351,11 @@ class SelfBot:
                 set_login("failed", error="شماره نامعتبره")
                 return
             if not self.client:
-                self.client = TelegramClient(StringSession(), API_ID, API_HASH)
+                api_id, api_hash = get_api_creds()
+                if not api_id or not api_hash:
+                    set_login("failed", error="API تنظیم نشده — API ID و API Hash رو وارد کن")
+                    return
+                self.client = TelegramClient(StringSession(), api_id, api_hash)
                 await self.client.connect()
             try:
                 sent = await self.client.send_code_request(phone)
@@ -407,11 +431,8 @@ class SelfBot:
         log("logged in as", self.me.first_name, "@" + (self.me.username or ""))
 
     async def run(self):
-        if not API_ID or not API_HASH:
-            log("not configured: set TELETHON_API_ID and TELETHON_API_HASH in Railway, then restart")
-            while True:
-                heartbeat()
-                await asyncio.sleep(60)
+        if not get_api_creds()[0]:
+            log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
         await self.connect_with_session()
         last_beat = 0
         while True:
