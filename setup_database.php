@@ -487,6 +487,23 @@ try {
     $db->exec("ALTER TABLE self_accounts ADD COLUMN session_string TEXT DEFAULT ''");
 } catch (Exception $e) {
 }
+// (Edit 28) API ID/Hash for the Telethon self-bot, entered in the
+// mini app (masked) instead of only Railway env vars. The Python
+// process reads them from this row (env vars still win).
+try {
+    $db->exec("ALTER TABLE self_login ADD COLUMN api_id TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
+try {
+    $db->exec("ALTER TABLE self_login ADD COLUMN api_hash TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
+// (Edit 28) The bot's display name (first_name from getMe) — the
+// Tokens section shows names now, not the masked token fragment.
+try {
+    $db->exec("ALTER TABLE bot_tokens ADD COLUMN bot_first_name TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
 
 /*
 ====================

@@ -2831,7 +2831,7 @@ function getBotTokenByNumber($number)
 
 
 
-function addBotToken($token, $bot_id, $bot_username, $added_by)
+function addBotToken($token, $bot_id, $bot_username, $added_by, $bot_first_name = "")
 {
     global $db;
 
@@ -2842,6 +2842,7 @@ function addBotToken($token, $bot_id, $bot_username, $added_by)
                 token,
                 bot_id,
                 bot_username,
+                bot_first_name,
                 added_by,
                 created_at,
                 enabled,
@@ -2849,6 +2850,7 @@ function addBotToken($token, $bot_id, $bot_username, $added_by)
             )
             VALUES
             (
+                ?,
                 ?,
                 ?,
                 ?,
@@ -2863,6 +2865,7 @@ function addBotToken($token, $bot_id, $bot_username, $added_by)
             $token,
             $bot_id,
             $bot_username,
+            (string)$bot_first_name,
             $added_by,
             time()
         ]);
@@ -3484,10 +3487,36 @@ function selfLoginSet($state, $fields = [])
         return false;
     }
 }
+// Edit 28 — Telethon API creds: Railway env vars win; otherwise the
+// values Ali entered in the mini app (masked inputs) in self_login.
+function selfbotApiCreds()
+{
+    $envId = getenv("TELETHON_API_ID");
+    $envHash = getenv("TELETHON_API_HASH");
+    if ($envId !== false && $envId !== "" && $envHash !== false && $envHash !== "") {
+        return [(string)$envId, (string)$envHash];
+    }
+    $row = selfLoginRow();
+    return [(string)($row["api_id"] ?? ""), (string)($row["api_hash"] ?? "")];
+}
 function selfbotConfigured()
 {
-    return getenv("TELETHON_API_ID") !== false && getenv("TELETHON_API_ID") !== "" &&
-        getenv("TELETHON_API_HASH") !== false && getenv("TELETHON_API_HASH") !== "";
+    list($id, $hash) = selfbotApiCreds();
+    return $id !== "" && $hash !== "";
+}
+function selfSaveApi($apiId, $apiHash)
+{
+    $apiId = trim((string)$apiId);
+    $apiHash = trim((string)$apiHash);
+    if (!ctype_digit($apiId) || strlen($apiId) < 4 || strlen($apiId) > 10) {
+        return ["ok" => false, "error" => "API ID باید فقط عدد باشه."];
+    }
+    if (strlen($apiHash) !== 32 || !ctype_xdigit($apiHash)) {
+        return ["ok" => false, "error" => "API Hash باید ۳۲ کاراکتر باشه."];
+    }
+    // Values are stored, never returned back to any client.
+    selfLoginSet("idle", ["api_id" => $apiId, "api_hash" => $apiHash]);
+    return ["ok" => true];
 }
 function selfbotAlive()
 {
@@ -3510,7 +3539,7 @@ function selfSendCode($rawPhone, $prefix = "+98")
     } catch (Exception $e) {
     }
     if (!selfbotConfigured()) {
-        return ["ok" => false, "error" => "سلف‌بات هنوز تنظیم نشده — اول TELETHON_API_ID و TELETHON_API_HASH رو توی Railway (متغیرهای محیطی سرویس sholsholak) ست کن."];
+        return ["ok" => false, "error" => "سلف‌بات هنوز تنظیم نشده — API ID و API Hash رو وارد کن.", "need_api" => true];
     }
     if (!selfbotAlive()) {
         return ["ok" => false, "error" => "سلف‌بات فعلاً خاموشه — چند ثانیه دیگه دوباره تلاش کن."];
