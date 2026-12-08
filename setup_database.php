@@ -460,6 +460,34 @@ CREATE TABLE IF NOT EXISTS self_accounts(
 )
 ");
 
+// (Edit 27) Self attacker login, driven from the mini app and executed
+// by the Telethon process in the same container. One login row (id 1):
+// the PHP side writes phone/code/password, the Python side reads them
+// and reports the state back. selfbot_status is the Python heartbeat
+// (the PHP side refuses to send a code when the process is dead).
+$db->exec("
+CREATE TABLE IF NOT EXISTS self_login(
+    id INTEGER PRIMARY KEY,
+    phone TEXT DEFAULT '',
+    phone_code_hash TEXT DEFAULT '',
+    code TEXT DEFAULT '',
+    password TEXT DEFAULT '',
+    state TEXT DEFAULT 'idle',
+    error TEXT DEFAULT '',
+    updated_at INTEGER DEFAULT 0
+)
+");
+$db->exec("
+CREATE TABLE IF NOT EXISTS selfbot_status(
+    id INTEGER PRIMARY KEY,
+    last_beat INTEGER DEFAULT 0
+)
+");
+try {
+    $db->exec("ALTER TABLE self_accounts ADD COLUMN session_string TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
+
 /*
 ====================
 SAVED MEDIA (stickers + gifs, added with .سیو استیکر / .سیو گیف)

@@ -3409,25 +3409,143 @@ function selfIsActive($uid)
         return false;
     }
 }
-function selfActivate($uid, $firstName, $username)
-{
-    global $db;
-    try {
-        $stmt = $db->prepare("INSERT OR REPLACE INTO self_accounts (user_id, first_name, username, activated_at) VALUES (?, ?, ?, ?)");
-        return $stmt->execute([(int)$uid, (string)$firstName, (string)$username, time()]);
-    } catch (Exception $e) {
-        return false;
-    }
-}
 function selfLogout($uid)
 {
     global $db;
     try {
         $stmt = $db->prepare("DELETE FROM self_accounts WHERE user_id = ?");
-        return $stmt->execute([(int)$uid]);
+        $stmt->execute([(int)$uid]);
     } catch (Exception $e) {
         return false;
     }
+    // Signal the Telethon process (it polls self_login): log out the
+    // user client and forget the session on its side too.
+    selfLoginSet("logged_out");
+    return true;
+}
+
+// Edit 27 — self attacker login (mini app -> Telethon in this container).
+// The PHP side only writes the login row; the Python process reads it,
+// talks to Telegram, and reports the state back. States: idle,
+// code_requested, code_sent, verifying, needs_password,
+// verifying_password, active, failed, logged_out.
+function normalizePhone($raw, $prefix = "+98")
+{
+    $n = preg_replace("/[\s\-()]/", "", (string)$raw);
+    if ($n === "") {
+        return "";
+    }
+    $p = ltrim($prefix, "+");
+    if (strpos($n, "+") === 0) {
+        $digits = substr($n, 1);
+    } elseif (strpos($n, "0") === 0) {
+        $digits = $p . substr($n, 1);
+    } elseif (strpos($n, $p) === 0) {
+        $digits = $n;
+    } else {
+        $digits = $p . $n;
+    }
+    if (!ctype_digit($digits) || strlen($digits) < 7 || strlen($digits) > 15) {
+        return "";
+    }
+    return "+" . $digits;
+}
+function selfLoginRow()
+{
+    global $db;
+    try {
+        $stmt = $db->query("SELECT * FROM self_login WHERE id = 1");
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: ["state" => "idle", "phone" => "", "error" => ""];
+    } catch (Exception $e) {
+        return ["state" => "idle", "phone" => "", "error" => ""];
+    }
+}
+function selfLoginSet($state, $fields = [])
+{
+    // Two steps, not an UPSERT: the INSERT of an UPSERT only sets the
+    // columns in its own VALUES list, so on a FRESH row every field
+    // (e.g. the phone) was silently dropped and the login failed with
+    // "invalid number". Ensure the row, then UPDATE it.
+    global $db;
+    try {
+        $db->prepare("INSERT OR IGNORE INTO self_login (id, state, updated_at) VALUES (1, 'idle', ?)")->execute([time()]);
+        $cols = ["state = ?"];
+        $vals = [(string)$state];
+        foreach ($fields as $k => $v) {
+            $cols[] = $k . " = ?";
+            $vals[] = (string)$v;
+        }
+        $cols[] = "updated_at = ?";
+        $vals[] = time();
+        $db->prepare("UPDATE self_login SET " . implode(", ", $cols) . " WHERE id = 1")->execute($vals);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfbotConfigured()
+{
+    return getenv("TELETHON_API_ID") !== false && getenv("TELETHON_API_ID") !== "" &&
+        getenv("TELETHON_API_HASH") !== false && getenv("TELETHON_API_HASH") !== "";
+}
+function selfbotAlive()
+{
+    global $db;
+    try {
+        $beat = (int)$db->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetchColumn();
+        return $beat > 0 && (time() - $beat) < 120;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfSendCode($rawPhone, $prefix = "+98")
+{
+    try {
+        global $db;
+        $n = (int)$db->query("SELECT COUNT(*) FROM self_accounts WHERE session_string != '' AND session_string IS NOT NULL")->fetchColumn();
+        if ($n > 0) {
+            return ["ok" => false, "error" => "اکانت همین الان وارد شده — اول خروج از حساب رو بزن."];
+        }
+    } catch (Exception $e) {
+    }
+    if (!selfbotConfigured()) {
+        return ["ok" => false, "error" => "سلف‌بات هنوز تنظیم نشده — اول TELETHON_API_ID و TELETHON_API_HASH رو توی Railway (متغیرهای محیطی سرویس sholsholak) ست کن."];
+    }
+    if (!selfbotAlive()) {
+        return ["ok" => false, "error" => "سلف‌بات فعلاً خاموشه — چند ثانیه دیگه دوباره تلاش کن."];
+    }
+    $phone = normalizePhone($rawPhone, $prefix);
+    if ($phone === "") {
+        return ["ok" => false, "error" => "شماره درست نیست — با پیش‌شماره کامل واردش کن."];
+    }
+    selfLoginSet("code_requested", ["phone" => $phone, "code" => "", "password" => "", "phone_code_hash" => "", "error" => ""]);
+    return ["ok" => true, "phone" => $phone];
+}
+function selfVerifyCode($code)
+{
+    $code = preg_replace("/\D/", "", (string)$code);
+    if (strlen($code) !== 5) {
+        return ["ok" => false, "error" => "کد باید ۵ رقم باشه."];
+    }
+    $row = selfLoginRow();
+    if (($row["state"] ?? "") !== "code_sent") {
+        return ["ok" => false, "error" => "اول کد رو درخواست کن."];
+    }
+    selfLoginSet("verifying", ["code" => $code]);
+    return ["ok" => true];
+}
+function selfVerifyPassword($password)
+{
+    if (trim((string)$password) === "") {
+        return ["ok" => false, "error" => "رمز رو وارد کن."];
+    }
+    $row = selfLoginRow();
+    if (($row["state"] ?? "") !== "needs_password") {
+        return ["ok" => false, "error" => "این مرحله لازم نیست."];
+    }
+    selfLoginSet("verifying_password", ["password" => (string)$password]);
+    return ["ok" => true];
 }
 
 function getAdminPermissions($adminId)
