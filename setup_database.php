@@ -434,6 +434,32 @@ CREATE TABLE IF NOT EXISTS bot_tokens(
 )
 ");
 
+// (Edit 26) Token order — the Tokens list order IS the send order
+// (the top token sends first among the relays). Backfill: existing
+// rows keep their insertion order (sort_order = id); new tokens get
+// max+1 at insert time (addBotToken), so 0 only ever means
+// "not migrated yet".
+try {
+    $db->exec("ALTER TABLE bot_tokens ADD COLUMN sort_order INTEGER DEFAULT 0");
+} catch (Exception $e) {
+}
+try {
+    $db->exec("UPDATE bot_tokens SET sort_order = id WHERE sort_order = 0");
+} catch (Exception $e) {
+}
+
+// (Edit 26) Self attacker account — the mini app user's own Telegram
+// identity (no phone/code: Telegram already authenticated him).
+// One row per user; activation is per-account, not per-device.
+$db->exec("
+CREATE TABLE IF NOT EXISTS self_accounts(
+    user_id INTEGER PRIMARY KEY,
+    first_name TEXT,
+    username TEXT,
+    activated_at INTEGER
+)
+");
+
 /*
 ====================
 SAVED MEDIA (stickers + gifs, added with .سیو استیکر / .سیو گیف)

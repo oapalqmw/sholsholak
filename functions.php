@@ -2780,7 +2780,7 @@ function getBotTokens()
         SELECT *
         FROM bot_tokens
         WHERE enabled = 1
-        ORDER BY id ASC
+        ORDER BY sort_order ASC, id ASC
     ");
 
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -2795,7 +2795,7 @@ function getAllBotTokens()
     $stmt = $db->query("
         SELECT *
         FROM bot_tokens
-        ORDER BY id ASC
+        ORDER BY sort_order ASC, id ASC
     ");
 
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -2844,7 +2844,8 @@ function addBotToken($token, $bot_id, $bot_username, $added_by)
                 bot_username,
                 added_by,
                 created_at,
-                enabled
+                enabled,
+                sort_order
             )
             VALUES
             (
@@ -2853,7 +2854,8 @@ function addBotToken($token, $bot_id, $bot_username, $added_by)
                 ?,
                 ?,
                 ?,
-                1
+                1,
+                (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM bot_tokens)
             )
         ");
 
@@ -3356,6 +3358,76 @@ function setBotTokenEnabled($id, $enabled)
     global $db;
     $stmt = $db->prepare("UPDATE bot_tokens SET enabled = ? WHERE id = ?");
     return $stmt->execute([$enabled ? 1 : 0, (int)$id]);
+}
+
+// Edit 26 — move a relay token one step up (-1) or down (+1) in the
+// Tokens list. The list order IS the send order: the top token sends
+// first among the relays (getActiveSenders follows getBotTokens
+// order). Swaps sort_order with the neighbour; returns false when
+// there is no neighbour in that direction (already at the end).
+function moveBotToken($id, $dir)
+{
+    global $db;
+    $dir = (int)$dir;
+    if ($dir !== -1 && $dir !== 1) {
+        return false;
+    }
+    $rows = getAllBotTokens();
+    $idx = null;
+    foreach ($rows as $i => $r) {
+        if ((int)($r["id"] ?? 0) === (int)$id) {
+            $idx = $i;
+            break;
+        }
+    }
+    if ($idx === null) {
+        return false;
+    }
+    $j = $idx + $dir;
+    if ($j < 0 || $j >= count($rows)) {
+        return false;
+    }
+    $a = $rows[$idx];
+    $b = $rows[$j];
+    $stmt = $db->prepare("UPDATE bot_tokens SET sort_order = ? WHERE id = ?");
+    $stmt->execute([(int)($b["sort_order"] ?? 0), (int)$a["id"]]);
+    $stmt->execute([(int)($a["sort_order"] ?? 0), (int)$b["id"]]);
+    return true;
+}
+
+// Edit 26 — self attacker account: the mini app user's own Telegram
+// identity (no phone/code — Telegram already authenticated him in
+// the mini app). One row per user; activation is per-account.
+function selfIsActive($uid)
+{
+    global $db;
+    try {
+        $stmt = $db->prepare("SELECT user_id FROM self_accounts WHERE user_id = ?");
+        $stmt->execute([(int)$uid]);
+        return $stmt->fetchColumn() !== false;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfActivate($uid, $firstName, $username)
+{
+    global $db;
+    try {
+        $stmt = $db->prepare("INSERT OR REPLACE INTO self_accounts (user_id, first_name, username, activated_at) VALUES (?, ?, ?, ?)");
+        return $stmt->execute([(int)$uid, (string)$firstName, (string)$username, time()]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfLogout($uid)
+{
+    global $db;
+    try {
+        $stmt = $db->prepare("DELETE FROM self_accounts WHERE user_id = ?");
+        return $stmt->execute([(int)$uid]);
+    } catch (Exception $e) {
+        return false;
+    }
 }
 
 function getAdminPermissions($adminId)
