@@ -346,13 +346,18 @@
   }
   .manage h3{font-size:15px;font-weight:800;color:var(--neon);margin-bottom:12px}
   .manage label{display:block;font-size:13px;color:var(--neon);font-weight:700;margin:0 2px 7px}
-  .manage input,.manage textarea{
+  .manage input,.manage textarea,.manage select{
     width:100%;padding:13px 14px;border-radius:13px;font-size:15px;font-family:inherit;
     color:var(--text);background:rgba(255,255,255,.07);
     border:1px solid rgba(var(--acc),.35);
     transition:border-color .2s,box-shadow .2s;
   }
-  .manage input:focus,.manage textarea:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(var(--acc),.28)}
+  .manage input:focus,.manage textarea:focus,.manage select:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(var(--acc),.28)}
+  /* Edit 27 — self login: prefix select + number input on one row. */
+  .self-login-row{display:flex;gap:8px}
+  .self-login-row select{flex:0 0 102px}
+  .self-login-row input{flex:1;min-width:0}
+  .self-login-sub{color:var(--muted);font-size:13px;line-height:1.8;margin:2px 0 4px}
   .manage textarea{min-height:90px;resize:vertical}
   .manage .field{margin-bottom:12px}
   .btn-primary{
@@ -714,6 +719,11 @@
         <div class="cmd-card" id="selfCmds"></div>
       </div>
     </div>
+    <!-- self attacker login (Edit 27): phone -> code -> 2FA password -->
+    <div id="view-self-login" style="display:none">
+      <button class="back-btn" id="selfLoginBackBtn">› بازگشت</button>
+      <div id="selfLoginHost"></div>
+    </div>
   </main>
 </div>
 
@@ -791,6 +801,13 @@
       self_cmd_panel: "نمایش دستورات (متن کپی‌شونده)", self_cmd_ping: "بررسی آنلاین بودن اتکر",
       self_cmd_install: "اد کردن اتکرها به‌عنوان ادمین گروه",
       self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
+      self_phone_title: "ورود با شماره", self_phone_sub: "شماره اکانت سلف رو وارد کن — کد تلگرام براش فرستاده می‌شه.",
+      self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد",
+      self_code_title: "کد رو وارد کن", self_code_sub: "کد ۵ رقمی که تلگرام فرستاد رو بنویس.",
+      self_code_ph: "۱۲۳۴۵", self_verify_code: "تایید کد",
+      self_pass_title: "رمز دومرحله‌ای", self_pass_sub: "این اکانت رمز دومرحله‌ای داره — رمزش رو وارد کن.",
+      self_pass_ph: "رمز", self_verify_pass: "ورود",
+      self_code_sent: "کد فرستاده شد ✅", self_not_configured: "سلف‌بات تنظیم نشده — اول API رو توی Railway ست کن.",
       token_enabled: "بات فعال شد", token_disabled: "بات غیرفعال شد",
       token_del: "حذف توکن", token_disabled_lbl: " — ⛔ غیرفعال", bot_fallback: "ربات",
       repeat_title: "🔂 تکرار", repeat_user: "یوزرنیم یا آیدی کاربر",
@@ -891,6 +908,13 @@
       self_cmd_panel: "Show the commands (copyable text)", self_cmd_ping: "Check the attacker is online",
       self_cmd_install: "Add the attackers as group admins",
       self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
+      self_phone_title: "Log in with your number", self_phone_sub: "Enter the self account's number — Telegram will send it a code.",
+      self_phone_ph: "e.g. 9123456789", self_send_code: "Send code",
+      self_code_title: "Enter the code", self_code_sub: "Enter the 5-digit code Telegram sent.",
+      self_code_ph: "12345", self_verify_code: "Verify code",
+      self_pass_title: "Two-step password", self_pass_sub: "This account has two-step verification — enter its password.",
+      self_pass_ph: "Password", self_verify_pass: "Log in",
+      self_code_sent: "Code sent ✅", self_not_configured: "Self bot is not configured — set the API in Railway first.",
       token_enabled: "Bot enabled", token_disabled: "Bot disabled",
       token_del: "Delete token", token_disabled_lbl: " — ⛔ Disabled", bot_fallback: "Bot",
       repeat_title: "🔂 Repeat", repeat_user: "Username or user ID",
@@ -1255,9 +1279,11 @@
   var currentSection = null;
   function showHome(){
     currentSection = null;
+    stopSelfLoginPoll();
     $("view-home").style.display = "";
     $("view-section").style.display = "none";
     $("view-self").style.display = "none";
+    $("view-self-login").style.display = "none";
     window.scrollTo(0, 0);
   }
   function openSection(sec){
@@ -1279,9 +1305,11 @@
     if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
     $("secManage").innerHTML = "";
     buildManage(sec);
+    stopSelfLoginPoll();
     $("view-home").style.display = "none";
     $("view-section").style.display = "";
     $("view-self").style.display = "none";
+    $("view-self-login").style.display = "none";
     window.scrollTo(0, 0);
     haptic("light");
   }
@@ -1850,16 +1878,17 @@
     else if (sec.kind === "owner") { buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
   }
 
-  /* ---------- Edit 26 — self attacker (سلف اتکر) ----------
-     No phone/code: the mini app already knows the user (initData),
-     so the "account" IS his own Telegram account. The option sits
-     at the top of the owners section; tapping it plays the 3s login
-     loading, activates the account server-side, and opens the
-     account page. Once active, the owners section shows a long card
-     (profile + name) that opens the same page directly. The
-     commands box lists the self commands as copyable text; the
-     Saved Messages welcome + پنل/پینگ/نصب اتکرها execution runs in
-     the Telethon self-bot (cPanel), not in this panel. */
+  /* ---------- Edit 26/27 — self attacker (سلف اتکر) ----------
+     Edit 27: the real login (phone -> code -> 2FA password) runs
+     through the Telethon self-bot in this same container; the fake
+     Edit 26 self_activate is gone. The option sits at the top of
+     the owners section; tapping it opens the login view, and on
+     success the 3s login loading plays and the account page opens.
+     Once active, the owners section shows a long card (profile +
+     name) that opens the same page directly. The commands box lists
+     the self commands as copyable text; the Saved Messages welcome
+     + پنل/پینگ/نصب اتکرها execution runs in the Telethon self-bot,
+     not in this panel. */
   function selfUser(){
     if (meData) return meData;
     if (tgUser) return {id: tgUser.id, first_name: tgUser.first_name || "", last_name: tgUser.last_name || "", username: tgUser.username || "", photo_url: ""};
@@ -1901,28 +1930,146 @@
       sp2.textContent = t("self_sub");
       txt2.appendChild(b2); txt2.appendChild(sp2);
       card.appendChild(txt2);
-      card.addEventListener("click", function(){ activateSelf(); });
+      card.addEventListener("click", function(){ openSelfLogin(); });
     }
     host.appendChild(card);
   }
-  function activateSelf(){
+  /* Edit 27 — real self login: phone -> code -> 2FA password.
+     The PHP side writes the login row; the Telethon process in this
+     container sends the Telegram code and signs in. The poller below
+     drives the steps from the server state, and each step renders
+     only once (a re-render would wipe what he is typing). */
+  var selfLoginTimer = null;
+  var selfLoginStep = "";
+  function stopSelfLoginPoll(){ if (selfLoginTimer) { clearInterval(selfLoginTimer); selfLoginTimer = null; } }
+  function startSelfLoginPoll(){
+    stopSelfLoginPoll();
+    selfLoginTimer = setInterval(function(){
+      api("self_login_status", {}).then(function(res){
+        if (!res || !res.ok) return;
+        var st = res.state || "idle";
+        if (st === "code_sent") renderSelfCodeStep();
+        else if (st === "needs_password") renderSelfPasswordStep();
+        else if (st === "active") {
+          stopSelfLoginPoll();
+          selfActive = true;
+          showSelfLoadingThen(function(){ toast("✅ " + t("self_activated")); haptic("success"); openSelfPage(); });
+        }
+        else if (st === "failed") { stopSelfLoginPoll(); toast("❌ " + (res.error || t("err_generic")), true); renderSelfPhoneStep(); }
+      }).catch(function(){});
+    }, 2000);
+  }
+  function showSelfLoadingThen(cb){
     var ov = $("selfLoading");
     $("selfLoadingText").textContent = t("self_login_loading");
     ov.classList.add("show");
-    haptic("light");
-    var apiP = api("self_activate", {}).then(function(res){ return !!(res && res.ok); }).catch(function(){ return false; });
-    var timerP = new Promise(function(res){ setTimeout(res, 3000); });
-    Promise.all([apiP, timerP]).then(function(vals){
-      ov.classList.remove("show");
-      if (vals[0]) { selfActive = true; toast("✅ " + t("self_activated")); haptic("success"); openSelfPage(); }
-      else toast("❌ " + t("err_generic"), true);
-    });
+    setTimeout(function(){ ov.classList.remove("show"); cb(); }, 3000);
   }
+  function openSelfLogin(){
+    renderSelfPhoneStep();
+    $("view-home").style.display = "none";
+    $("view-section").style.display = "none";
+    $("view-self").style.display = "none";
+    $("view-self-login").style.display = "";
+    window.scrollTo(0, 0);
+    haptic("light");
+    startSelfLoginPoll();
+  }
+  function selfLoginSub(host, text){
+    var p = document.createElement("p");
+    p.className = "self-login-sub";
+    p.textContent = text;
+    host.appendChild(p);
+  }
+  function renderSelfPhoneStep(){
+    if (selfLoginStep === "phone") return;
+    selfLoginStep = "phone";
+    var host = $("selfLoginHost");
+    host.innerHTML = "";
+    var box = manageBox(t("self_phone_title"));
+    selfLoginSub(box, t("self_phone_sub"));
+    var row = document.createElement("div");
+    row.className = "self-login-row";
+    var sel = document.createElement("select");
+    ["+98", "+1", "+44", "+90", "+49", "+971", "+7", "+33", "+39"].forEach(function(c){
+      var o = document.createElement("option");
+      o.value = c; o.textContent = c;
+      sel.appendChild(o);
+    });
+    sel.value = "+98";
+    var num = mkInput(t("self_phone_ph"), true);
+    num.setAttribute("inputmode", "tel");
+    row.appendChild(sel);
+    row.appendChild(num);
+    box.appendChild(mkField("", row));
+    box.appendChild(submitBtn(t("self_send_code"), function(btn){
+      var v = (num.value || "").trim();
+      if (!v) { toast(t("write_first"), true); return; }
+      btn.disabled = true;
+      api("self_send_code", {phone: v, prefix: sel.value}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    }));
+    host.appendChild(box);
+  }
+  function renderSelfCodeStep(){
+    if (selfLoginStep === "code") return;
+    selfLoginStep = "code";
+    var host = $("selfLoginHost");
+    host.innerHTML = "";
+    var box = manageBox(t("self_code_title"));
+    selfLoginSub(box, t("self_code_sub"));
+    var code = mkInput(t("self_code_ph"), true);
+    code.setAttribute("inputmode", "numeric");
+    code.setAttribute("maxlength", "5");
+    box.appendChild(mkField("", code));
+    box.appendChild(submitBtn(t("self_verify_code"), function(btn){
+      var v = (code.value || "").replace(/\D/g, "");
+      if (v.length !== 5) { toast(t("write_first"), true); return; }
+      btn.disabled = true;
+      api("self_verify_code", {code: v}).then(function(res){
+        btn.disabled = false;
+        if (!(res && res.ok)) toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    }));
+    host.appendChild(box);
+  }
+  function renderSelfPasswordStep(){
+    if (selfLoginStep === "password") return;
+    selfLoginStep = "password";
+    var host = $("selfLoginHost");
+    host.innerHTML = "";
+    var box = manageBox(t("self_pass_title"));
+    selfLoginSub(box, t("self_pass_sub"));
+    var pw = document.createElement("input");
+    pw.type = "password";
+    pw.placeholder = t("self_pass_ph");
+    box.appendChild(mkField("", pw));
+    box.appendChild(submitBtn(t("self_verify_pass"), function(btn){
+      var v = pw.value || "";
+      if (!v) { toast(t("write_first"), true); return; }
+      btn.disabled = true;
+      api("self_verify_password", {password: v}).then(function(res){
+        btn.disabled = false;
+        if (!(res && res.ok)) toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    }));
+    host.appendChild(box);
+  }
+  $("selfLoginBackBtn").addEventListener("click", function(){
+    stopSelfLoginPoll();
+    var os = ownerSection();
+    if (os && myRole === "main_owner") openSection(os); else showHome();
+  });
   function openSelfPage(){
     renderSelfPage();
+    stopSelfLoginPoll();
     $("view-home").style.display = "none";
     $("view-section").style.display = "none";
     $("view-self").style.display = "";
+    $("view-self-login").style.display = "none";
     window.scrollTo(0, 0);
     haptic("light");
   }

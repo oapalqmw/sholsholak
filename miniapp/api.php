@@ -697,14 +697,6 @@ switch ($action) {
         if ($id <= 0 || ($dir !== -1 && $dir !== 1)) apiOut(["ok" => false, "error" => "درخواست نامعتبر."], 400);
         apiOut(["ok" => moveBotToken($id, $dir)]);
 
-    case "self_activate":
-        // Edit 26 — activate the self attacker with the mini app's own
-        // Telegram identity (no phone/code). Main owner only: the
-        // option lives in the owners section.
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
-        selfActivate($uid, $user["first_name"] ?? "", $user["username"] ?? "");
-        apiOut(["ok" => true, "active" => true]);
-
     case "self_logout":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
         selfLogout($uid);
@@ -713,6 +705,33 @@ switch ($action) {
     case "self_status":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
         apiOut(["ok" => true, "active" => selfIsActive($uid)]);
+
+    case "self_send_code":
+        // Edit 27 — start the Telethon login: store the phone, the
+        // Python process sends the Telegram code for it.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $prefix = trim((string)($input["prefix"] ?? "+98"));
+        if ($prefix === "" || $prefix[0] !== "+") $prefix = "+98";
+        $r = selfSendCode((string)($input["phone"] ?? ""), $prefix);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true, "phone" => $r["phone"]]);
+
+    case "self_login_status":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $row = selfLoginRow();
+        apiOut(["ok" => true, "state" => $row["state"] ?? "idle", "phone" => $row["phone"] ?? "", "error" => $row["error"] ?? ""]);
+
+    case "self_verify_code":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfVerifyCode((string)($input["code"] ?? ""));
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true]);
+
+    case "self_verify_password":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfVerifyPassword((string)($input["password"] ?? ""));
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true]);
 
     case "get_permissions":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);
