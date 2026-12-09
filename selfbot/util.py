@@ -257,7 +257,8 @@ def parse_enemy_command(text):
 
 
 def parse_manager_command(text):
-    """'تنظیم مدیر' -> (True, 'set'); 'حذف مدیر' -> (True, 'remove')."""
+    """'تنظیم مدیر' -> (True, 'set'); 'حذف مدیر' -> (True, 'remove');
+    'لیست مدیران' -> (True, 'list'); 'پاکسازی مدیران' -> (True, 'clear')."""
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
@@ -265,6 +266,10 @@ def parse_manager_command(text):
         return (True, "set")
     if t == "حذف مدیر":
         return (True, "remove")
+    if t == "لیست مدیران":
+        return (True, "list")
+    if t == "پاکسازی مدیران":
+        return (True, "clear")
     return (False, None)
 
 
@@ -298,7 +303,8 @@ def find_media_link(text):
 # ---- Edit 33: one parser for every command, shared by the owner
 # dispatch and the manager dispatch (managers use a dot prefix). ----
 # Keys: panel, guide, ping, install, clock, font_clock, recent,
-# download, spam, enemy, update, sticker, gif, manager, downloader.
+# download, spam, enemy, update, sticker, gif, manager, downloader,
+# specs, id, video_note.
 # The payload is whatever the handler needs (n / on / link / action /
 # (fast, n, body) / username).
 def parse_command(text):
@@ -349,13 +355,19 @@ def parse_command(text):
     ok, on = parse_downloader_command(t)
     if ok:
         return ("downloader", on)
+    if t == "مشخصات":
+        return ("specs", None)
+    if t == "آیدی":
+        return ("id", None)
+    if t == "تبدیل به ویدیو مسیج":
+        return ("video_note", None)
     return (None, None)
 
 
 # Commands a self-bot manager (مدیر) may use (dot-prefixed):
 # 1-4 (پنل، راهنما، پینگ، نصب اتکرها), 7-9 (دانلود، اسپم، دشمن),
 # 11-12 (ساخت استیکر، تبدیل به گیف). NOT clock, font clock, recent,
-# update, manager, downloader.
+# update, manager, downloader, specs, id, video_note.
 MANAGER_COMMANDS = {
     "panel", "guide", "ping", "install",
     "download", "spam", "enemy",

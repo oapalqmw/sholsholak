@@ -38,6 +38,7 @@ Without them the mini app login asks for them first.
 
 import asyncio
 import datetime
+import json
 import os
 import random
 import shutil
@@ -45,6 +46,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -91,6 +94,7 @@ from telethon.tl.functions import PingRequest  # noqa: E402
 from telethon.tl.functions.account import UpdateProfileRequest  # noqa: E402
 from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest  # noqa: E402
 from telethon.tl.functions.messages import AddChatUserRequest  # noqa: E402
+from telethon.tl.functions.users import GetFullUserRequest  # noqa: E402
 from telethon.tl.types import (  # noqa: E402
     ChatAdminRights,
     DocumentAttributeSticker,
@@ -163,12 +167,40 @@ def get_login_row(path=None):
 
 
 def get_api_creds(path=None):
-    """(api_id, api_hash): Railway env vars win; otherwise the values
-    Ali entered in the mini app (masked inputs, stored in self_login).
-    Read at use time, not import time — the creds may arrive after
-    this process started."""
+    """(api_id, api_hash). Ali's process: Railway env vars win,
+    otherwise the values Ali entered in the mini app (masked inputs,
+    stored in self_login). A SUBSCRIBER's process (Edit 34 — the
+    shared pair): their own mini-app pair wins if they entered one,
+    otherwise Ali's Railway env pair is used as the default, so a
+    subscriber only has to enter their phone number and gets the
+    code — the self fetches the api id/hash itself. Read at use time,
+    not import time — the creds may arrive after this process started."""
     env_id = os.environ.get("TELETHON_API_ID", "") or ""
     env_hash = os.environ.get("TELETHON_API_HASH", "") or ""
+    is_sub = SELFBOT_OWNER_ID != OWNER_ID
+    if is_sub:
+        row = get_login_row(path)
+        if row and (row.get("api_id") or "") and (row.get("api_hash") or ""):
+            try:
+                return int(row.get("api_id") or 0), row.get("api_hash") or ""
+            except (TypeError, ValueError):
+                pass
+        # No own pair — fall back to Ali's shared pair: the Railway
+        # env vars first, then the pair Ali entered in the mini app
+        # (stored in the main DB's self_login row — PHP skips the API
+        # step on that basis, so Python must read it too, or a
+        # subscriber whose pair lives only in the main DB would be
+        # told they are configured while the process has no pair).
+        if env_id and env_hash:
+            return int(env_id), env_hash
+        if MAIN_DB_PATH and MAIN_DB_PATH != (path or DB_PATH):
+            row = get_login_row(MAIN_DB_PATH)
+            if row and (row.get("api_id") or "") and (row.get("api_hash") or ""):
+                try:
+                    return int(row.get("api_id") or 0), row.get("api_hash") or ""
+                except (TypeError, ValueError):
+                    pass
+        return 0, ""
     if env_id and env_hash:
         return int(env_id), env_hash
     row = get_login_row(path)
@@ -549,6 +581,12 @@ def remove_self_manager(user_id, path=None):
         c.execute("DELETE FROM selfbot_managers WHERE user_id = ?", (int(user_id),))
 
 
+def clear_self_managers(path=None):
+    ensure_self_lists(path)
+    with db(path) as c:
+        c.execute("DELETE FROM selfbot_managers")
+
+
 def get_enemy_texts(path=None):
     """The saved attacker texts (the PHP bot's enemy_texts table,
     shared) — the self enemy auto-reply uses ONLY these."""
@@ -604,10 +642,101 @@ def ensure_selfbot_schema(path=None):
         ensure_self_lists(path)
 
 
+def _is_tiktok_url(url):
+    u = (url or "").lower()
+    return "tiktok.com" in u or "vm.tiktok.com" in u
+
+
+def _download_tiktok_via_tikwm(url, out_path):
+    """TikTok fallback (Edit 34): datacenter IPs are blocked or
+    throttled by TikTok, so yt-dlp often fails there. The free
+    tikwm API fetches the video from its own servers and returns a
+    direct tiktokcdn play URL — download that instead. Returns True
+    when a non-empty file was produced."""
+    try:
+        api = "https://www.tikwm.com/api/?url=" + urllib.parse.quote(url, safe="")
+        req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        play = ((data or {}).get("data") or {}).get("play") or ""
+        if not play:
+            return False
+        req = urllib.request.Request(
+            play,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+                "Referer": "https://www.tiktok.com/",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
+            shutil.copyfileobj(r, f)
+        return os.path.exists(out_path) and os.path.getsize(out_path) > 0
+    except Exception as e:
+        log("tikwm download failed:", e)
+        return False
+
+
+def fetch_railway_trial():
+    """Railway trial status (Edit 34, command 15 — مشخصات): POST
+    the workspace query to Railway's GraphQL API with the
+    RAILWAY_API_TOKEN env var. Ali creates the token himself in
+    Railway (Account Settings -> Tokens) and adds it as a service
+    variable; it is never sent to Muse. Returns the customer dict
+    (creditBalance = remaining $, currentUsage = used $,
+    trialDaysRemaining, isTrialing) or None when the token is
+    missing or the call fails."""
+    token = os.environ.get("RAILWAY_API_TOKEN", "") or ""
+    if not token:
+        return None
+    fields = (
+        "customer { creditBalance currentUsage isTrialing "
+        "trialDaysRemaining remainingUsageCreditBalance "
+        "billingPeriod { start end } }"
+    )
+    queries = [
+        "query { workspace { " + fields + " } }",
+        "query { me { workspaces { edges { node { " + fields + " } } } } }",
+    ]
+    for host in ("backboard.railway.com", "backboard.railway.app"):
+        for query in queries:
+            try:
+                body = json.dumps({"query": query}).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://%s/graphql/v2" % host,
+                    data=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer " + token,
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    payload = json.loads(r.read().decode("utf-8", "replace"))
+                data = (payload or {}).get("data") or {}
+                cust = None
+                ws = data.get("workspace") or {}
+                if ws.get("customer"):
+                    cust = ws["customer"]
+                else:
+                    edges = ((data.get("me") or {}).get("workspaces") or {}).get("edges") or []
+                    for edge in edges:
+                        node = (edge or {}).get("node") or {}
+                        if node.get("customer"):
+                            cust = node["customer"]
+                            break
+                if cust:
+                    return cust
+            except Exception as e:
+                log("railway trial fetch failed (%s):" % host, e)
+    return None
+
+
 def download_media_link(url, out_path):
-    """Download an Instagram/TikTok video with yt-dlp. Returns True
-    when a non-empty file was produced. (Module-level so tests can
-    monkeypatch it; the real call is a subprocess with a timeout.)"""
+    """Download an Instagram/TikTok video with yt-dlp. For TikTok,
+    when yt-dlp fails (datacenter IP blocked/throttled), fall back
+    to the tikwm API. Returns True when a non-empty file was
+    produced. (Module-level so tests can monkeypatch it; the real
+    call is a subprocess with a timeout.)"""
     try:
         r = subprocess.run(
             [
@@ -616,14 +745,18 @@ def download_media_link(url, out_path):
             ],
             capture_output=True, text=True, timeout=90,
         )
-        return (
+        if (
             r.returncode == 0
             and os.path.exists(out_path)
             and os.path.getsize(out_path) > 0
-        )
+        ):
+            return True
+        log("yt-dlp download failed for %s: %s" % (url, (r.stderr or "")[-200:]))
     except Exception as e:
         log("yt-dlp download failed:", e)
-        return False
+    if _is_tiktok_url(url):
+        return _download_tiktok_via_tikwm(url, out_path)
+    return False
 
 
 MAIN_RIGHTS = ChatAdminRights(
@@ -664,7 +797,11 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور یازدهم =</b> <code>ساخت استیکر</code>\n"
     + SEP + "\n<b>دستور دوازدهم =</b> <code>تبدیل به گیف</code>\n"
     + SEP + "\n<b>دستور سیزدهم =</b> <code>تنظیم مدیر</code> <b>/</b> <code>حذف مدیر</code>\n"
-    + SEP + "\n<b>دستور چهاردهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>"
+    + "<b>بخش دوم =</b> <code>لیست مدیران</code> <b>/</b> <code>پاکسازی مدیران</code>\n"
+    + SEP + "\n<b>دستور چهاردهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>\n"
+    + SEP + "\n<b>دستور پانزدهم =</b> <code>مشخصات</code>\n"
+    + SEP + "\n<b>دستور شانزدهم =</b> <code>آیدی</code>\n"
+    + SEP + "\n<b>دستور هفدهم =</b> <code>تبدیل به ویدیو مسیج</code>"
 )
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
@@ -696,9 +833,15 @@ GUIDE_TEXT = (
     "<b>۱۲. تبدیل به گیف</b>\n"
     "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.\n\n"
     "<b>۱۳. مدیر</b>\n"
-    "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی داره.\n\n"
+    "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.\n\n"
     "<b>۱۴. دانلودر</b>\n"
-    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — فقط اینستا و تیکتاک. وقتی روشنه، هرجا لینک این دوتا فرستاده بشه (توی هر چت یا پیوی)، پیام لینک حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه."
+    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — فقط اینستا و تیکتاک. وقتی روشنه، هرجا لینک این دوتا فرستاده بشه (توی هر چت یا پیوی)، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.\n\n"
+    "<b>۱۵. مشخصات</b>\n"
+    "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).\n\n"
+    "<b>۱۶. آیدی</b>\n"
+    "<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.\n\n"
+    "<b>۱۷. تبدیل به ویدیو مسیج</b>\n"
+    "<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه."
 )
 
 WELCOME_TEXT = (
@@ -731,6 +874,8 @@ class SelfBot:
         self._child_procs = {}
         # Last measured ping (ms) and when it was measured.
         self._last_ping_at = 0.0
+        # Process start time (for the uptime line in مشخصات).
+        self._started_at = time.time()
 
     def _mark_own(self, msg):
         try:
@@ -898,8 +1043,27 @@ class SelfBot:
     # ----- manager: تنظیم مدیر / حذف مدیر (command 13) -----
 
     async def manager_command(self, action, event):
-        """Set/remove a self-bot manager. Only the owner may do this
-        (the dispatch enforces it)."""
+        """تنظیم مدیر / حذف مدیر / لیست مدیران / پاکسازی مدیران.
+        Only the owner may do this (the dispatch enforces it)."""
+        if action == "list":
+            rows = get_self_managers()
+            if not rows:
+                await self._reply(event, "<b>لیست مدیران خالیه</b> — هنوز مدیری تنظیم نشده.")
+                return
+            lines = []
+            for r in rows:
+                who = (r.get("first_name") or "").strip()
+                if r.get("username"):
+                    who += " (@" + r["username"] + ")"
+                lines.append("• %s" % (who or str(r["user_id"])))
+            await self._reply(
+                event, "<b>🛡 لیست مدیران (%d نفر):</b>\n%s" % (len(rows), "\n".join(lines))
+            )
+            return
+        if action == "clear":
+            clear_self_managers()
+            await self._reply(event, "<b>✅ لیست مدیران پاکسازی شد</b>.")
+            return
         target_id, username, first_name = await self._resolve_target(event)
         if not target_id:
             await self._reply(
@@ -921,6 +1085,191 @@ class SelfBot:
             note = "<b>✅ مدیر حذف شد</b> — %s" % who
         await self._reply(event, note)
 
+    # ----- specs / id / video_note (commands 15-17, Edit 34) -----
+
+    async def specs_command(self, event):
+        """مشخصات (command 15): the self's specs — the account, the
+        command states, and the Railway trial status (used / left)."""
+        me = self.me
+        name = ""
+        username = ""
+        uid = ""
+        if me is not None:
+            first = getattr(me, "first_name", "") or ""
+            last = getattr(me, "last_name", "") or ""
+            name = (first + (" " + last if last else "")).strip()
+            username = getattr(me, "username", "") or ""
+            uid = str(getattr(me, "id", "") or "")
+        up = int(time.time() - getattr(self, "_started_at", time.time()))
+        hours, rem = divmod(up, 3600)
+        mins, _secs = divmod(rem, 60)
+        lines = [
+            "<b>\U0001f4cb مشخصات سلف:</b>",
+            "",
+            "\U0001f464 اکانت: <b>%s</b>%s"
+            % (name or "-", (" (@" + username + ")") if username else ""),
+            "\U0001f194 آیدی عددی: <code>%s</code>" % (uid or "-"),
+            "\u23f1 روشن از: %d ساعت و %d دقیقه پیش" % (hours, mins),
+            "",
+            "\U0001f550 ساعت: %s"
+            % ("روشن" if get_state("clock_on", "0") == "1" else "خاموش"),
+            "\U0001f524 فونت ساعت: %s"
+            % ("روشن" if get_state("font_clock_on", "0") == "1" else "خاموش"),
+            "\U0001f441 ریسنت: %s"
+            % ("روشن" if get_state("recent_on", "0") == "1" else "خاموش"),
+            "\u2b07\ufe0f دانلودر: %s"
+            % ("روشن" if get_state("downloader_on", "0") == "1" else "خاموش"),
+            "\U0001f465 دشمنان: %d نفر" % len(get_self_enemies()),
+            "\U0001f6e1 مدیران: %d نفر" % len(get_self_managers()),
+            "",
+            "<b>\U0001f682 وضعیت تریال ریلوی:</b>",
+        ]
+        trial = fetch_railway_trial()
+        if trial is None:
+            lines.append(
+                "\u26a0\ufe0f معلوم نیست — توکن Railway تنظیم نشده. "
+                "توی ریلوی برو توی Account Settings \u2192 Tokens یه توکن بساز "
+                "و به‌عنوان RAILWAY_API_TOKEN توی Variables سرویس اضافه کن."
+            )
+        else:
+            used = trial.get("currentUsage")
+            left = trial.get("creditBalance")
+            days = trial.get("trialDaysRemaining")
+            is_trial = trial.get("isTrialing")
+            if used is not None:
+                lines.append("\U0001f4c8 استفاده شده: <b>$%.2f</b>" % float(used))
+            if left is not None:
+                lines.append("\U0001f4b0 مونده: <b>$%.2f</b>" % float(left))
+            if days is not None:
+                lines.append("\U0001f4c5 روزهای مونده تریال: <b>%d روز</b>" % int(days))
+            if is_trial is False:
+                lines.append("\u2139\ufe0f تریال تموم شده — اشتراک فعاله.")
+        await self._reply(event, "\n".join(lines))
+
+    async def id_command(self, event):
+        """آیدی (command 16): reply to someone (or a PV peer) ->
+        their profile photo (best effort) with their username,
+        numeric id and other specs."""
+        target_id, _username, _first = await self._resolve_target(event)
+        if not target_id:
+            await self._reply(
+                event,
+                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
+            )
+            return
+        try:
+            user = await self.client.get_entity(int(target_id))
+        except Exception:
+            await self._reply(event, "<b>❌ اون کاربر پیدا نشد</b>.")
+            return
+        first = getattr(user, "first_name", "") or ""
+        last = getattr(user, "last_name", "") or ""
+        name = (first + (" " + last if last else "")).strip()
+        uname = getattr(user, "username", "") or ""
+        lines = [
+            "<b>\U0001f464 پروفایل:</b>",
+            "",
+            "\U0001f4db اسم: <b>%s</b>" % (name or "-"),
+            "\U0001f194 آیدی: %s" % (("@" + uname) if uname else "—"),
+            "\U0001f522 آیدی عددی: <code>%d</code>" % int(target_id),
+            "\U0001f916 ربات: %s" % ("بله" if getattr(user, "bot", False) else "خیر"),
+            "\u2b50 پریمیوم: %s" % ("بله" if getattr(user, "premium", False) else "خیر"),
+            "\u2705 تایید شده: %s" % ("بله" if getattr(user, "verified", False) else "خیر"),
+        ]
+        text = "\n".join(lines)
+        photo_path = None
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            photo_path = os.path.join(CACHE_DIR, "id_%d.jpg" % int(target_id))
+            got = await self.client.download_profile_photo(
+                int(target_id), file=photo_path
+            )
+            if not got or not os.path.exists(photo_path) or os.path.getsize(photo_path) == 0:
+                photo_path = None
+        except Exception as e:
+            log("id: profile photo failed:", e)
+            photo_path = None
+        try:
+            if photo_path:
+                sent = await self.client.send_file(
+                    event.chat_id, photo_path, caption=text,
+                    parse_mode="html", reply_to=getattr(event.message, "id", None),
+                )
+                self._mark_own(sent)
+            else:
+                await self._reply(event, text)
+        finally:
+            if photo_path:
+                try:
+                    os.remove(photo_path)
+                except OSError:
+                    pass
+
+    async def video_note_command(self, event):
+        """تبدیل به ویدیو مسیج (command 17): reply to a video ->
+        convert it to a round video message (square crop, max 60s)
+        and send it."""
+        msg = event.message
+        reply_to = getattr(msg, "reply_to", None)
+        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+        if not reply_to_msg_id:
+            await self._reply(
+                event,
+                "<b>❌ روی یه ویدیو ریپلای کن</b> — بعد دستور تبدیل به ویدیو مسیج رو بزن.",
+            )
+            return
+        try:
+            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+        except Exception:
+            target = None
+        if target is None:
+            await self._reply(event, "<b>❌ پیام ریپلای‌شده پیدا نشد</b>.")
+            return
+        kind = self._media_kind(target)
+        if kind not in ("video", "ttl_video", "video_note"):
+            await self._reply(
+                event,
+                "<b>❌ اون پیام ویدیو نیست</b> — روی یه ویدیو ریپلای کن.",
+            )
+            return
+        if shutil.which("ffmpeg") is None:
+            await self._reply(
+                event, "<b>❌ تبدیل ویدیو مسیج در دسترس نیست</b> — ffmpeg نصب نشده."
+            )
+            return
+        tag = int(time.time())
+        src = os.path.join(CACHE_DIR, "vn_%d.mp4" % tag)
+        out = os.path.join(CACHE_DIR, "vn_%d_round.mp4" % tag)
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            got = await target.download_media(file=src)
+            if not got or not os.path.exists(src) or os.path.getsize(src) == 0:
+                raise RuntimeError("download failed")
+            res = subprocess.run(
+                ["ffmpeg", "-y", "-i", src, "-vf",
+                 "crop=min(iw\\,ih):min(iw\\,ih),scale=480:480",
+                 "-t", "60", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", "128k", out],
+                capture_output=True, timeout=120,
+            )
+            if res.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+                raise RuntimeError("ffmpeg failed")
+            sent = await self.client.send_file(
+                event.chat_id, out, video_note=True, reply_to=msg.id
+            )
+            self._mark_own(sent)
+        except Exception as e:
+            log("video_note failed:", e)
+            await self._reply(
+                event, "<b>❌ ویدیو مسیج ساخته نشد</b> — %s" % str(e)[:80]
+            )
+        finally:
+            for pth in (src, out):
+                try:
+                    os.remove(pth)
+                except OSError:
+                    pass
+
     # ----- downloader: دانلودر روشن / خاموش (command 14) -----
 
     async def set_downloader(self, on, event):
@@ -935,9 +1284,10 @@ class SelfBot:
 
     async def handle_media_link(self, event, own=False):
         """An Instagram/TikTok link was sent (incoming, or Ali's own
-        outgoing message): download the video, delete the link
-        message, send the video with NO caption. Returns True when a
-        link was handled."""
+        outgoing message): delete the link message IMMEDIATELY (Edit
+        34 — Ali: it must go in place, not after the download), then
+        download the video and send it with NO caption. Returns True
+        when a link was handled."""
         msg = event.message
         text = (getattr(msg, "text", None) or "").strip()
         link = find_media_link(text)
@@ -949,6 +1299,12 @@ class SelfBot:
         out_path = os.path.join(
             CACHE_DIR, "dl_%s_%s.mp4" % (chat_id, getattr(msg, "id", 0))
         )
+        # Delete first, download after — the link is gone the moment
+        # the downloader sees it, even if the video takes a while.
+        try:
+            await msg.delete()
+        except Exception as e:
+            log("downloader: could not delete the link message:", e)
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
             ok = download_media_link(link, out_path)
@@ -957,21 +1313,29 @@ class SelfBot:
             ok = False
         if not ok:
             if own:
-                await self._reply(
-                    event, "<b>❌ دانلود نشد</b> — نتونستم ویدیوی این لینک رو بگیرم.",
-                )
-            return True  # a link was found; leave the message alone
-        try:
-            await msg.delete()
-        except Exception as e:
-            log("downloader: could not delete the link message:", e)
+                # The link message is already deleted, so a reply to
+                # it would fail — send the error as a plain message.
+                try:
+                    sent = await self.client.send_message(
+                        chat_id, "<b>❌ دانلود نشد</b> — نتونستم ویدیوی این لینک رو بگیرم.",
+                        parse_mode="html")
+                    self._mark_own(sent)
+                except Exception as e:
+                    log("downloader error notice failed:", e)
+            return True  # a link was found (and already deleted)
         try:
             sent = await self.client.send_file(chat_id, out_path)
             self._mark_own(sent)
         except Exception as e:
             log("downloader send failed:", e)
             if own:
-                await self._reply(event, "<b>❌ دانلود نشد</b> — %s" % str(e)[:80])
+                try:
+                    sent = await self.client.send_message(
+                        chat_id, "<b>❌ دانلود نشد</b> — %s" % str(e)[:80],
+                        parse_mode="html")
+                    self._mark_own(sent)
+                except Exception as e2:
+                    log("downloader error notice failed:", e2)
         finally:
             try:
                 os.remove(out_path)
@@ -982,9 +1346,20 @@ class SelfBot:
     # ----- ping measurement (the mini app ping box) -----
 
     async def measure_ping(self):
-        """One real MTProto round trip, in ms (None on failure)."""
+        """One real API round trip, in ms (None on failure). A full
+        user-profile fetch does real server work, so the number is
+        bigger and varies — like the پینگ command's send
+        measurement — instead of the bare MTProto ping, which is
+        always 2-3ms to the nearby DC and looks fake. Falls back to
+        the bare ping if the fetch fails."""
         if not self.client:
             return None
+        try:
+            t0 = time.monotonic()
+            await self.client(GetFullUserRequest(self.me if self.me else "me"))
+            return int((time.monotonic() - t0) * 1000)
+        except Exception as e:
+            log("ping measure (full user) failed, falling back to PingRequest:", e)
         try:
             t0 = time.monotonic()
             await self.client(PingRequest(ping_id=random.randint(1, 2 ** 31)))
@@ -1236,6 +1611,14 @@ class SelfBot:
             asyncio.create_task(self.manager_command(payload, event))
         elif key == "downloader":
             await self.set_downloader(payload, event)
+        elif key == "specs":
+            # A task, like the other slow commands: a slow Railway API
+            # must not block the command handler.
+            asyncio.create_task(self.specs_command(event))
+        elif key == "id":
+            asyncio.create_task(self.id_command(event))
+        elif key == "video_note":
+            asyncio.create_task(self.video_note_command(event))
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -2049,8 +2432,10 @@ class SelfBot:
     # ----- self-maker supervisor (Ali's instance only) -----
     def _supervisor_env(self, uid):
         env = dict(os.environ)
-        env.pop("TELETHON_API_ID", None)  # a subscriber uses THEIR OWN
-        env.pop("TELETHON_API_HASH", None)  # creds (mini app), not Ali's
+        # Edit 34 — the TELETHON pair is KEPT: a subscriber's process
+        # uses Ali's pair as the shared default (see get_api_creds),
+        # so the subscriber only enters their phone number. Their own
+        # mini-app pair, if they entered one, still wins.
         env["DB_PATH"] = user_db_path(uid)
         env["MAIN_DB_PATH"] = MAIN_DB_PATH
         env["SELFBOT_OWNER_ID"] = str(int(uid))
