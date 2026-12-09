@@ -64,3 +64,103 @@ def is_panel_command(text):
 
 def is_ping_command(text):
     return isinstance(text, str) and text.strip() == "پینگ"
+
+
+def is_guide_command(text):
+    """Exact 'راهنما' — shows the same command list as پنل."""
+    return isinstance(text, str) and text.strip() == "راهنما"
+
+
+def parse_clock_command(text):
+    """'ساعت روشن' -> (True, True); 'ساعت خاموش' -> (True, False)."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "ساعت روشن":
+        return (True, True)
+    if t == "ساعت خاموش":
+        return (True, False)
+    return (False, None)
+
+
+def parse_recent_command(text):
+    """'ریسنت روشن' -> (True, True); 'ریسنت خاموش' -> (True, False)."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "ریسنت روشن":
+        return (True, True)
+    if t == "ریسنت خاموش":
+        return (True, False)
+    return (False, None)
+
+
+_LINK_RE = re.compile(
+    r"(?:https?://)?t\.me/(?:c/(\d+)|([\w]+))/(\d+)(?:\?.*)?$"
+)
+
+
+def parse_message_link(link):
+    """Parse a t.me message link into (chat_ref, msg_id).
+
+    t.me/channel/123 -> ("channel", 123)
+    t.me/c/1234567890/123 -> (-1001234567890, 123)  (private chat)
+    anything else -> None
+    """
+    if not isinstance(link, str):
+        return None
+    m = _LINK_RE.match(link.strip())
+    if not m:
+        return None
+    msg_id = int(m.group(3))
+    if m.group(1):
+        return (int("-100" + m.group(1)), msg_id)
+    return (m.group(2), msg_id)
+
+
+def parse_download_command(text):
+    """'دانلود <link>' -> (True, link); anything else -> (False, None)."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    # "دانلود" must be its own word — "دانلودم کن" is not the command.
+    if t == "دانلود" or not t.startswith("دانلود "):
+        return (False, None)
+    rest = t[len("دانلود"):].strip()
+    if not rest:
+        return (False, None)
+    return (True, rest)
+
+
+TEHRAN_OFFSET = 3 * 3600 + 30 * 60  # Iran is UTC+3:30 year-round (no DST).
+
+
+def tehran_hhmm(ts=None):
+    """Tehran time as 'H:MM' (no leading zero on the hour: '6:50')."""
+    import datetime
+
+    if ts is None:
+        ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    dt = datetime.datetime.fromtimestamp(
+        ts, datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+    )
+    return "%d:%02d" % (dt.hour, dt.minute)
+
+
+def tehran_stamp(ts=None):
+    """Tehran date+time as 'YYYY-MM-DD HH:MM' for the recent header."""
+    import datetime
+
+    if ts is None:
+        ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    dt = datetime.datetime.fromtimestamp(
+        ts, datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+    )
+    return "%04d-%02d-%02d %02d:%02d" % (dt.year, dt.month, dt.day, dt.hour, dt.minute)
+
+
+def strip_clock_suffix(name):
+    """'Rudi 6:50' -> 'Rudi'; a plain name stays as-is."""
+    if not isinstance(name, str):
+        return ""
+    return re.sub(r"\s+\d{1,2}:\d{2}$", "", name.strip())

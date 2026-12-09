@@ -12,11 +12,22 @@ the PHP side writes one row to self_login; this process polls it.
 - verifying       -> sign_in(code) -> active | needs_password
 - verifying_password -> sign_in(password) -> active | failed
 On a fresh login it sends a welcome message to Saved Messages and
-starts watching Saved Messages for: پنل / پینگ / نصب اتکرها [N].
+starts watching Ali's OWN outgoing messages in EVERY chat for the
+commands (Edit 29 — they used to work only in Saved Messages).
+Every command is answered with a REPLY to the message that used it.
 
-نصب اتکرها promotes, in the set spam group, the main bot (full admin)
-then the relay bots in Tokens list order (message-only admin), 3s
-apart. No number = all relay bots.
+Commands (see COMMANDS_TEXT): پنل / راهنما (the command list),
+پینگ (the ping as a number, in ms), نصب اتکرها [N] (promotes, in
+the set spam group, the main bot full admin then the relay bots in
+Tokens list order message-only, 3s apart; no number = all relays),
+ساعت روشن/خاموش (Tehran clock next to the account name, updated
+every minute), ریسنت روشن/خاموش (deleted PV messages are saved to
+Saved Messages), دانلود <link> (fetch a linked message — video
+messages and timed photos included — and save it to Saved Messages).
+
+The clock and recent flags live in selfbot_state; deleted-message
+evidence is cached in selfbot_recent (text in the DB, media files
+under <db-dir>/selfbot_cache, pruned to 500 rows / 7 days).
 
 The session string lives in self_accounts (same /data volume as the
 PHP bot) — never in git. TELETHON_API_ID / TELETHON_API_HASH come
@@ -26,6 +37,7 @@ Without them the mini app login asks for them first.
 """
 
 import asyncio
+import datetime
 import os
 import sqlite3
 import sys
@@ -33,7 +45,20 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from util import normalize_phone, parse_install_command, is_panel_command, is_ping_command  # noqa: E402
+from util import (  # noqa: E402
+    is_guide_command,
+    is_panel_command,
+    is_ping_command,
+    normalize_phone,
+    parse_clock_command,
+    parse_download_command,
+    parse_install_command,
+    parse_message_link,
+    parse_recent_command,
+    strip_clock_suffix,
+    tehran_hhmm,
+    tehran_stamp,
+)
 
 from telethon import TelegramClient, events  # noqa: E402
 from telethon.errors import (  # noqa: E402
@@ -46,6 +71,7 @@ from telethon.errors import (  # noqa: E402
     UserNotParticipantError,
 )
 from telethon.sessions import StringSession  # noqa: E402
+from telethon.tl.functions.account import UpdateProfileRequest  # noqa: E402
 from telethon.tl.functions.channels import EditAdminRequest  # noqa: E402
 from telethon.tl.types import ChatAdminRights  # noqa: E402
 
@@ -55,6 +81,13 @@ if not os.path.exists(DB_PATH):
 MAIN_BOT_ID = 9165375223  # teror6449bot — the "اتکر اصلی" (same as config.php BOT_ID)
 POLL_SECONDS = 5
 HEARTBEAT_SECONDS = 30
+CLOCK_SECONDS = 60  # the name clock ticks once a minute
+CACHE_MAX_ROWS = 500  # recent cache: at most 500 messages / 7 days
+CACHE_MAX_AGE = 7 * 24 * 3600
+MEDIA_MAX_BYTES = 50 * 1024 * 1024  # skip downloading media bigger than this
+# Deleted-message evidence: media files next to the DB (on Railway
+# that is /data/selfbot_cache, on the same volume as attack.db).
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "selfbot_cache")
 
 
 def log(*a):
@@ -186,6 +219,138 @@ def heartbeat():
         log("heartbeat failed:", e)
 
 
+def get_state(key, default=""):
+    try:
+        with db() as c:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS selfbot_state"
+                "(key TEXT PRIMARY KEY, value TEXT)"
+            )
+            r = c.execute("SELECT value FROM selfbot_state WHERE key = ?", (key,)).fetchone()
+            return r[0] if r else default
+    except Exception as e:
+        log("state read failed:", e)
+        return default
+
+
+def set_state(key, value):
+    try:
+        with db() as c:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS selfbot_state"
+                "(key TEXT PRIMARY KEY, value TEXT)"
+            )
+            c.execute(
+                "INSERT INTO selfbot_state (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(key), str(value)),
+            )
+    except Exception as e:
+        log("state write failed:", e)
+
+
+def clock_is_on():
+    return get_state("clock_on", "0") == "1"
+
+
+def recent_is_on():
+    return get_state("recent_on", "0") == "1"
+
+
+def ensure_recent_table():
+    with db() as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS selfbot_recent"
+            "(chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, "
+            "sender_name TEXT, sender_username TEXT, date INTEGER, "
+            "text TEXT, media_type TEXT, media_path TEXT, "
+            "PRIMARY KEY (chat_id, msg_id))"
+        )
+
+
+def cache_message(chat_id, msg_id, sender_id, sender_name, sender_username,
+                  date, text, media_type, media_path):
+    try:
+        ensure_recent_table()
+        with db() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO selfbot_recent "
+                "(chat_id, msg_id, sender_id, sender_name, sender_username, "
+                "date, text, media_type, media_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(chat_id), int(msg_id), int(sender_id or 0),
+                 sender_name or "", sender_username or "", int(date or 0),
+                 text or "", media_type or "", media_path or ""),
+            )
+    except Exception as e:
+        log("recent cache failed:", e)
+
+
+def get_cached(chat_id, msg_id):
+    try:
+        ensure_recent_table()
+        with db() as c:
+            r = c.execute(
+                "SELECT * FROM selfbot_recent WHERE chat_id = ? AND msg_id = ?",
+                (int(chat_id), int(msg_id)),
+            ).fetchone()
+            return dict(r) if r else None
+    except Exception as e:
+        log("recent read failed:", e)
+        return None
+
+
+def delete_cached(chat_id, msg_id, remove_file=True):
+    row = get_cached(chat_id, msg_id)
+    try:
+        with db() as c:
+            c.execute(
+                "DELETE FROM selfbot_recent WHERE chat_id = ? AND msg_id = ?",
+                (int(chat_id), int(msg_id)),
+            )
+    except Exception as e:
+        log("recent delete failed:", e)
+    if remove_file and row and row.get("media_path"):
+        try:
+            os.remove(row["media_path"])
+        except OSError:
+            pass
+
+
+def prune_cache():
+    """Keep the recent cache bounded: 7 days / 500 rows, oldest first."""
+    try:
+        ensure_recent_table()
+        with db() as c:
+            old = c.execute(
+                "SELECT chat_id, msg_id, media_path FROM selfbot_recent "
+                "WHERE date < ?",
+                (int(time.time()) - CACHE_MAX_AGE,),
+            ).fetchall()
+            c.execute(
+                "DELETE FROM selfbot_recent WHERE date < ?",
+                (int(time.time()) - CACHE_MAX_AGE,),
+            )
+            over = c.execute(
+                "SELECT chat_id, msg_id, media_path FROM selfbot_recent "
+                "ORDER BY date ASC LIMIT -1 OFFSET ?",
+                (CACHE_MAX_ROWS,),
+            ).fetchall()
+            c.execute(
+                "DELETE FROM selfbot_recent WHERE rowid IN "
+                "(SELECT rowid FROM selfbot_recent ORDER BY date ASC LIMIT -1 OFFSET ?)",
+                (CACHE_MAX_ROWS,),
+            )
+        for row in list(old) + list(over):
+            path = row[2] if len(row) > 2 else None
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except Exception as e:
+        log("recent prune failed:", e)
+
+
 MAIN_RIGHTS = ChatAdminRights(
     change_info=True,
     post_messages=True,
@@ -203,15 +368,24 @@ MAIN_RIGHTS = ChatAdminRights(
 # Relay attackers: admin, but only the message right — no management.
 RELAY_RIGHTS = ChatAdminRights(post_messages=True)
 
+SEP = "----------------------------------"
+# Edit 29 — Ali's own panel format: only the part after '=' is
+# copyable (inline <code>, one tap copies it); everything else is
+# bold. پنل and راهنما both show this same list; every command
+# added here must also be added to the mini app's commands box.
 COMMANDS_TEXT = (
-    "دستورات سلف اتکر:\n"
-    "پنل — نمایش دستورات\n"
-    "پینگ — بررسی آنلاین بودن\n"
-    "نصب اتکرها [N] — اد کردن اتکرها به‌عنوان ادمین گروه"
+    "<b>دستورات سلف اتکر:</b>\n\n"
+    + SEP + "\n<b>دستور اول =</b> <code>پنل</code>\n"
+    + SEP + "\n<b>دستور دوم =</b> <code>راهنما</code>\n"
+    + SEP + "\n<b>دستور سوم =</b> <code>پینگ</code>\n"
+    + SEP + "\n<b>دستور چهارم =</b> <code>نصب اتکرها</code> <b>[N]</b>\n"
+    + SEP + "\n<b>دستور پنجم =</b> <code>ساعت روشن</code> <b>/</b> <code>ساعت خاموش</code>\n"
+    + SEP + "\n<b>دستور ششم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
+    + SEP + "\n<b>دستور هفتم =</b> <code>دانلود</code> <b>[لینک]</b>"
 )
 
 WELCOME_TEXT = (
-    "✅ ورود موفق — سلف اتکر فعال شد\n\n" + COMMANDS_TEXT
+    "<b>✅ ورود موفق — سلف اتکر فعال شد</b>\n\n" + COMMANDS_TEXT
 )
 
 
@@ -224,6 +398,19 @@ class SelfBot:
         self.handler_registered = False
         # 3s between promotes (Ali's rule); tests override via env.
         self.install_gap = float(os.environ.get("SELFBOT_INSTALL_GAP", "3"))
+        # IDs of messages this process sent itself: the outgoing
+        # watcher must not treat its own replies/saves as commands.
+        self._own_ids = set()
+
+    def _mark_own(self, msg):
+        try:
+            mid = getattr(msg, "id", None)
+            if mid:
+                self._own_ids.add(int(mid))
+                if len(self._own_ids) > 1000:
+                    self._own_ids = set(list(self._own_ids)[-500:])
+        except Exception:
+            pass
 
     async def connect_with_session(self):
         sess = get_session()
@@ -263,42 +450,80 @@ class SelfBot:
     def register_watcher(self):
         if self.handler_registered or not self.client:
             return
-        self.client.add_event_handler(self.on_saved_message, events.NewMessage(chats="me", outgoing=True))
+        # Edit 29: commands work in EVERY chat (Ali's own outgoing
+        # messages), not just Saved Messages. Replies go to the chat
+        # the command was typed in.
+        self.client.add_event_handler(self.on_command_message, events.NewMessage(outgoing=True))
+        # Incoming PV messages are cached (text + media) so a later
+        # deletion can be recovered by the recent feature.
+        self.client.add_event_handler(self.on_incoming_message, events.NewMessage(incoming=True))
+        self.client.add_event_handler(self.on_deleted, events.MessageDeleted)
         self.handler_registered = True
-        log("watching Saved Messages")
+        log("watching all chats for commands + PVs for recent")
 
-    async def on_saved_message(self, event):
-        text = (event.message.text or "").strip()
-        reply = await self.handle_command(text)
-        if reply:
-            await event.respond(reply)
+    async def _reply(self, event, text, parse_mode="html"):
+        """Reply to the command message (and remember it as our own)."""
+        sent = await event.reply(text, parse_mode=parse_mode)
+        self._mark_own(sent)
+        return sent
 
-    async def handle_command(self, text):
-        """One Saved Messages command. Returns the reply text (or None).
-        The install flow runs in the background and reports when done."""
-        if is_panel_command(text):
-            return COMMANDS_TEXT
+    async def on_command_message(self, event):
+        msg = event.message
+        if msg is None or int(getattr(msg, "id", 0) or 0) in self._own_ids:
+            return
+        text = (msg.text or "").strip()
+        if not text:
+            return
+        if is_panel_command(text) or is_guide_command(text):
+            await self._reply(event, COMMANDS_TEXT)
+            return
         if is_ping_command(text):
-            return "🏓 پونگ — سلف اتکر آنلاینه ✅"
+            await self.reply_ping(event)
+            return
         ok, n = parse_install_command(text)
         if ok:
-            asyncio.create_task(self.install_attackers(n))
-        return None
+            asyncio.create_task(self.install_attackers(n, event))
+            return
+        ok, on = parse_clock_command(text)
+        if ok:
+            await self.set_clock(on, event)
+            return
+        ok, on = parse_recent_command(text)
+        if ok:
+            await self.set_recent(on, event)
+            return
+        ok, link = parse_download_command(text)
+        if ok:
+            asyncio.create_task(self.download_message(link, event))
+            return
+        # Not a command — ignore (also covers our own replies, which
+        # are outgoing too but never match a command exactly).
 
-    async def install_attackers(self, n):
+    async def reply_ping(self, event):
+        """Ping is a number: measure one real round trip, then show it."""
+        t0 = time.monotonic()
+        sent = await self._reply(event, "🏓 ...")
+        dt = (time.monotonic() - t0) * 1000
+        try:
+            await sent.edit("<b>🏓 پینگ سلف: %dms</b>" % int(dt), parse_mode="html")
+        except Exception as e:
+            log("ping edit failed:", e)
+
+    async def install_attackers(self, n, event):
         group, relays = get_group_and_relays()
         if not group:
-            await self.client.send_message(
-                "me", "❌ گروه ست نشده — اول .پنل رو توی گروه بزن تا گروه شناخته بشه."
+            await self._reply(
+                event,
+                "<b>❌ گروه ست نشده</b> — اول .پنل رو توی گروه بزن تا گروه شناخته بشه.",
             )
             return
         targets = [(MAIN_BOT_ID, MAIN_RIGHTS, "اتکر اصلی", True)]
         chosen = relays if n is None else relays[:n]
         for bot_id in chosen:
             targets.append((bot_id, RELAY_RIGHTS, "اتکر", False))
-        await self.client.send_message(
-            "me",
-            "⏳ نصب اتکرها شروع شد — %d اتکر با فاصله ۳ ثانیه ادمین می‌شن..." % len(targets),
+        await self._reply(
+            event,
+            "<b>⏳ نصب اتکرها شروع شد</b> — %d اتکر با فاصله ۳ ثانیه ادمین می‌شن..." % len(targets),
         )
         results = []
         for bot_id, rights, rank, is_main in targets:
@@ -317,7 +542,220 @@ class SelfBot:
             except Exception as e:
                 results.append("❌ %s — %s" % (label, str(e)[:100]))
             await asyncio.sleep(self.install_gap)
-        await self.client.send_message("me", "نصب اتکرها تموم شد:\n" + "\n".join(results))
+        await self._reply(event, "<b>نصب اتکرها تموم شد:</b>\n" + "\n".join(results))
+
+    # ----- clock: Tehran time next to the account name -----
+    async def set_clock(self, on, event):
+        if not self.me:
+            self.me = await self.client.get_me()
+        base = strip_clock_suffix(self.me.first_name or "")
+        if on:
+            set_state("clock_base_name", base)
+            set_state("clock_on", "1")
+            await self.clock_tick()
+            await self._reply(
+                event,
+                "<b>✅ ساعت روشن شد</b> — هر دقیقه ساعت تهران کنار اسمت آپدیت می‌شه.",
+            )
+        else:
+            set_state("clock_on", "0")
+            try:
+                await self.client(UpdateProfileRequest(first_name=base or self.me.first_name))
+                self.me.first_name = base or self.me.first_name
+            except FloodWaitError as e:
+                log("clock off flood-wait:", e.seconds)
+            except Exception as e:
+                log("clock off failed:", e)
+            await self._reply(event, "<b>✅ ساعت خاموش شد</b> — ساعت از کنار اسمت حذف شد.")
+
+    async def clock_tick(self):
+        """Once a minute: first_name = base + ' ' + Tehran HH:MM."""
+        if not clock_is_on() or not self.client or not self.me:
+            return
+        base = get_state("clock_base_name", "") or strip_clock_suffix(self.me.first_name or "")
+        want = (base + " " + tehran_hhmm()).strip()
+        if (self.me.first_name or "") == want:
+            return
+        try:
+            await self.client(UpdateProfileRequest(first_name=want))
+            self.me.first_name = want
+        except FloodWaitError as e:
+            log("clock tick flood-wait:", e.seconds)
+        except Exception as e:
+            log("clock tick failed:", e)
+
+    # ----- recent: save deleted PV messages to Saved Messages -----
+    async def set_recent(self, on, event):
+        set_state("recent_on", "1" if on else "0")
+        await self._reply(
+            event,
+            "<b>✅ ریسنت روشن شد</b> — پیام‌های پاک‌شده پیوی توی سیو مسیج ذخیره می‌شن."
+            if on
+            else "<b>✅ ریسنت خاموش شد</b> — دیگه چیزی سیو نمی‌شه.",
+        )
+
+    @staticmethod
+    def _media_kind(msg):
+        """photo / video / voice / video_note / document / sticker / gif."""
+        media = getattr(msg, "media", None)
+        if not media:
+            return ""
+        doc = getattr(media, "document", None)
+        if getattr(media, "photo", None) is not None:
+            return "ttl_photo" if getattr(media, "ttl_seconds", None) else "photo"
+        if doc is not None:
+            attrs = getattr(doc, "attributes", []) or []
+            kinds = {type(a).__name__ for a in attrs}
+            if "DocumentAttributeVideo" in kinds:
+                for a in attrs:
+                    if type(a).__name__ == "DocumentAttributeVideo" and getattr(a, "round_message", False):
+                        return "video_note"
+                return "ttl_video" if getattr(media, "ttl_seconds", None) else "video"
+            if "DocumentAttributeAudio" in kinds:
+                for a in attrs:
+                    if type(a).__name__ == "DocumentAttributeAudio" and getattr(a, "voice", False):
+                        return "voice"
+            if "DocumentAttributeSticker" in kinds:
+                return "sticker"
+            if "DocumentAttributeAnimated" in kinds:
+                return "gif"
+            return "document"
+        return "document"
+
+    async def on_incoming_message(self, event):
+        """Cache incoming PV messages (text + media) for the recent feature."""
+        msg = event.message
+        if msg is None or getattr(msg, "out", False):
+            return
+        if not getattr(event, "is_private", False):
+            return
+        chat_id = getattr(event, "chat_id", None)
+        if not chat_id or int(chat_id) == (self.me.id if self.me else 0):
+            return  # Saved Messages to self — nothing to recover there
+        sender = await event.get_sender() if hasattr(event, "get_sender") else None
+        kind = self._media_kind(msg)
+        path = ""
+        if kind:
+            size = 0
+            try:
+                size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
+            except Exception:
+                pass
+            if size <= MEDIA_MAX_BYTES:
+                try:
+                    os.makedirs(CACHE_DIR, exist_ok=True)
+                    path = os.path.join(CACHE_DIR, "%s_%s" % (chat_id, msg.id))
+                    # Timed photos/videos are downloaded on arrival —
+                    # that is the only moment they still exist.
+                    await msg.download_media(file=path)
+                except Exception as e:
+                    log("recent media download failed:", e)
+                    path = ""
+        cache_message(
+            chat_id, msg.id,
+            getattr(sender, "id", None) or getattr(event, "sender_id", None),
+            getattr(sender, "first_name", "") or "",
+            getattr(sender, "username", "") or "",
+            int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()),
+            msg.text or "",
+            kind, path,
+        )
+
+    async def on_deleted(self, event):
+        """A message was deleted in a chat — recover it from the cache."""
+        if not recent_is_on():
+            # Still drop the cached rows: they can never be recovered now.
+            for mid in event.deleted_ids or []:
+                delete_cached(event.chat_id, mid)
+            return
+        for mid in event.deleted_ids or []:
+            row = get_cached(event.chat_id, mid)
+            delete_cached(event.chat_id, mid, remove_file=False)
+            if not row:
+                continue
+            name = (row.get("sender_name") or "").strip()
+            uname = (row.get("sender_username") or "").strip()
+            who = name + (" (@" + uname + ")" if uname else "")
+            header = (
+                "<b>🗑 پیام حذف‌شده</b>\n"
+                "👤 " + (who or "ناشناس") + "\n"
+                "🕐 " + tehran_stamp(row.get("date") or int(time.time()))
+            )
+            text = (row.get("text") or "").strip()
+            kind = row.get("media_type") or ""
+            path = row.get("media_path") or ""
+            try:
+                if kind and path and os.path.exists(path):
+                    caption = header + ("\n\n" + text if text else "")
+                    sent = await self.client.send_file(
+                        "me", path, caption=caption, parse_mode="html",
+                        voice_note=(kind == "voice"), video_note=(kind == "video_note"),
+                    )
+                    self._mark_own(sent)
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                elif text:
+                    sent = await self.client.send_message("me", header + "\n\n" + text, parse_mode="html")
+                    self._mark_own(sent)
+                else:
+                    sent = await self.client.send_message(
+                        "me", header + "\n<i>(رسانه قابل بازیابی نبود)</i>", parse_mode="html")
+                    self._mark_own(sent)
+            except Exception as e:
+                log("recent save failed:", e)
+
+    # ----- download: fetch a linked message into Saved Messages -----
+    async def download_message(self, link, event):
+        parsed = parse_message_link(link)
+        if not parsed:
+            await self._reply(
+                event,
+                "<b>❌ لینک درست نیست</b> — لینک باید به یه پیام باشه (t.me/.../123).",
+            )
+            return
+        chat_ref, msg_id = parsed
+        try:
+            msg = await self.client.get_messages(chat_ref, ids=msg_id)
+        except Exception as e:
+            log("download get_messages failed:", e)
+            await self._reply(event, "<b>❌ نتونستم پیام رو بگیرم</b> — " + str(e)[:100])
+            return
+        if not msg:
+            await self._reply(
+                event, "<b>❌ پیام پیدا نشد</b> — شاید توی اون چنل/گروه نیستی."
+            )
+            return
+        text = (getattr(msg, "text", "") or "").strip()
+        kind = self._media_kind(msg)
+        try:
+            if kind:
+                # Download (never just forward): video messages and
+                # timed photos only exist if we grab them ourselves.
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                path = os.path.join(CACHE_DIR, "dl_%s_%s" % (int(time.time()), msg_id))
+                await msg.download_media(file=path)
+                sent = await self.client.send_file(
+                    "me", path, caption=text or None, parse_mode="html",
+                    voice_note=(kind == "voice"), video_note=(kind == "video_note"),
+                )
+                self._mark_own(sent)
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            elif text:
+                sent = await self.client.send_message("me", text)
+                self._mark_own(sent)
+            else:
+                await self._reply(event, "<b>❌ اون پیام نه متن داره نه رسانه</b>")
+                return
+        except Exception as e:
+            log("download save failed:", e)
+            await self._reply(event, "<b>❌ دانلود نشد</b> — " + str(e)[:100])
+            return
+        await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
 
     async def poll_login(self):
         """Drive the mini-app login state machine (one row, id=1)."""
@@ -425,7 +863,8 @@ class SelfBot:
         self.pending_hash = None
         self.register_watcher()
         try:
-            await self.client.send_message("me", WELCOME_TEXT)
+            sent = await self.client.send_message("me", WELCOME_TEXT, parse_mode="html")
+            self._mark_own(sent)
         except Exception as e:
             log("welcome message failed:", e)
         log("logged in as", self.me.first_name, "@" + (self.me.username or ""))
@@ -434,12 +873,24 @@ class SelfBot:
         if not get_api_creds()[0]:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
         await self.connect_with_session()
+        prune_cache()
         last_beat = 0
+        last_clock = 0
+        last_prune = time.time()
         while True:
             now = time.time()
             if now - last_beat >= HEARTBEAT_SECONDS:
                 heartbeat()
                 last_beat = now
+            if now - last_clock >= CLOCK_SECONDS:
+                try:
+                    await self.clock_tick()
+                except Exception as e:
+                    log("clock error:", e)
+                last_clock = now
+            if now - last_prune >= 3600:
+                prune_cache()
+                last_prune = now
             try:
                 await self.poll_login()
             except Exception as e:
