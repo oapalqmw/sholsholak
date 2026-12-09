@@ -2172,30 +2172,41 @@
       if (!accs.length) return;
       empty.style.display = "none";
       accs.forEach(function(a){
+        /* Edit 35 — a subscriber profile card: photo, display name,
+           @username, numeric ID, alive status and subscription days.
+           The photo comes from photo.php?user=<id> (the proxy now
+           allows selfbot_accounts too); avatarEl falls back to an
+           initial-letter avatar when there is no photo. */
         var row = document.createElement("div");
-        row.className = "self-neon-row";
-        var ic = document.createElement("span");
-        ic.className = "menu-ico ico-tokens-b";
-        row.appendChild(ic);
-        var b = document.createElement("b");
-        var name = (a.first_name || "") + (a.username ? " (@" + a.username + ")" : "");
-        b.textContent = (name.trim() || ("ID: " + a.user_id));
-        row.appendChild(b);
-        var v = document.createElement("span");
-        v.className = "nb-val";
+        row.className = "list-row";
+        var name = (a.first_name || "").trim();
+        var uname = a.username ? "@" + a.username : "";
+        row.appendChild(avatarEl(name || uname || "?", "photo.php?user=" + a.user_id));
+        var main = document.createElement("div");
+        main.className = "lr-main";
+        var nm = document.createElement("div");
+        nm.className = "lr-name";
+        nm.textContent = name || uname || ("ID: " + a.user_id);
+        main.appendChild(nm);
+        var idLine = document.createElement("div");
+        idLine.className = "lr-sub";
+        idLine.textContent = (uname ? uname + " • " : "") + "ID: " + a.user_id;
+        main.appendChild(idLine);
+        var stLine = document.createElement("div");
+        stLine.className = "lr-sub";
         var exp = new Date(a.expires_at * 1000);
         var expTxt = exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
         var st = a.status === "active" && a.expires_at > Math.floor(Date.now() / 1000)
           ? (t("selfmaker_until") + " " + expTxt + " • " + (a.alive ? t("selfmaker_online") : t("selfmaker_offline")))
           : t("selfmaker_expired");
-        v.innerHTML = "";
-        var vb = document.createElement("b");
-        vb.textContent = a.duration_days + " روز";
-        v.appendChild(vb);
-        v.appendChild(document.createTextNode(" — " + st));
-        row.appendChild(v);
+        stLine.textContent = a.duration_days + " روز • " + st;
+        main.appendChild(stLine);
+        row.appendChild(main);
         var del = document.createElement("button");
-        del.className = "btn-ghost";
+        // lr-del, not btn-ghost: btn-ghost is width:100%, which
+        // squeezes .lr-main to zero in the flex row and hides the
+        // name/ID/status text (caught on the screenshot).
+        del.className = "lr-del";
         del.textContent = t("selfmaker_del");
         del.addEventListener("click", function(){
           api("self_accounts_remove", {user_id: a.user_id}).then(function(r2){

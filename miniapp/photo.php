@@ -127,7 +127,10 @@ if ($isBot) {
         } catch (Exception $e) {
         }
         if (!$allowed) {
-            foreach (["owners", "admins", "enemies", "spam_targets"] as $table) {
+            // Edit 35 — subscribers (selfbot_accounts) are known to
+            // the bot too, so the mini app can show their profile
+            // photos; they are not necessarily in known_users.
+            foreach (["owners", "admins", "enemies", "spam_targets", "selfbot_accounts"] as $table) {
                 $stmt = $db->prepare("SELECT 1 FROM $table WHERE user_id = ? LIMIT 1");
                 $stmt->execute([$targetId]);
                 if ($stmt->fetchColumn()) {
