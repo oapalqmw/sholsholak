@@ -459,6 +459,48 @@
     border:2.5px solid rgba(var(--acc),.75);
     box-shadow:0 0 22px rgba(var(--acc),.4);
   }
+  /* Edit 33 — neon boxes under the profile: enemies / managers /
+     saved timed media, the subscription box (نامحدود + infinity
+     icon), and the ping box (tap for a fresh ping, animated). */
+  .self-neon-box{
+    border-radius:16px;padding:12px 14px;margin:12px 0;text-align:right;
+    border:1.5px solid rgba(var(--acc),.55);
+    background:linear-gradient(135deg, rgba(var(--acc),.16), rgba(var(--acc),.05));
+    box-shadow:0 0 18px rgba(var(--acc),.22);
+  }
+  .self-neon-row{display:flex;align-items:center;gap:10px;padding:8px 2px;font-size:14px}
+  .self-neon-row + .self-neon-row{border-top:1px solid rgba(var(--acc),.18)}
+  .self-neon-row .menu-ico{width:26px;height:26px;flex-shrink:0}
+  .self-neon-row b{font-weight:800}
+  .self-neon-row .nb-val{margin-right:auto;color:var(--muted);font-size:13px;text-align:left;direction:ltr}
+  .self-neon-row .nb-val b{color:var(--text);font-size:15px}
+  .self-ping-box{cursor:pointer;text-align:center}
+  .self-ping-box:active{transform:scale(.97)}
+  .self-ping-box .ping-lbl{font-size:13px;color:var(--muted)}
+  .self-ping-box .ping-val{font-size:19px;font-weight:800;margin-top:2px;direction:ltr}
+  .self-ping-box.measuring .ping-val{animation:spin 1s linear infinite}
+  .self-sub-box{display:flex;align-items:center;gap:10px;justify-content:center;text-align:center}
+  .self-sub-box .menu-ico{width:30px;height:30px;flex-shrink:0}
+  .self-sub-box b{font-size:16px;font-weight:800}
+  .self-sub-box span{font-size:13px;color:var(--muted)}
+  /* Logout confirmation: two neon buttons, بله green / خیر red. */
+  #selfConfirm{position:fixed;inset:0;z-index:210;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62)}
+  #selfConfirm.show{display:flex}
+  #selfConfirm .cf-card{
+    width:min(86vw,340px);border-radius:18px;padding:20px 18px;text-align:center;
+    border:1.5px solid rgba(var(--acc),.55);
+    background:linear-gradient(135deg, rgba(var(--acc),.20), rgba(var(--acc),.07));
+    box-shadow:0 0 22px rgba(var(--acc),.30);color:var(--text);
+  }
+  #selfConfirm .cf-card b{display:block;font-size:16px;font-weight:800;margin-bottom:16px;line-height:1.7}
+  #selfConfirm .cf-btns{display:flex;gap:12px;justify-content:center}
+  #selfConfirm .cf-btn{
+    cursor:pointer;padding:10px 26px;border-radius:12px;font-family:inherit;
+    font-size:14px;font-weight:800;
+  }
+  #selfConfirm .cf-yes{color:#4ade80;border:1.5px solid rgba(74,222,128,.85);background:rgba(74,222,128,.14);box-shadow:0 0 14px rgba(74,222,128,.35)}
+  #selfConfirm .cf-no{color:#f87171;border:1.5px solid rgba(248,113,113,.85);background:rgba(248,113,113,.14);box-shadow:0 0 14px rgba(248,113,113,.35)}
+  #selfConfirm .cf-btn:active{transform:scale(.95)}
   .self-name{font-size:17px;font-weight:800;margin-top:10px}
   .self-sub{font-size:13px;color:var(--muted);margin-top:2px;direction:ltr}
   /* 3-second login loading (plain dim background, FPS rule Edit 19) */
@@ -565,6 +607,7 @@
   .ico-admins-b{background-image:url("icons/shield-b.png")}
   .ico-tokens-a{background-image:url("icons/robot-a.png")}
   .ico-tokens-b{background-image:url("icons/robot-b.png")}
+  .ico-infinity-b{background-image:url("icons/infinity-b.png")}
   .ico-spam-a{background-image:url("icons/refresh-a.png")}
   .ico-spam-b{background-image:url("icons/refresh-b.png")}
   .ico-repeat-a{background-image:url("icons/ff-a.png")}
@@ -719,6 +762,7 @@
         <div class="self-name" id="selfName"></div>
         <div class="self-sub" id="selfSub"></div>
       </div>
+      <div id="selfBoxes"></div>
       <div class="cmd-group">
         <h2 id="selfCmdsTitle"></h2>
         <div class="cmd-card" id="selfCmds"></div>
@@ -740,6 +784,17 @@
   <div id="menuItems"></div>
   <button class="btn-ghost" id="drawerClose">بستن ✕</button>
 </aside>
+
+<!-- logout confirmation (Edit 33) -->
+<div id="selfConfirm">
+  <div class="cf-card">
+    <b id="selfConfirmQ"></b>
+    <div class="cf-btns">
+      <button class="cf-btn cf-yes" id="selfConfirmYes"></button>
+      <button class="cf-btn cf-no" id="selfConfirmNo"></button>
+    </div>
+  </div>
+</div>
 
 <!-- profile modal -->
 <div id="profileModal">
@@ -767,6 +822,7 @@
   var tgUser = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? tg.initDataUnsafe.user : null;
   var myRole = "user"; // main_owner | owner | admin | user
   var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
+  var selfAllowed = false; // Edit 33 — Ali or an active subscriber (me.self_allowed)
   var meData = null; // full user object from the server (photo + names)
 
   /* ---------- i18n + appearance settings (Edit 17) ---------- */
@@ -818,6 +874,25 @@
       self_cmd_update: "آپدیت — بررسی پیوی و سیو تایم‌دارهای جاافتاده",
       self_cmd_sticker: "ساخت استیکر — روی یه عکس ریپلای کن",
       self_cmd_gif: "تبدیل به گیف — روی یه عکس یا ویدیو ریپلای کن",
+      self_cmd_enemy_list: "لیست دشمنان سلف",
+      self_cmd_enemy_clear: "پاکسازی لیست دشمنان",
+      self_cmd_manager_set: "تنظیم مدیر — روی پیام طرف ریپلای کن (فقط صاحب سلف)",
+      self_cmd_manager_remove: "حذف مدیر — روی پیام طرف ریپلای کن (فقط صاحب سلف)",
+      self_cmd_dl_on: "دانلودر روشن — لینک اینستا و تیکتاک رو حذف و ویدیوش رو بفرست",
+      self_cmd_dl_off: "دانلودر خاموش",
+      self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها",
+      self_box_sub: "مدت زمان اشتراک", self_sub_unlimited: "نامحدود",
+      self_box_ping: "پینگ سلف", self_ping_tap: "برای پینگ جدید بزن",
+      self_confirm_q: "مطمئنی سلف لاگ اوت بزنه؟",
+      self_confirm_yes: "بله", self_confirm_no: "خیر",
+      selfmaker_title: "سلف اتکر", selfmaker_sub: "دادن سلف به بقیه — آیدی و مدت زمان اشتراک",
+      selfmaker_id: "آیدی کاربر", selfmaker_id_ph: "آیدی عددی تلگرام، مثلاً 123456789",
+      selfmaker_days: "مدت زمان اشتراک (روز)", selfmaker_add: "اضافه کردن",
+      selfmaker_list: "اکانت‌های ساخته‌شده", selfmaker_empty: "هنوز کسی اضافه نشده.",
+      selfmaker_del: "حذف", selfmaker_until: "تا", selfmaker_expired: "تموم شده",
+      selfmaker_offline: "خاموش", selfmaker_online: "روشن",
+      selfmaker_added: "اضافه شد — تا ۳۰ ثانیه دیگه سلفش ساخته می‌شه.",
+      selfmaker_removed: "حذف شد.",
       self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
       self_phone_title: "ورود با شماره", self_phone_sub: "شماره اکانت سلف رو وارد کن — کد تلگرام براش فرستاده می‌شه.",
       self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد",
@@ -941,6 +1016,25 @@
       self_cmd_update: "Update — check PVs and save missed timed media",
       self_cmd_sticker: "Make a sticker — reply to a photo",
       self_cmd_gif: "Convert to GIF — reply to a photo or video",
+      self_cmd_enemy_list: "Self enemy list",
+      self_cmd_enemy_clear: "Clear the enemy list",
+      self_cmd_manager_set: "Set manager — reply to their message (owner only)",
+      self_cmd_manager_remove: "Remove manager — reply to their message (owner only)",
+      self_cmd_dl_on: "Downloader on — delete IG/TikTok links and send the video",
+      self_cmd_dl_off: "Downloader off",
+      self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media",
+      self_box_sub: "Subscription", self_sub_unlimited: "Unlimited",
+      self_box_ping: "Self ping", self_ping_tap: "Tap for a new ping",
+      self_confirm_q: "Are you sure you want to log the self out?",
+      self_confirm_yes: "Yes", self_confirm_no: "No",
+      selfmaker_title: "Self attacker", selfmaker_sub: "Give the self to others — ID and subscription time",
+      selfmaker_id: "User ID", selfmaker_id_ph: "Numeric Telegram ID, e.g. 123456789",
+      selfmaker_days: "Subscription time (days)", selfmaker_add: "Add",
+      selfmaker_list: "Created accounts", selfmaker_empty: "Nobody added yet.",
+      selfmaker_del: "Remove", selfmaker_until: "until", selfmaker_expired: "Expired",
+      selfmaker_offline: "Off", selfmaker_online: "On",
+      selfmaker_added: "Added — their self will be ready within 30 seconds.",
+      selfmaker_removed: "Removed.",
       self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
       self_phone_title: "Log in with your number", self_phone_sub: "Enter the self account's number — Telegram will send it a code.",
       self_phone_ph: "e.g. 9123456789", self_send_code: "Send code",
@@ -1114,6 +1208,10 @@
       {id:"appearance", icon:"🎨", title:t("app_title"), sub:t("app_sub"), roles:["main_owner","owner","admin","user"], group:-1, kind:"appearance"},
       {id:"owner", icon:"👑", title:t("s_owners"), sub:t("s_owners_sub"), roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:t("s_owners_list"), label:t("f_user"), ph:t("f_user_ph")},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
+      // Edit 33 — self-maker: under مدیران, with the self-attacker
+      // robot icon. The main owner manages who gets a self here; an
+      // active subscriber opens their own self from here.
+      {id:"selfmaker", icon:"🤖", title:t("selfmaker_title"), sub:t("selfmaker_sub"), roles:["main_owner"], group:-1, kind:"selfmaker"},
       {id:"token", icon:"🤖", title:t("s_tokens"), sub:t("s_tokens_sub"), roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:t("s_tokens_list")},
       {id:"spam", icon:"🔁", title:t("s_spam"), sub:t("s_spam_sub"), roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:t("s_spam_list"), label:t("f_target"), ph:t("f_target_ph")},
       {id:"repeat", icon:"🔂", title:t("s_repeat"), sub:t("s_repeat_sub"), roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
@@ -1134,7 +1232,7 @@
   var MENU_ICONS = {
     owner: "owners", admin: "admins", token: "tokens", spam: "spam",
     repeat: "repeat", enemy: "enemies", text: "texts", system: "system",
-    appearance: "appearance", groups: "groups"
+    appearance: "appearance", groups: "groups", selfmaker: "tokens"
   };
   var GROUP_ICONS = ["owners", "admins", "tokens", "spam", "repeat", "enemies", "texts", "system"];
   function secIconHtml(sec, variant){
@@ -1341,6 +1439,11 @@
     host.innerHTML = "";
     if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
     $("secManage").innerHTML = "";
+    if (sec.id === "selfmaker" && myRole !== "main_owner") {
+      // A subscriber has no management page — this opens their self.
+      if (selfActive) openSelfPage(); else openSelfLogin();
+      return;
+    }
     buildManage(sec);
     stopSelfLoginPoll();
     $("view-home").style.display = "none";
@@ -1357,7 +1460,7 @@
   function refreshRole(cb){
     if (!initData) { if (cb) cb(); return; }
     api("me", {}).then(function(res){
-      if (res && res.ok) { myRole = res.role || myRole; renderRole(); }
+      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; renderMenu(); renderRole(); }
       if (cb) cb();
     }).catch(function(){ if (cb) cb(); });
   }
@@ -1450,7 +1553,8 @@
     var host = $("menuItems");
     host.innerHTML = "";
     SECTIONS.forEach(function(sec, idx){
-      var allowed = sec.roles.indexOf(myRole) !== -1;
+      var allowed = sec.roles.indexOf(myRole) !== -1 ||
+        (sec.id === "selfmaker" && selfAllowed);
       var b = document.createElement("button");
       b.className = "menu-item" + (allowed ? "" : " locked");
       b.innerHTML = '<span class="mi-ico">' + secIconHtml(sec, "b") + '</span><span>' + sec.title +
@@ -1913,6 +2017,7 @@
     else if (sec.kind === "system") buildSystem(sec, host);
     else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", t("del_admin"));
     else if (sec.kind === "owner") { buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
+    else if (sec.kind === "selfmaker") buildSelfMaker(host);
   }
 
   /* ---------- Edit 26/27 — self attacker (سلف اتکر) ----------
@@ -1971,6 +2076,94 @@
     }
     host.appendChild(card);
   }
+  /* Edit 33 — self-maker management (main owner only): add a user
+     by Telegram ID + subscription days; the list below shows every
+     created account (structure like the owners section) with a
+     refresh button under the ID/days box. The supervisor in Ali's
+     self-bot process starts that user's self within ~30s. */
+  function buildSelfMaker(host){
+    var box = manageBox(t("selfmaker_title"));
+    var idInput = mkInput(t("selfmaker_id_ph"), true);
+    box.appendChild(mkField(t("selfmaker_id"), idInput));
+    var daysInput = mkInput("1", true);
+    daysInput.type = "number"; daysInput.min = "1"; daysInput.max = "365"; daysInput.value = "1";
+    box.appendChild(mkField(t("selfmaker_days"), daysInput));
+    box.appendChild(submitBtn(t("selfmaker_add"), function(btn){
+      var idv = (idInput.value || "").trim();
+      var dv = parseInt(daysInput.value, 10);
+      if (!idv || isNaN(dv) || dv < 1 || dv > 365) { toast(t("write_first"), true); return; }
+      btn.disabled = true;
+      api("self_accounts_add", {user_id: idv, days: dv}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast("✅ " + t("selfmaker_added")); haptic("success");
+          idInput.value = ""; daysInput.value = "1";
+          loadSelfAccounts(listHost);
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    }));
+    host.appendChild(box);
+    var listHost = document.createElement("div");
+    host.appendChild(listHost);
+    loadSelfAccounts(listHost);
+  }
+  function loadSelfAccounts(host){
+    host.innerHTML = "";
+    var box = manageBox(t("selfmaker_list"));
+    var empty = document.createElement("div");
+    empty.className = "list-empty";
+    empty.textContent = t("selfmaker_empty");
+    box.appendChild(empty);
+    var refresh = submitBtn(t("self_refresh"), function(btn){
+      btn.disabled = true;
+      loadSelfAccounts(host);
+      btn.disabled = false;
+    });
+    box.appendChild(refresh);
+    host.appendChild(box);
+    api("self_accounts_list", {}).then(function(res){
+      if (!res || !res.ok) return;
+      var accs = res.accounts || [];
+      if (!accs.length) return;
+      empty.style.display = "none";
+      accs.forEach(function(a){
+        var row = document.createElement("div");
+        row.className = "self-neon-row";
+        var ic = document.createElement("span");
+        ic.className = "menu-ico ico-tokens-b";
+        row.appendChild(ic);
+        var b = document.createElement("b");
+        var name = (a.first_name || "") + (a.username ? " (@" + a.username + ")" : "");
+        b.textContent = (name.trim() || ("ID: " + a.user_id));
+        row.appendChild(b);
+        var v = document.createElement("span");
+        v.className = "nb-val";
+        var exp = new Date(a.expires_at * 1000);
+        var expTxt = exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
+        var st = a.status === "active" && a.expires_at > Math.floor(Date.now() / 1000)
+          ? (t("selfmaker_until") + " " + expTxt + " • " + (a.alive ? t("selfmaker_online") : t("selfmaker_offline")))
+          : t("selfmaker_expired");
+        v.innerHTML = "";
+        var vb = document.createElement("b");
+        vb.textContent = a.duration_days + " روز";
+        v.appendChild(vb);
+        v.appendChild(document.createTextNode(" — " + st));
+        row.appendChild(v);
+        var del = document.createElement("button");
+        del.className = "btn-ghost";
+        del.textContent = t("selfmaker_del");
+        del.addEventListener("click", function(){
+          api("self_accounts_remove", {user_id: a.user_id}).then(function(r2){
+            if (r2 && r2.ok) { toast("✅ " + t("selfmaker_removed")); loadSelfAccounts(host); }
+            else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+          }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+        });
+        row.appendChild(del);
+        box.insertBefore(row, refresh);
+      });
+    }).catch(function(){});
+  }
+
   /* Edit 27 — real self login: phone -> code -> 2FA password.
      The PHP side writes the login row; the Telethon process in this
      container sends the Telegram code and signs in. The poller below
@@ -2167,11 +2360,128 @@
     // Edit 29: every self command lives here too (same order as
     // COMMANDS_TEXT in selfbot/main.py); new panel commands must be
     // added here as well.
-    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")], ["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")]].forEach(function(it){
+    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")], ["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")], ["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]].forEach(function(it){
       cmds.appendChild(cmdRow(it[0], it[1]));
     });
+    renderSelfBoxes();
   }
+  /* Edit 33 — the neon boxes under the profile: enemies /
+     managers / saved timed media, the subscription box, and the
+     ping box (tap it for a fresh ping, with an animation). */
+  var selfPingBusy = false;
+  function renderSelfBoxes(){
+    var host = $("selfBoxes");
+    if (!host) return;
+    host.innerHTML = "";
+    api("self_summary", {}).then(function(res){
+      if (!res || !res.ok || !res.summary) return;
+      var sm = res.summary;
+      var box = document.createElement("div");
+      box.className = "self-neon-box";
+      function row(iconKey, label, count, names){
+        var r = document.createElement("div");
+        r.className = "self-neon-row";
+        var ic = document.createElement("span");
+        ic.className = "menu-ico ico-" + iconKey + "-b";
+        r.appendChild(ic);
+        var b = document.createElement("b");
+        b.textContent = label;
+        r.appendChild(b);
+        var v = document.createElement("span");
+        v.className = "nb-val";
+        var vb = document.createElement("b");
+        vb.textContent = count;
+        v.appendChild(vb);
+        if (names && names.length) {
+          v.appendChild(document.createTextNode(" — " + names.slice(0, 2).join("، ") + (names.length > 2 ? "…" : "")));
+        }
+        r.appendChild(v);
+        box.appendChild(r);
+      }
+      row("enemies", t("self_box_enemies"), sm.enemies.count, sm.enemies.names);
+      row("admins", t("self_box_managers"), sm.managers.count, sm.managers.names);
+      row("texts", t("self_box_timed"), sm.timed.count, sm.timed.latest ? [sm.timed.latest] : []);
+      host.appendChild(box);
+      var sub = document.createElement("div");
+      sub.className = "self-neon-box self-sub-box";
+      var sic = document.createElement("span");
+      sic.className = "menu-ico ico-infinity-b";
+      sub.appendChild(sic);
+      var st = document.createElement("div");
+      var sb = document.createElement("b");
+      if (sm.subscription.type === "unlimited") {
+        sb.textContent = t("self_sub_unlimited");
+      } else {
+        var exp = new Date(sm.subscription.expires_at * 1000);
+        sb.textContent = sm.subscription.days + " روز — " + t("selfmaker_until") + " " +
+          exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
+      }
+      var ss = document.createElement("span");
+      ss.textContent = t("self_box_sub");
+      st.appendChild(sb);
+      st.appendChild(document.createElement("br"));
+      st.appendChild(ss);
+      sub.appendChild(st);
+      host.appendChild(sub);
+      var ping = document.createElement("div");
+      ping.className = "self-neon-box self-ping-box";
+      ping.id = "selfPingBox";
+      var pl = document.createElement("div");
+      pl.className = "ping-lbl";
+      pl.textContent = t("self_box_ping") + " — " + t("self_ping_tap");
+      var pv = document.createElement("div");
+      pv.className = "ping-val";
+      pv.id = "selfPingVal";
+      pv.textContent = sm.ping.ms === null ? "…ms" : ("پینگ = " + sm.ping.ms + "ms");
+      ping.appendChild(pl);
+      ping.appendChild(pv);
+      ping.addEventListener("click", function(){
+        if (selfPingBusy) return;
+        selfPingBusy = true;
+        ping.classList.add("measuring");
+        var before = sm.ping.at || 0;
+        api("self_ping", {}).then(function(){
+          var tries = 0;
+          var timer = setInterval(function(){
+            tries++;
+            api("self_summary", {}).then(function(r2){
+              if (r2 && r2.ok && r2.summary && r2.summary.ping.at > before && r2.summary.ping.ms !== null) {
+                clearInterval(timer);
+                ping.classList.remove("measuring");
+                selfPingBusy = false;
+                pv.textContent = "پینگ = " + r2.summary.ping.ms + "ms";
+                haptic("light");
+              } else if (tries >= 6) {
+                clearInterval(timer);
+                ping.classList.remove("measuring");
+                selfPingBusy = false;
+                if (r2 && r2.ok && r2.summary && r2.summary.ping.ms !== null) {
+                  pv.textContent = "پینگ = " + r2.summary.ping.ms + "ms";
+                }
+              }
+            }).catch(function(){});
+          }, 1500);
+        }).catch(function(){ ping.classList.remove("measuring"); selfPingBusy = false; });
+      });
+      host.appendChild(ping);
+    }).catch(function(){});
+  }
+
+  // Edit 33 — logout asks first: "مطمئنی سلف لاگ اوت بزنه؟" with
+  // بله (green neon) / خیر (red neon). On بله the self-bot writes
+  // the note to Saved Messages and logs out.
+  $("selfConfirmQ").textContent = t("self_confirm_q");
+  $("selfConfirmYes").textContent = t("self_confirm_yes");
+  $("selfConfirmNo").textContent = t("self_confirm_no");
   $("selfLogoutBtn").addEventListener("click", function(){
+    $("selfConfirm").classList.add("show");
+    haptic("light");
+  });
+  $("selfConfirmNo").addEventListener("click", function(){
+    $("selfConfirm").classList.remove("show");
+  });
+  $("selfConfirmYes").addEventListener("click", function(){
+    $("selfConfirm").classList.remove("show");
     api("self_logout", {}).then(function(res){
       if (res && res.ok) {
         selfActive = false;
@@ -2875,6 +3185,8 @@
           if (res.user) {
             meData = res.user;
             selfActive = !!res.self_active; // Edit 26
+            selfAllowed = !!res.self_allowed; // Edit 33
+            renderMenu();
             if (res.user.first_name) {
               var full = res.user.first_name + (res.user.last_name ? " " + res.user.last_name : "");
               $("profileName").textContent = full;

@@ -245,6 +245,11 @@ if ($user === false) {
 }
 
 $uid = (int)$user["id"];
+// Edit 33 (self-maker): the self-bot state lives in the caller's own
+// db — the main db for Ali, a per-user file for an active subscriber.
+// Every self* helper reads $selfDb when it is set.
+$GLOBALS["selfUid"] = $uid;
+$GLOBALS["selfDb"] = selfDbFor($uid);
 // Edit 13: a pending-by-username admin/owner/enemy opening the
 // mini app is migrated to the real table right here, so their
 // role in THIS request is already the real one. The user is also
@@ -278,6 +283,7 @@ switch ($action) {
                 "photo_url" => $user["photo_url"] ?? "",
             ],
             "self_active" => selfIsActive($uid),
+            "self_allowed" => selfAccountIsActive($uid),
         ]);
 
     case "get_settings":
@@ -698,18 +704,18 @@ switch ($action) {
         apiOut(["ok" => moveBotToken($id, $dir)]);
 
     case "self_logout":
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfLogout($uid);
         apiOut(["ok" => true, "active" => false]);
 
     case "self_status":
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "active" => selfIsActive($uid)]);
 
     case "self_send_code":
         // Edit 27 — start the Telethon login: store the phone, the
         // Python process sends the Telegram code for it.
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $prefix = trim((string)($input["prefix"] ?? "+98"));
         if ($prefix === "" || $prefix[0] !== "+") $prefix = "+98";
         $r = selfSendCode((string)($input["phone"] ?? ""), $prefix);
@@ -719,29 +725,54 @@ switch ($action) {
     case "self_save_api":
         // Edit 28 — API ID/Hash entered in the mini app (masked).
         // Stored only; never returned back to any client.
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfSaveApi((string)($input["api_id"] ?? ""), (string)($input["api_hash"] ?? ""));
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
 
     case "self_api_status":
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "configured" => selfbotConfigured()]);
 
     case "self_login_status":
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $row = selfLoginRow();
         apiOut(["ok" => true, "state" => $row["state"] ?? "idle", "phone" => $row["phone"] ?? "", "error" => $row["error"] ?? ""]);
 
     case "self_verify_code":
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfVerifyCode((string)($input["code"] ?? ""));
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
 
     case "self_verify_password":
-        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfVerifyPassword((string)($input["password"] ?? ""));
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true]);
+
+    case "self_summary":
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        apiOut(["ok" => true, "summary" => selfSummary($uid)]);
+
+    case "self_ping":
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        selfPingRequest();
+        apiOut(["ok" => true, "ping" => selfPingRequest()]);
+
+    case "self_accounts_list":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        apiOut(["ok" => true, "accounts" => selfAccountsList()]);
+
+    case "self_accounts_add":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfAccountsAdd($input["user_id"] ?? 0, $input["days"] ?? 0);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true, "account" => $r]);
+
+    case "self_accounts_remove":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfAccountsRemove($input["user_id"] ?? 0);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
 
