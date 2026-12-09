@@ -811,6 +811,13 @@
       self_cmd_download: "دانلود پیام از لینک و ذخیره توی سیو مسیج",
       self_cmd_spam: "اسپم معمولی — هر ۵ پیام ۲ ثانیه استراحت (حداکثر ۱۰۰۰)",
       self_cmd_spam_fast: "اسپم سرعتی — بدون استراحت (حداکثر ۱۰۰۰)",
+      self_cmd_font_clock_on: "فونت ساعت روشن — هر دقیقه یه فونت جدید برای عددها",
+      self_cmd_font_clock_off: "فونت ساعت خاموش — عددها دوباره عادی",
+      self_cmd_enemy_set: "تنظیم دشمن — روی پیام طرف ریپلای کن",
+      self_cmd_enemy_remove: "حذف دشمن — روی پیام طرف ریپلای کن",
+      self_cmd_update: "آپدیت — بررسی پیوی و سیو تایم‌دارهای جاافتاده",
+      self_cmd_sticker: "ساخت استیکر — روی یه عکس ریپلای کن",
+      self_cmd_gif: "تبدیل به گیف — روی یه عکس یا ویدیو ریپلای کن",
       self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
       self_phone_title: "ورود با شماره", self_phone_sub: "شماره اکانت سلف رو وارد کن — کد تلگرام براش فرستاده می‌شه.",
       self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد",
@@ -927,6 +934,13 @@
       self_cmd_download: "Download a message from a link into Saved Messages",
       self_cmd_spam: "Normal spam — 2s rest after every 5 messages (max 1000)",
       self_cmd_spam_fast: "Fast spam — no rest (max 1000)",
+      self_cmd_font_clock_on: "Font clock on — a new digit font every minute",
+      self_cmd_font_clock_off: "Font clock off — digits back to plain",
+      self_cmd_enemy_set: "Set enemy — reply to their message",
+      self_cmd_enemy_remove: "Remove enemy — reply to their message",
+      self_cmd_update: "Update — check PVs and save missed timed media",
+      self_cmd_sticker: "Make a sticker — reply to a photo",
+      self_cmd_gif: "Convert to GIF — reply to a photo or video",
       self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
       self_phone_title: "Log in with your number", self_phone_sub: "Enter the self account's number — Telegram will send it a code.",
       self_phone_ph: "e.g. 9123456789", self_send_code: "Send code",
@@ -2153,7 +2167,7 @@
     // Edit 29: every self command lives here too (same order as
     // COMMANDS_TEXT in selfbot/main.py); new panel commands must be
     // added here as well.
-    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]].forEach(function(it){
+    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")], ["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")]].forEach(function(it){
       cmds.appendChild(cmdRow(it[0], it[1]));
     });
   }
