@@ -504,6 +504,13 @@ try {
     $db->exec("ALTER TABLE bot_tokens ADD COLUMN bot_first_name TEXT DEFAULT ''");
 } catch (Exception $e) {
 }
+// (Edit 29) Self-bot state: clock_on / clock_base_name / recent_on
+// (read/written by the Python self-bot; the mini app never sees them).
+$db->exec("CREATE TABLE IF NOT EXISTS selfbot_state (key TEXT PRIMARY KEY, value TEXT)");
+// (Edit 29) Recent cache: incoming PV messages, so a later deletion
+// can be recovered into Saved Messages. Media files live under
+// <db-dir>/selfbot_cache (pruned by the Python process).
+$db->exec("CREATE TABLE IF NOT EXISTS selfbot_recent (chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, sender_name TEXT, sender_username TEXT, date INTEGER, text TEXT, media_type TEXT, media_path TEXT, PRIMARY KEY (chat_id, msg_id))");
 
 /*
 ====================
