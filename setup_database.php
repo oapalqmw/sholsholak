@@ -511,6 +511,24 @@ $db->exec("CREATE TABLE IF NOT EXISTS selfbot_state (key TEXT PRIMARY KEY, value
 // can be recovered into Saved Messages. Media files live under
 // <db-dir>/selfbot_cache (pruned by the Python process).
 $db->exec("CREATE TABLE IF NOT EXISTS selfbot_recent (chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, sender_name TEXT, sender_username TEXT, date INTEGER, text TEXT, media_type TEXT, media_path TEXT, PRIMARY KEY (chat_id, msg_id))");
+// (Edit 33) is_ttl marks timed media (the mini app counts "تایم‌دارها").
+try {
+    $db->exec("ALTER TABLE selfbot_recent ADD COLUMN is_ttl INTEGER DEFAULT 0");
+} catch (Exception $e) {
+}
+// (Edit 33) The SELF lists: enemies and managers of the self-bot.
+// They are NOT the PHP bot's `enemies` table — Ali wants the self
+// enemies separate (the self-bot itself replies to them with the
+// saved attacker texts from enemy_texts).
+$db->exec("CREATE TABLE IF NOT EXISTS selfbot_enemies (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)");
+$db->exec("CREATE TABLE IF NOT EXISTS selfbot_managers (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)");
+// (Edit 33) Self-maker registry (main db only): the people the main
+// owner allowed to use this self-bot, with a subscription duration.
+// status: 'active' | 'expired' | 'logged_out'. The supervisor (in
+// Ali's self-bot process) runs one subprocess per active row; when
+// expires_at passes, that process logs the user out but KEEPS the
+// session, so a renewal reconnects with it.
+$db->exec("CREATE TABLE IF NOT EXISTS selfbot_accounts (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, duration_days INTEGER, expires_at INTEGER, status TEXT DEFAULT 'active', created_at INTEGER)");
 
 /*
 ====================

@@ -10,7 +10,7 @@ RUN docker-php-ext-install pdo_sqlite mbstring curl
 # Telethon (MTProto user client for the self attacker) + Pillow (the
 # self attacker converts photos to stickers/GIFs, Edit 31). One
 # purpose-built container, so --break-system-packages is fine here.
-RUN pip3 install --break-system-packages --no-cache-dir telethon pillow
+RUN pip3 install --break-system-packages --no-cache-dir telethon pillow yt-dlp
 
 WORKDIR /app
 

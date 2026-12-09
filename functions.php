@@ -3401,9 +3401,77 @@ function moveBotToken($id, $dir)
 // Edit 26 — self attacker account: the mini app user's own Telegram
 // identity (no phone/code — Telegram already authenticated him in
 // the mini app). One row per user; activation is per-account.
-function selfIsActive($uid)
+// ---- Edit 33: self-maker routing ----
+// The self-bot state lives in the MAIN db for Ali, and in a per-user
+// db file (<db-dir>/selfbot_<uid>.db) for each subscriber the main
+// owner allowed. api.php sets $selfDb (and $selfUid) right after auth;
+// every self* helper below reads $selfDb when it is set and falls
+// back to the main $db (so the e2e tests, which call them directly,
+// keep working). A subscriber's API creds come ONLY from their own
+// self_login row — never from Ali's Railway env vars.
+function selfUserDbPath($uid)
+{
+    $dir = dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db"));
+    return $dir . "/selfbot_" . (int)$uid . ".db";
+}
+function ensureSelfbotSchema($pdo)
+{
+    $pdo->exec("CREATE TABLE IF NOT EXISTS self_accounts(user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, activated_at INTEGER, session_string TEXT DEFAULT '')");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_status(id INTEGER PRIMARY KEY, last_beat INTEGER)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_recent(chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, sender_name TEXT, sender_username TEXT, date INTEGER, text TEXT, media_type TEXT, media_path TEXT, is_ttl INTEGER DEFAULT 0, PRIMARY KEY (chat_id, msg_id))");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_enemies(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_managers(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)");
+}
+function selfDbFor($uid)
 {
     global $db;
+    if ((int)$uid === (int)OWNER_ID) {
+        return $db;
+    }
+    $row = selfAccountRow((int)$uid);
+    if (!$row || ($row["status"] ?? "") !== "active") {
+        return null;
+    }
+    try {
+        $pdo = new PDO("sqlite:" . selfUserDbPath($uid));
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        ensureSelfbotSchema($pdo);
+        return $pdo;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+function selfAccountRow($uid)
+{
+    global $db;
+    try {
+        $stmt = $db->prepare("SELECT * FROM selfbot_accounts WHERE user_id = ?");
+        $stmt->execute([(int)$uid]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+function selfAccountIsActive($uid)
+{
+    if ((int)$uid === (int)OWNER_ID) {
+        return true;
+    }
+    $row = selfAccountRow($uid);
+    return $row && ($row["status"] ?? "") === "active";
+}
+function selfDb()
+{
+    global $selfDb, $db;
+    return $selfDb ?? $db;
+}
+
+function selfIsActive($uid)
+{
+    $db = selfDb();
     try {
         $stmt = $db->prepare("SELECT user_id FROM self_accounts WHERE user_id = ?");
         $stmt->execute([(int)$uid]);
@@ -3414,7 +3482,7 @@ function selfIsActive($uid)
 }
 function selfLogout($uid)
 {
-    global $db;
+    $db = selfDb();
     try {
         $stmt = $db->prepare("DELETE FROM self_accounts WHERE user_id = ?");
         $stmt->execute([(int)$uid]);
@@ -3455,7 +3523,7 @@ function normalizePhone($raw, $prefix = "+98")
 }
 function selfLoginRow()
 {
-    global $db;
+    $db = selfDb();
     try {
         $stmt = $db->query("SELECT * FROM self_login WHERE id = 1");
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -3470,7 +3538,7 @@ function selfLoginSet($state, $fields = [])
     // columns in its own VALUES list, so on a FRESH row every field
     // (e.g. the phone) was silently dropped and the login failed with
     // "invalid number". Ensure the row, then UPDATE it.
-    global $db;
+    $db = selfDb();
     try {
         $db->prepare("INSERT OR IGNORE INTO self_login (id, state, updated_at) VALUES (1, 'idle', ?)")->execute([time()]);
         $cols = ["state = ?"];
@@ -3491,10 +3559,15 @@ function selfLoginSet($state, $fields = [])
 // values Ali entered in the mini app (masked inputs) in self_login.
 function selfbotApiCreds()
 {
-    $envId = getenv("TELETHON_API_ID");
-    $envHash = getenv("TELETHON_API_HASH");
-    if ($envId !== false && $envId !== "" && $envHash !== false && $envHash !== "") {
-        return [(string)$envId, (string)$envHash];
+    // A subscriber's process must use THEIR OWN API creds (from their
+    // mini-app entry), never Ali's Railway env vars.
+    $isSub = !empty($GLOBALS["selfUid"]) && (int)$GLOBALS["selfUid"] !== (int)OWNER_ID;
+    if (!$isSub) {
+        $envId = getenv("TELETHON_API_ID");
+        $envHash = getenv("TELETHON_API_HASH");
+        if ($envId !== false && $envId !== "" && $envHash !== false && $envHash !== "") {
+            return [(string)$envId, (string)$envHash];
+        }
     }
     $row = selfLoginRow();
     return [(string)($row["api_id"] ?? ""), (string)($row["api_hash"] ?? "")];
@@ -3520,7 +3593,7 @@ function selfSaveApi($apiId, $apiHash)
 }
 function selfbotAlive()
 {
-    global $db;
+    $db = selfDb();
     try {
         $beat = (int)$db->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetchColumn();
         return $beat > 0 && (time() - $beat) < 120;
@@ -3531,7 +3604,7 @@ function selfbotAlive()
 function selfSendCode($rawPhone, $prefix = "+98")
 {
     try {
-        global $db;
+        $db = selfDb();
         $n = (int)$db->query("SELECT COUNT(*) FROM self_accounts WHERE session_string != '' AND session_string IS NOT NULL")->fetchColumn();
         if ($n > 0) {
             return ["ok" => false, "error" => "اکانت همین الان وارد شده — اول خروج از حساب رو بزن."];
@@ -3574,6 +3647,158 @@ function selfVerifyPassword($password)
         return ["ok" => false, "error" => "این مرحله لازم نیست."];
     }
     selfLoginSet("verifying_password", ["password" => (string)$password]);
+    return ["ok" => true];
+}
+
+// ---- Edit 33: self summary (the account-page neon boxes) + the
+// self-maker accounts the main owner manages ----
+function selfSummary($uid)
+{
+    $db = selfDb();
+    $out = [
+        "enemies" => ["count" => 0, "names" => []],
+        "managers" => ["count" => 0, "names" => []],
+        "timed" => ["count" => 0, "latest" => ""],
+        "ping" => ["ms" => null, "at" => 0],
+        "subscription" => ["type" => "unlimited", "days" => null, "expires_at" => null],
+    ];
+    try {
+        $rows = $db->query("SELECT first_name, username FROM selfbot_enemies ORDER BY added_at ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $out["enemies"]["count"] = count($rows);
+        foreach ($rows as $r) {
+            $out["enemies"]["names"][] = trim(($r["first_name"] ?? "") . (!empty($r["username"]) ? " (@" . $r["username"] . ")" : ""));
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $rows = $db->query("SELECT first_name, username FROM selfbot_managers ORDER BY added_at ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $out["managers"]["count"] = count($rows);
+        foreach ($rows as $r) {
+            $out["managers"]["names"][] = trim(($r["first_name"] ?? "") . (!empty($r["username"]) ? " (@" . $r["username"] . ")" : ""));
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $out["timed"]["count"] = (int)$db->query("SELECT COUNT(*) FROM selfbot_recent WHERE is_ttl = 1")->fetchColumn();
+        $r = $db->query("SELECT sender_name, sender_username FROM selfbot_recent WHERE is_ttl = 1 ORDER BY date DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if ($r) {
+            $out["timed"]["latest"] = trim(($r["sender_name"] ?? "") . (!empty($r["sender_username"]) ? " (@" . $r["sender_username"] . ")" : ""));
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $ms = $db->query("SELECT value FROM selfbot_state WHERE key = 'last_ping_ms'")->fetchColumn();
+        $at = $db->query("SELECT value FROM selfbot_state WHERE key = 'last_ping_at'")->fetchColumn();
+        $out["ping"]["ms"] = ($ms === false || $ms === null) ? null : (int)$ms;
+        $out["ping"]["at"] = ($at === false || $at === null) ? 0 : (int)$at;
+    } catch (Exception $e) {
+    }
+    if ((int)$uid !== (int)OWNER_ID) {
+        $row = selfAccountRow($uid);
+        if ($row) {
+            $out["subscription"] = [
+                "type" => "limited",
+                "days" => (int)($row["duration_days"] ?? 0),
+                "expires_at" => (int)($row["expires_at"] ?? 0),
+            ];
+        }
+    }
+    return $out;
+}
+function selfPingRequest()
+{
+    $db = selfDb();
+    try {
+        $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('ping_requested_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([(string)time()]);
+    } catch (Exception $e) {
+    }
+    $ms = null;
+    $at = 0;
+    try {
+        $ms = $db->query("SELECT value FROM selfbot_state WHERE key = 'last_ping_ms'")->fetchColumn();
+        $at = $db->query("SELECT value FROM selfbot_state WHERE key = 'last_ping_at'")->fetchColumn();
+    } catch (Exception $e) {
+    }
+    return [
+        "ms" => ($ms === false || $ms === null) ? null : (int)$ms,
+        "at" => ($at === false || $at === null) ? 0 : (int)$at,
+    ];
+}
+function selfAccountsList()
+{
+    global $db;
+    try {
+        $rows = $db->query("SELECT * FROM selfbot_accounts ORDER BY created_at ASC")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return [];
+    }
+    $out = [];
+    foreach ($rows as $r) {
+        $uid = (int)$r["user_id"];
+        $alive = false;
+        $path = selfUserDbPath($uid);
+        if (file_exists($path)) {
+            try {
+                $pdo = new PDO("sqlite:" . $path);
+                $beat = (int)$pdo->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetchColumn();
+                $alive = $beat > 0 && (time() - $beat) < 120;
+            } catch (Exception $e) {
+            }
+        }
+        $out[] = [
+            "user_id" => $uid,
+            "username" => $r["username"] ?? "",
+            "first_name" => $r["first_name"] ?? "",
+            "duration_days" => (int)($r["duration_days"] ?? 0),
+            "expires_at" => (int)($r["expires_at"] ?? 0),
+            "status" => $r["status"] ?? "active",
+            "alive" => $alive,
+        ];
+    }
+    return $out;
+}
+function selfAccountsAdd($userId, $days)
+{
+    global $db;
+    $userId = (int)$userId;
+    $days = (int)$days;
+    if ($userId <= 0) {
+        return ["ok" => false, "error" => "آیدی درست نیست — آیدی عددی تلگرام رو بده."];
+    }
+    if ($days < 1 || $days > 365) {
+        return ["ok" => false, "error" => "مدت زمان باید بین ۱ تا ۳۶۵ روز باشه."];
+    }
+    if ($userId === (int)OWNER_ID) {
+        return ["ok" => false, "error" => "این آیدی خودِ اونر اصلیه."];
+    }
+    $firstName = "";
+    $username = "";
+    $chat = bot("getChat", ["chat_id" => $userId]);
+    if (!empty($chat["ok"]) && !empty($chat["result"])) {
+        $firstName = (string)($chat["result"]["first_name"] ?? "");
+        $username = (string)($chat["result"]["username"] ?? "");
+    }
+    $now = time();
+    try {
+        $db->prepare(
+            "INSERT INTO selfbot_accounts (user_id, username, first_name, duration_days, expires_at, status, created_at) "
+            . "VALUES (?, ?, ?, ?, ?, 'active', ?) "
+            . "ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name, "
+            . "duration_days = excluded.duration_days, expires_at = excluded.expires_at, status = 'active'"
+        )->execute([$userId, $username, $firstName, $days, $now + $days * 86400, $now]);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "ذخیره نشد — " . $e->getMessage()];
+    }
+    return ["ok" => true, "user_id" => $userId, "username" => $username, "first_name" => $firstName, "expires_at" => $now + $days * 86400];
+}
+function selfAccountsRemove($userId)
+{
+    global $db;
+    try {
+        $db->prepare("DELETE FROM selfbot_accounts WHERE user_id = ?")->execute([(int)$userId]);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "حذف نشد."];
+    }
     return ["ok" => true];
 }
 
