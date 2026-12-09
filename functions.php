@@ -3557,17 +3557,46 @@ function selfLoginSet($state, $fields = [])
 }
 // Edit 28 — Telethon API creds: Railway env vars win; otherwise the
 // values Ali entered in the mini app (masked inputs) in self_login.
+// Edit 34 — shared pair: a subscriber who never entered their own
+// pair uses ALI'S pair (Railway env vars, then Ali's stored row) as
+// the default, so they only enter their phone number and get the
+// code — the self fetches the api id/hash itself. Their own pair,
+// if they entered one, still wins.
+function aliStoredApiCreds()
+{
+    // Ali's own pair from the MAIN db's self_login row (not the
+    // caller's per-user db).
+    try {
+        $db = $GLOBALS["db"] ?? null;
+        if (!$db) return ["", ""];
+        $row = $db->query("SELECT api_id, api_hash FROM self_login WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+        return [(string)($row["api_id"] ?? ""), (string)($row["api_hash"] ?? "")];
+    } catch (Exception $e) {
+        return ["", ""];
+    }
+}
 function selfbotApiCreds()
 {
-    // A subscriber's process must use THEIR OWN API creds (from their
-    // mini-app entry), never Ali's Railway env vars.
     $isSub = !empty($GLOBALS["selfUid"]) && (int)$GLOBALS["selfUid"] !== (int)OWNER_ID;
-    if (!$isSub) {
+    if ($isSub) {
+        $row = selfLoginRow();  // the subscriber's own db
+        $ownId = (string)($row["api_id"] ?? "");
+        $ownHash = (string)($row["api_hash"] ?? "");
+        if ($ownId !== "" && $ownHash !== "") {
+            return [$ownId, $ownHash];
+        }
+        // No own pair — fall back to Ali's shared pair.
         $envId = getenv("TELETHON_API_ID");
         $envHash = getenv("TELETHON_API_HASH");
         if ($envId !== false && $envId !== "" && $envHash !== false && $envHash !== "") {
             return [(string)$envId, (string)$envHash];
         }
+        return aliStoredApiCreds();
+    }
+    $envId = getenv("TELETHON_API_ID");
+    $envHash = getenv("TELETHON_API_HASH");
+    if ($envId !== false && $envId !== "" && $envHash !== false && $envHash !== "") {
+        return [(string)$envId, (string)$envHash];
     }
     $row = selfLoginRow();
     return [(string)($row["api_id"] ?? ""), (string)($row["api_hash"] ?? "")];
