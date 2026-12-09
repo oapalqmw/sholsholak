@@ -691,11 +691,15 @@ def fetch_railway_trial():
     1010) rejects plain urllib requests from datacenter IPs with
     HTTP 403 — the token is fine, the request never reaches the
     API. A browser User-Agent + a couple of retries get past it
-    (the block is intermittent per request). The query goes
-    through me.workspace (a bare `workspace` without an id and
-    `me.workspaces` are not reliable paths for an account token).
-    GraphQL errors in a 200 payload are logged instead of being
-    silently swallowed."""
+    (the block is intermittent per request). The query path is
+    two steps: `apiToken { workspaces { id name } }` lists the
+    token's workspaces, then `workspace(workspaceId: ...)` reads
+    the customer. `me { workspace }` and `me { workspaces }` are
+    NOT valid paths for an account token (the API answers them
+    with HTTP 400), and a bare `workspace` without an id returns
+    null. GraphQL errors in a 200 payload are logged instead of
+    being silently swallowed, and the body of an HTTP error is
+    logged too, so a bad query is diagnosable from the logs."""
     token = os.environ.get("RAILWAY_API_TOKEN", "") or ""
     if not token:
         return None
@@ -713,16 +717,53 @@ def fetch_railway_trial():
             "Chrome/120.0.0.0 Safari/537.36"
         ),
     }
-    queries = [
-        "query { me { workspace { " + fields + " } } }",
-        "query { workspace { " + fields + " } }",
-        "query { me { workspaces { edges { node { " + fields + " } } } } }",
-    ]
+    # Step 1 — list the token's workspaces.
+    ws_ids = []
     for host in ("backboard.railway.com", "backboard.railway.app"):
-        for query in queries:
+        for attempt in range(3):
+            try:
+                body = json.dumps(
+                    {"query": "query { apiToken { workspaces { id name } } }"}
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://%s/graphql/v2" % host,
+                    data=body,
+                    headers=headers,
+                )
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    payload = json.loads(r.read().decode("utf-8", "replace"))
+                data = (payload or {}).get("data") or {}
+                errs = (payload or {}).get("errors")
+                if errs:
+                    log("railway trial: GraphQL errors:", str(errs)[:300])
+                for ws in ((data.get("apiToken") or {}).get("workspaces") or []):
+                    wid = (ws or {}).get("id")
+                    if wid:
+                        ws_ids.append(wid)
+                # Got an answer (even an empty list) — no retry.
+                break
+            except urllib.error.HTTPError as e:
+                _log_http_error(host, e)
+                if e.code != 403 or attempt >= 2:
+                    break
+                time.sleep(2)
+            except Exception as e:
+                log("railway trial fetch failed (%s):" % host, e)
+                break
+        if ws_ids:
+            break
+    if not ws_ids:
+        return None
+    # Step 2 — the trial/customer info lives on the workspace.
+    for wid in ws_ids:
+        for host in ("backboard.railway.com", "backboard.railway.app"):
             for attempt in range(3):
                 try:
-                    body = json.dumps({"query": query}).encode("utf-8")
+                    q = (
+                        'query { workspace(workspaceId: "%s") { %s } }'
+                        % (wid, fields)
+                    )
+                    body = json.dumps({"query": q}).encode("utf-8")
                     req = urllib.request.Request(
                         "https://%s/graphql/v2" % host,
                         data=body,
@@ -734,28 +775,12 @@ def fetch_railway_trial():
                     errs = (payload or {}).get("errors")
                     if errs:
                         log("railway trial: GraphQL errors:", str(errs)[:300])
-                    cust = None
-                    me = data.get("me") or {}
-                    ws = me.get("workspace") or data.get("workspace") or {}
-                    if ws.get("customer"):
-                        cust = ws["customer"]
-                    else:
-                        edges = ((me.get("workspaces") or {}).get("edges") or [])
-                        for edge in edges:
-                            node = (edge or {}).get("node") or {}
-                            if node.get("customer"):
-                                cust = node["customer"]
-                                break
+                    cust = ((data.get("workspace") or {}).get("customer")) or None
                     if cust:
                         return cust
-                    # No customer in the payload — the query shape
-                    # is wrong for this token; no point retrying it.
                     break
                 except urllib.error.HTTPError as e:
-                    log("railway trial fetch failed (%s): HTTP %s" % (host, e.code))
-                    # The Cloudflare edge block is intermittent:
-                    # retry a 403 a couple of times, fail fast on
-                    # anything else.
+                    _log_http_error(host, e)
                     if e.code != 403 or attempt >= 2:
                         break
                     time.sleep(2)
@@ -763,6 +788,20 @@ def fetch_railway_trial():
                     log("railway trial fetch failed (%s):" % host, e)
                     break
     return None
+
+
+def _log_http_error(host, e):
+    """Log an HTTPError from the Railway API with its response
+    body (truncated) — a 400 body names the exact GraphQL problem,
+    which a bare status code never does."""
+    try:
+        body = e.read().decode("utf-8", "replace")[:300]
+    except Exception:
+        body = ""
+    if body:
+        log("railway trial fetch failed (%s): HTTP %s: %s" % (host, e.code, body))
+    else:
+        log("railway trial fetch failed (%s): HTTP %s" % (host, e.code))
 
 
 def download_media_link(url, out_path):
