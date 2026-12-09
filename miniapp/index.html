@@ -803,8 +803,12 @@
       self_active_lbl: "وارد شده ✓", self_login_loading: "در حال ورود به اکانت...",
       self_logout: "خروج از حساب", self_refresh: "بروزرسانی",
       self_cmds_title: "دستورات سلف اتکر",
-      self_cmd_panel: "نمایش دستورات (متن کپی‌شونده)", self_cmd_ping: "بررسی آنلاین بودن اتکر",
+      self_cmd_panel: "نمایش دستورات (متن کپی‌شونده)", self_cmd_guide: "راهنمای دستورات",
+      self_cmd_ping: "پینگ سلف (عدد، به میلی‌ثانیه)",
       self_cmd_install: "اد کردن اتکرها به‌عنوان ادمین گروه",
+      self_cmd_clock_on: "روشن کردن ساعت تهران کنار اسم اکانت", self_cmd_clock_off: "خاموش کردن ساعت کنار اسم",
+      self_cmd_recent_on: "روشن کردن ریسنت (ذخیره پیام‌های پاک‌شده پیوی)", self_cmd_recent_off: "خاموش کردن ریسنت",
+      self_cmd_download: "دانلود پیام از لینک و ذخیره توی سیو مسیج",
       self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
       self_phone_title: "ورود با شماره", self_phone_sub: "شماره اکانت سلف رو وارد کن — کد تلگرام براش فرستاده می‌شه.",
       self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد",
@@ -913,8 +917,12 @@
       self_active_lbl: "Logged in ✓", self_login_loading: "Logging into your account...",
       self_logout: "Log out", self_refresh: "Refresh",
       self_cmds_title: "Self attacker commands",
-      self_cmd_panel: "Show the commands (copyable text)", self_cmd_ping: "Check the attacker is online",
+      self_cmd_panel: "Show the commands (copyable text)", self_cmd_guide: "Command guide",
+      self_cmd_ping: "Self ping (number, in ms)",
       self_cmd_install: "Add the attackers as group admins",
+      self_cmd_clock_on: "Turn on the Tehran clock next to the account name", self_cmd_clock_off: "Turn off the clock",
+      self_cmd_recent_on: "Turn on recent (save deleted PV messages)", self_cmd_recent_off: "Turn off recent",
+      self_cmd_download: "Download a message from a link into Saved Messages",
       self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
       self_phone_title: "Log in with your number", self_phone_sub: "Enter the self account's number — Telegram will send it a code.",
       self_phone_ph: "e.g. 9123456789", self_send_code: "Send code",
@@ -2138,7 +2146,10 @@
     $("selfCmdsTitle").textContent = t("self_cmds_title");
     var cmds = $("selfCmds");
     cmds.innerHTML = "";
-    [["پنل", t("self_cmd_panel")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]].forEach(function(it){
+    // Edit 29: every self command lives here too (same order as
+    // COMMANDS_TEXT in selfbot/main.py); new panel commands must be
+    // added here as well.
+    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")]].forEach(function(it){
       cmds.appendChild(cmdRow(it[0], it[1]));
     });
   }
