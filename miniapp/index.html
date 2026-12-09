@@ -809,6 +809,8 @@
       self_cmd_clock_on: "روشن کردن ساعت تهران کنار اسم اکانت", self_cmd_clock_off: "خاموش کردن ساعت کنار اسم",
       self_cmd_recent_on: "روشن کردن ریسنت (ذخیره پیام‌های پاک‌شده پیوی)", self_cmd_recent_off: "خاموش کردن ریسنت",
       self_cmd_download: "دانلود پیام از لینک و ذخیره توی سیو مسیج",
+      self_cmd_spam: "اسپم معمولی — هر ۵ پیام ۲ ثانیه استراحت (حداکثر ۱۰۰۰)",
+      self_cmd_spam_fast: "اسپم سرعتی — بدون استراحت (حداکثر ۱۰۰۰)",
       self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
       self_phone_title: "ورود با شماره", self_phone_sub: "شماره اکانت سلف رو وارد کن — کد تلگرام براش فرستاده می‌شه.",
       self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد",
@@ -923,6 +925,8 @@
       self_cmd_clock_on: "Turn on the Tehran clock next to the account name", self_cmd_clock_off: "Turn off the clock",
       self_cmd_recent_on: "Turn on recent (save deleted PV messages)", self_cmd_recent_off: "Turn off recent",
       self_cmd_download: "Download a message from a link into Saved Messages",
+      self_cmd_spam: "Normal spam — 2s rest after every 5 messages (max 1000)",
+      self_cmd_spam_fast: "Fast spam — no rest (max 1000)",
       self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
       self_phone_title: "Log in with your number", self_phone_sub: "Enter the self account's number — Telegram will send it a code.",
       self_phone_ph: "e.g. 9123456789", self_send_code: "Send code",
@@ -2149,7 +2153,7 @@
     // Edit 29: every self command lives here too (same order as
     // COMMANDS_TEXT in selfbot/main.py); new panel commands must be
     // added here as well.
-    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")]].forEach(function(it){
+    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]].forEach(function(it){
       cmds.appendChild(cmdRow(it[0], it[1]));
     });
   }
