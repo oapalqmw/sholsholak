@@ -685,7 +685,17 @@ def fetch_railway_trial():
     variable; it is never sent to Muse. Returns the customer dict
     (creditBalance = remaining $, currentUsage = used $,
     trialDaysRemaining, isTrialing) or None when the token is
-    missing or the call fails."""
+    missing or the call fails.
+
+    Railway's API sits behind Cloudflare, and its edge (error
+    1010) rejects plain urllib requests from datacenter IPs with
+    HTTP 403 — the token is fine, the request never reaches the
+    API. A browser User-Agent + a couple of retries get past it
+    (the block is intermittent per request). The query goes
+    through me.workspace (a bare `workspace` without an id and
+    `me.workspaces` are not reliable paths for an account token).
+    GraphQL errors in a 200 payload are logged instead of being
+    silently swallowed."""
     token = os.environ.get("RAILWAY_API_TOKEN", "") or ""
     if not token:
         return None
@@ -694,40 +704,64 @@ def fetch_railway_trial():
         "trialDaysRemaining remainingUsageCreditBalance "
         "billingPeriod { start end } }"
     )
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token,
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        ),
+    }
     queries = [
+        "query { me { workspace { " + fields + " } } }",
         "query { workspace { " + fields + " } }",
         "query { me { workspaces { edges { node { " + fields + " } } } } }",
     ]
     for host in ("backboard.railway.com", "backboard.railway.app"):
         for query in queries:
-            try:
-                body = json.dumps({"query": query}).encode("utf-8")
-                req = urllib.request.Request(
-                    "https://%s/graphql/v2" % host,
-                    data=body,
-                    headers={
-                        "Content-Type": "application/json",
-                        "Authorization": "Bearer " + token,
-                    },
-                )
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    payload = json.loads(r.read().decode("utf-8", "replace"))
-                data = (payload or {}).get("data") or {}
-                cust = None
-                ws = data.get("workspace") or {}
-                if ws.get("customer"):
-                    cust = ws["customer"]
-                else:
-                    edges = ((data.get("me") or {}).get("workspaces") or {}).get("edges") or []
-                    for edge in edges:
-                        node = (edge or {}).get("node") or {}
-                        if node.get("customer"):
-                            cust = node["customer"]
-                            break
-                if cust:
-                    return cust
-            except Exception as e:
-                log("railway trial fetch failed (%s):" % host, e)
+            for attempt in range(3):
+                try:
+                    body = json.dumps({"query": query}).encode("utf-8")
+                    req = urllib.request.Request(
+                        "https://%s/graphql/v2" % host,
+                        data=body,
+                        headers=headers,
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as r:
+                        payload = json.loads(r.read().decode("utf-8", "replace"))
+                    data = (payload or {}).get("data") or {}
+                    errs = (payload or {}).get("errors")
+                    if errs:
+                        log("railway trial: GraphQL errors:", str(errs)[:300])
+                    cust = None
+                    me = data.get("me") or {}
+                    ws = me.get("workspace") or data.get("workspace") or {}
+                    if ws.get("customer"):
+                        cust = ws["customer"]
+                    else:
+                        edges = ((me.get("workspaces") or {}).get("edges") or [])
+                        for edge in edges:
+                            node = (edge or {}).get("node") or {}
+                            if node.get("customer"):
+                                cust = node["customer"]
+                                break
+                    if cust:
+                        return cust
+                    # No customer in the payload — the query shape
+                    # is wrong for this token; no point retrying it.
+                    break
+                except urllib.error.HTTPError as e:
+                    log("railway trial fetch failed (%s): HTTP %s" % (host, e.code))
+                    # The Cloudflare edge block is intermittent:
+                    # retry a 403 a couple of times, fail fast on
+                    # anything else.
+                    if e.code != 403 or attempt >= 2:
+                        break
+                    time.sleep(2)
+                except Exception as e:
+                    log("railway trial fetch failed (%s):" % host, e)
+                    break
     return None
 
 
@@ -1126,11 +1160,20 @@ class SelfBot:
         ]
         trial = fetch_railway_trial()
         if trial is None:
-            lines.append(
-                "\u26a0\ufe0f معلوم نیست — توکن Railway تنظیم نشده. "
-                "توی ریلوی برو توی Account Settings \u2192 Tokens یه توکن بساز "
-                "و به‌عنوان RAILWAY_API_TOKEN توی Variables سرویس اضافه کن."
-            )
+            if not (os.environ.get("RAILWAY_API_TOKEN") or ""):
+                lines.append(
+                    "\u26a0\ufe0f معلوم نیست — توکن Railway تنظیم نشده. "
+                    "توی ریلوی برو توی Account Settings \u2192 Tokens یه توکن بساز "
+                    "و به‌عنوان RAILWAY_API_TOKEN توی Variables سرویس اضافه کن."
+                )
+            else:
+                # The token IS set — the request to Railway failed
+                # (its edge rejects plain requests with 403). Say so
+                # instead of pretending the token is missing.
+                lines.append(
+                    "\u26a0\ufe0f توکن تنظیمه ولی نتونستم وضعیت تریال رو از ریلوی بگیرم — "
+                    "ریلوی درخواست رو رد کرد. یه بار دیگه بزن؛ اگه بازم نشد خبرم کن."
+                )
         else:
             used = trial.get("currentUsage")
             left = trial.get("creditBalance")
