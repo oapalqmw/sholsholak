@@ -55,6 +55,8 @@ from util import (  # noqa: E402
     parse_install_command,
     parse_message_link,
     parse_recent_command,
+    parse_spam_command,
+    seconds_until_next_minute,
     strip_clock_suffix,
     tehran_hhmm,
     tehran_stamp,
@@ -81,7 +83,8 @@ if not os.path.exists(DB_PATH):
 MAIN_BOT_ID = 9165375223  # teror6449bot — the "اتکر اصلی" (same as config.php BOT_ID)
 POLL_SECONDS = 5
 HEARTBEAT_SECONDS = 30
-CLOCK_SECONDS = 60  # the name clock ticks once a minute
+SPAM_BATCH = 5  # normal spam rests 2s after every 5 messages
+SPAM_REST_SECONDS = 2.0
 CACHE_MAX_ROWS = 500  # recent cache: at most 500 messages / 7 days
 CACHE_MAX_AGE = 7 * 24 * 3600
 MEDIA_MAX_BYTES = 50 * 1024 * 1024  # skip downloading media bigger than this
@@ -299,6 +302,29 @@ def get_cached(chat_id, msg_id):
         return None
 
 
+def get_cached_any(msg_id):
+    """Most recent cached row with this message id, any chat.
+
+    Edit 30 — the bug that broke recent: Telegram's
+    updateDeleteMessages (private chats) carries NO peer, so
+    Telethon's MessageDeleted event has chat_id=None there. The old
+    code looked the row up by (None, msg_id) and always missed it.
+    Message ids are per-chat, so two chats can share one id; the
+    most recent row is the best guess and the cache is small."""
+    try:
+        ensure_recent_table()
+        with db() as c:
+            r = c.execute(
+                "SELECT * FROM selfbot_recent WHERE msg_id = ? "
+                "ORDER BY date DESC LIMIT 1",
+                (int(msg_id),),
+            ).fetchone()
+            return dict(r) if r else None
+    except Exception as e:
+        log("recent any-read failed:", e)
+        return None
+
+
 def delete_cached(chat_id, msg_id, remove_file=True):
     row = get_cached(chat_id, msg_id)
     try:
@@ -363,7 +389,6 @@ MAIN_RIGHTS = ChatAdminRights(
     anonymous=False,
     manage_call=True,
     other=True,
-    manage_topics=True,
 )
 # Relay attackers: admin, but only the message right — no management.
 RELAY_RIGHTS = ChatAdminRights(post_messages=True)
@@ -381,7 +406,29 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور چهارم =</b> <code>نصب اتکرها</code> <b>[N]</b>\n"
     + SEP + "\n<b>دستور پنجم =</b> <code>ساعت روشن</code> <b>/</b> <code>ساعت خاموش</code>\n"
     + SEP + "\n<b>دستور ششم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
-    + SEP + "\n<b>دستور هفتم =</b> <code>دانلود</code> <b>[لینک]</b>"
+    + SEP + "\n<b>دستور هفتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
+    + SEP + "\n<b>دستور هشتم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>"
+)
+
+# Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
+GUIDE_TEXT = (
+    "<b>راهنمای سلف اتکر:</b>\n\n"
+    "<b>۱. پنل</b>\n"
+    "<code>پنل</code> — لیست دستورات رو نشون می‌ده (همین پنل).\n\n"
+    "<b>۲. راهنما</b>\n"
+    "<code>راهنما</code> — همین توضیحات رو نشون می‌ده.\n\n"
+    "<b>۳. پینگ</b>\n"
+    "<code>پینگ</code> — پینگ سلف رو به میلی‌ثانیه نشون می‌ده.\n\n"
+    "<b>۴. نصب اتکرها</b>\n"
+    "<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.\n\n"
+    "<b>۵. ساعت</b>\n"
+    "<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n\n"
+    "<b>۶. ریسنت</b>\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، عکس تایم‌دار، ویس) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه.\n\n"
+    "<b>۷. دانلود</b>\n"
+    "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
+    "<b>۸. اسپم</b>\n"
+    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه."
 )
 
 WELCOME_TEXT = (
@@ -474,8 +521,11 @@ class SelfBot:
         text = (msg.text or "").strip()
         if not text:
             return
-        if is_panel_command(text) or is_guide_command(text):
+        if is_panel_command(text):
             await self._reply(event, COMMANDS_TEXT)
+            return
+        if is_guide_command(text):
+            await self._reply(event, GUIDE_TEXT)
             return
         if is_ping_command(text):
             await self.reply_ping(event)
@@ -496,6 +546,16 @@ class SelfBot:
         if ok:
             asyncio.create_task(self.download_message(link, event))
             return
+        ok, fast, n, body = parse_spam_command(text)
+        if ok:
+            asyncio.create_task(self.spam_messages(n, body, fast, event))
+            return
+        if text.startswith("اسپم"):
+            await self._reply(
+                event,
+                "<b>❌ اسپم درست نیست</b> — مثال: <code>اسپم 10 سلام</code> یا <code>اسپم سرعتی 10 سلام</code> (حداکثر ۱۰۰۰).",
+            )
+            return
         # Not a command — ignore (also covers our own replies, which
         # are outgoing too but never match a command exactly).
 
@@ -509,21 +569,55 @@ class SelfBot:
         except Exception as e:
             log("ping edit failed:", e)
 
+    async def resolve_install_group(self, event):
+        """The group to install into: the chat the command was typed
+        in (when it is a group), else the scheduler's set group.
+        Edit 30 — the old code always used the stored group, so a
+        stale/wrong stored group made the promote fail with
+        'you are not an admin' even in groups Ali owns."""
+        chat_id = getattr(event, "chat_id", None)
+        if chat_id and int(chat_id) < 0:
+            return int(chat_id)
+        group, _relays = get_group_and_relays()
+        return int(group) if group else 0
+
     async def install_attackers(self, n, event):
-        group, relays = get_group_and_relays()
+        group = await self.resolve_install_group(event)
         if not group:
             await self._reply(
                 event,
-                "<b>❌ گروه ست نشده</b> — اول .پنل رو توی گروه بزن تا گروه شناخته بشه.",
+                "<b>❌ گروه مشخص نیست</b> — دستور رو توی گروه بزن، یا اول .پنل رو توی گروه بزن تا گروه شناخته بشه.",
             )
             return
+        # Prove Ali can promote here BEFORE touching any bot: a
+        # wrong group used to surface as 'you are not an admin'.
+        try:
+            perms = await self.client.get_permissions(group, self.me)
+        except UserNotParticipantError:
+            await self._reply(event, "<b>❌ توی این گروه نیستی</b> — اول خودت وارد گروه شو.")
+            return
+        except Exception as e:
+            log("install permission check failed:", e)
+            perms = None
+        if perms is not None and not (getattr(perms, "is_admin", False)
+                                      or getattr(perms, "is_creator", False)):
+            await self._reply(
+                event,
+                "<b>❌ توی این گروه ادمین نیستی</b> — برای نصب اتکرها باید ادمین گروه باشی.",
+            )
+            return
+        _group, relays = get_group_and_relays()
+        try:
+            title = (await self.client.get_entity(group)).title or str(group)
+        except Exception:
+            title = str(group)
         targets = [(MAIN_BOT_ID, MAIN_RIGHTS, "اتکر اصلی", True)]
         chosen = relays if n is None else relays[:n]
         for bot_id in chosen:
             targets.append((bot_id, RELAY_RIGHTS, "اتکر", False))
         await self._reply(
             event,
-            "<b>⏳ نصب اتکرها شروع شد</b> — %d اتکر با فاصله ۳ ثانیه ادمین می‌شن..." % len(targets),
+            "<b>⏳ نصب اتکرها شروع شد</b> — %d اتکر توی «%s» با فاصله ۳ ثانیه ادمین می‌شن..." % (len(targets), title),
         )
         results = []
         for bot_id, rights, rank, is_main in targets:
@@ -543,6 +637,20 @@ class SelfBot:
                 results.append("❌ %s — %s" % (label, str(e)[:100]))
             await asyncio.sleep(self.install_gap)
         await self._reply(event, "<b>نصب اتکرها تموم شد:</b>\n" + "\n".join(results))
+
+    async def clock_loop(self):
+        """Edit 30 — the old 60s loop ticked at a random phase inside
+        the minute, so the name changed 20-30s late. This loop sleeps
+        until the next whole minute and only then ticks, so the name
+        changes right as the minute rolls over (plus the API call)."""
+        while True:
+            try:
+                await asyncio.sleep(seconds_until_next_minute())
+                await self.clock_tick()
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                log("clock loop error:", e)
 
     # ----- clock: Tehran time next to the account name -----
     async def set_clock(self, on, event):
@@ -603,6 +711,10 @@ class SelfBot:
         doc = getattr(media, "document", None)
         if getattr(media, "photo", None) is not None:
             return "ttl_photo" if getattr(media, "ttl_seconds", None) else "photo"
+        if doc is None:
+            # e.g. a link preview (MessageMediaWebPage) — nothing to
+            # download; the text route handles it.
+            return ""
         if doc is not None:
             attrs = getattr(doc, "attributes", []) or []
             kinds = {type(a).__name__ for a in attrs}
@@ -644,10 +756,20 @@ class SelfBot:
             if size <= MEDIA_MAX_BYTES:
                 try:
                     os.makedirs(CACHE_DIR, exist_ok=True)
-                    path = os.path.join(CACHE_DIR, "%s_%s" % (chat_id, msg.id))
+                    ext = ""
+                    try:
+                        ext = getattr(getattr(msg, "file", None), "ext", "") or ""
+                    except Exception:
+                        pass
+                    path = os.path.join(CACHE_DIR, "%s_%s%s" % (chat_id, msg.id, ext))
                     # Timed photos/videos are downloaded on arrival —
                     # that is the only moment they still exist.
-                    await msg.download_media(file=path)
+                    got = await msg.download_media(file=path)
+                    # download_media returns None for media that cannot
+                    # be downloaded (e.g. a link preview): do not store
+                    # a path to a file that was never created.
+                    if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                        path = ""
                 except Exception as e:
                     log("recent media download failed:", e)
                     path = ""
@@ -663,15 +785,18 @@ class SelfBot:
 
     async def on_deleted(self, event):
         """A message was deleted in a chat — recover it from the cache."""
-        if not recent_is_on():
-            # Still drop the cached rows: they can never be recovered now.
-            for mid in event.deleted_ids or []:
-                delete_cached(event.chat_id, mid)
-            return
         for mid in event.deleted_ids or []:
-            row = get_cached(event.chat_id, mid)
-            delete_cached(event.chat_id, mid, remove_file=False)
+            # Channel/supergroup deletes carry the chat id; private
+            # ones do not (chat_id is None) — resolve by message id.
+            chat_id = getattr(event, "chat_id", None)
+            row = get_cached(chat_id, mid) if chat_id else None
             if not row:
+                row = get_cached_any(mid)
+            if not row:
+                continue
+            delete_cached(row["chat_id"], mid, remove_file=False)
+            if not recent_is_on():
+                # Off: the row is gone now and can never be recovered.
                 continue
             name = (row.get("sender_name") or "").strip()
             uname = (row.get("sender_username") or "").strip()
@@ -685,7 +810,7 @@ class SelfBot:
             kind = row.get("media_type") or ""
             path = row.get("media_path") or ""
             try:
-                if kind and path and os.path.exists(path):
+                if kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
                     caption = header + ("\n\n" + text if text else "")
                     sent = await self.client.send_file(
                         "me", path, caption=caption, parse_mode="html",
@@ -734,28 +859,78 @@ class SelfBot:
                 # Download (never just forward): video messages and
                 # timed photos only exist if we grab them ourselves.
                 os.makedirs(CACHE_DIR, exist_ok=True)
-                path = os.path.join(CACHE_DIR, "dl_%s_%s" % (int(time.time()), msg_id))
-                await msg.download_media(file=path)
-                sent = await self.client.send_file(
-                    "me", path, caption=text or None, parse_mode="html",
-                    voice_note=(kind == "voice"), video_note=(kind == "video_note"),
-                )
-                self._mark_own(sent)
+                ext = ""
                 try:
-                    os.remove(path)
-                except OSError:
+                    ext = getattr(getattr(msg, "file", None), "ext", "") or ""
+                except Exception:
                     pass
+                path = os.path.join(CACHE_DIR, "dl_%s_%s%s" % (int(time.time()), msg_id, ext))
+                got = await msg.download_media(file=path)
+                if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                    # Edit 30 — the old code sent a path that was never
+                    # created ("Not an existing file"). Fall back to
+                    # forwarding the message as-is.
+                    log("download: no file produced, forwarding instead")
+                    sent = await self.client.forward_messages("me", msg)
+                    self._mark_own(sent)
+                else:
+                    sent = await self.client.send_file(
+                        "me", path, caption=text or None, parse_mode="html",
+                        voice_note=(kind == "voice"), video_note=(kind == "video_note"),
+                    )
+                    self._mark_own(sent)
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
             elif text:
                 sent = await self.client.send_message("me", text)
                 self._mark_own(sent)
             else:
-                await self._reply(event, "<b>❌ اون پیام نه متن داره نه رسانه</b>")
-                return
+                # No text and no downloadable media (a poll, a dice,
+                # a bare link preview...): forward it as-is.
+                sent = await self.client.forward_messages("me", msg)
+                self._mark_own(sent)
         except Exception as e:
             log("download save failed:", e)
             await self._reply(event, "<b>❌ دانلود نشد</b> — " + str(e)[:100])
             return
         await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
+
+    # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
+    async def spam_messages(self, n, body, fast, event):
+        chat_id = getattr(event, "chat_id", None) or "me"
+        rest = 0.0 if fast else float(os.environ.get("SELFBOT_SPAM_REST", str(SPAM_REST_SECONDS)))
+        batch = 1 if fast else SPAM_BATCH
+        await self._reply(
+            event,
+            "<b>⏳ اسپم شروع شد</b> — %d بار «%s»%s..." % (
+                n, body[:40], " (سرعتی، بدون استراحت)" if fast else ""),
+        )
+        sent_count = 0
+        try:
+            for i in range(n):
+                msg = await self.client.send_message(chat_id, body)
+                self._mark_own(msg)
+                sent_count += 1
+                if not fast and (i + 1) % batch == 0 and i + 1 < n:
+                    await asyncio.sleep(rest)
+        except FloodWaitError as e:
+            await self._reply(
+                event,
+                "<b>❌ اسپم نصفه موند</b> — تلگرام محدود کرد (%d ثانیه صبر کن)؛ %d پیام از %d تا فرستاده شد."
+                % (e.seconds, sent_count, n),
+            )
+            return
+        except Exception as e:
+            log("spam failed:", e)
+            await self._reply(
+                event,
+                "<b>❌ اسپم قطع شد</b> — %s؛ %d پیام از %d تا فرستاده شد."
+                % (str(e)[:100], sent_count, n),
+            )
+            return
+        await self._reply(event, "<b>✅ اسپم تموم شد</b> — %d پیام فرستاده شد." % sent_count)
 
     async def poll_login(self):
         """Drive the mini-app login state machine (one row, id=1)."""
@@ -874,20 +1049,14 @@ class SelfBot:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
         await self.connect_with_session()
         prune_cache()
+        asyncio.create_task(self.clock_loop())
         last_beat = 0
-        last_clock = 0
         last_prune = time.time()
         while True:
             now = time.time()
             if now - last_beat >= HEARTBEAT_SECONDS:
                 heartbeat()
                 last_beat = now
-            if now - last_clock >= CLOCK_SECONDS:
-                try:
-                    await self.clock_tick()
-                except Exception as e:
-                    log("clock error:", e)
-                last_clock = now
             if now - last_prune >= 3600:
                 prune_cache()
                 last_prune = now

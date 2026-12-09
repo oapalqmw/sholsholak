@@ -164,3 +164,38 @@ def strip_clock_suffix(name):
     if not isinstance(name, str):
         return ""
     return re.sub(r"\s+\d{1,2}:\d{2}$", "", name.strip())
+
+
+SPAM_MAX = 1000  # the most messages one self-spam may send.
+
+
+def parse_spam_command(text):
+    """Parse a self-spam command.
+
+    'اسپم 10 سلام'        -> (True, False, 10, 'سلام')
+    'اسپم سرعتی 10 سلام'  -> (True, True, 10, 'سلام')
+    count must be 1..1000 and a text is required.
+    anything else -> (False, False, None, None)
+    """
+    if not isinstance(text, str):
+        return (False, False, None, None)
+    t = text.strip()
+    m = re.match(r"^اسپم(?:\s+سرعتی)?\s+(\d+)\s+([\s\S]+)$", t)
+    if not m:
+        return (False, False, None, None)
+    fast = "سرعتی" in t[: t.find(m.group(1))]
+    n = int(m.group(1))
+    body = m.group(2).strip()
+    if not body or n < 1 or n > SPAM_MAX:
+        return (False, False, None, None)
+    return (True, fast, n, body)
+
+
+def seconds_until_next_minute(ts=None):
+    """Seconds from ts until the next whole minute (minute boundaries
+    are the same in every timezone, so UTC is fine)."""
+    import time
+
+    if ts is None:
+        ts = time.time()
+    return 60.0 - (ts % 60.0)
