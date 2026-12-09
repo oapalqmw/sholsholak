@@ -3,6 +3,8 @@ so tests/test_selfbot.py can import this without a Telegram connection.
 """
 
 import re
+import urllib.error
+import urllib.request
 
 # Country codes offered in the mini app phone step.
 COUNTRY_CODES = ["+98", "+1", "+44", "+90", "+49", "+971", "+7", "+33", "+39"]
@@ -286,8 +288,11 @@ def parse_downloader_command(text):
 
 
 # Instagram + TikTok links (the downloader, command 14, only these two).
+# Edit 35 — vt.tiktok.com (the short share link, e.g. the one the
+# TikTok app copies) was missing, so those links were never detected
+# at all while Instagram worked fine.
 _MEDIA_LINK_RE = re.compile(
-    r"https?://(?:www\.)?(?:instagram\.com|tiktok\.com|vm\.tiktok\.com)/\S+",
+    r"https?://(?:www\.)?(?:instagram\.com|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)/\S+",
     re.IGNORECASE,
 )
 
@@ -298,6 +303,39 @@ def find_media_link(text):
         return None
     m = _MEDIA_LINK_RE.search(text)
     return m.group(0).rstrip(").,") if m else None
+
+
+# TikTok short links (vt/vm.tiktok.com) redirect to the canonical
+# tiktok.com URL and may not download as-is — resolve them first.
+_SHORT_MEDIA_HOSTS = ("vt.tiktok.com", "vm.tiktok.com")
+
+
+def is_short_media_link(url):
+    """True for a TikTok short link (vt/vm.tiktok.com)."""
+    u = (url or "").lower()
+    return any(h in u for h in _SHORT_MEDIA_HOSTS)
+
+
+def resolve_short_media_link(url, urlopen=None):
+    """Follow a short TikTok link to its canonical tiktok.com URL.
+    The body is never read — urlopen returns after the headers, and
+    geturl() is the final URL after redirects. Returns the input
+    unchanged when it is not a short link or the resolve fails.
+    `urlopen` is injectable so tests can stub it (no real network)."""
+    if not is_short_media_link(url):
+        return url
+    open_fn = urlopen or urllib.request.urlopen
+    for method in ("HEAD", "GET"):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0"}, method=method,
+            )
+            with open_fn(req, timeout=10) as r:
+                final = r.geturl()
+            return final or url
+        except Exception:
+            continue
+    return url
 
 
 # ---- Edit 33: one parser for every command, shared by the owner

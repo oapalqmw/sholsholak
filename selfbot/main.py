@@ -71,6 +71,7 @@ from util import (  # noqa: E402
     parse_recent_command,
     parse_spam_command,
     parse_update_command,
+    resolve_short_media_link,
     seconds_until_next_minute,
     TEHRAN_OFFSET,
     strip_clock_suffix,
@@ -1015,6 +1016,24 @@ class SelfBot:
         self._mark_own(sent)
         return sent
 
+    async def _notify(self, event, text, is_manager=False):
+        """Edit 35 — a short confirmation goes INTO the command
+        message: plain copyable text, no emoji, one line. The self
+        owns its own messages, so editing works. A manager's message
+        cannot be edited by the self, so theirs stays a plain reply
+        with the same text. If the edit fails for any other reason
+        (message deleted), fall back to a plain reply too."""
+        if not is_manager:
+            try:
+                await event.message.edit(text)
+                return
+            except Exception as e:
+                log("notify edit failed, replying instead:", e)
+        try:
+            await self._reply(event, text, parse_mode=None)
+        except Exception as e:
+            log("notify failed:", e)
+
     # ----- enemy: the SELF list (Edit 33) -----
     # Ali: "وقتی روی یکی تنظیم دشمن میزنم نمیخوام وارد دشمنان اتکر
     # بشه میخوام وارد دشمنای سلف بشه" — the enemy goes into the
@@ -1050,47 +1069,39 @@ class SelfBot:
             username, first_name = "", ""
         return int(target_id), username, first_name
 
-    async def enemy_command(self, action, event):
-        """تنظیم دشمن / حذف دشمن / لیست دشمنان / پاکسازی دشمنان."""
+    async def enemy_command(self, action, event, is_manager=False):
+        """تنظیم دشمن / حذف دشمن / لیست دشمنان / پاکسازی دشمنان.
+        Edit 35 — confirmations are written into the command message
+        (plain, no emoji); the list is plain text too."""
         if action == "list":
             rows = get_self_enemies()
             if not rows:
-                await self._reply(event, "<b>لیست دشمنان خالیه</b> — هنوز دشمنی تنظیم نشده.")
+                await self._notify(event, "لیست دشمنان خالیه", is_manager)
                 return
-            lines = []
+            lines = ["دشمنان (%d نفر):" % len(rows)]
             for r in rows:
                 who = (r.get("first_name") or "").strip()
                 if r.get("username"):
                     who += " (@" + r["username"] + ")"
                 lines.append("• %s" % (who or str(r["user_id"])))
-            await self._reply(
-                event, "<b>👥 لیست دشمنان (%d نفر):</b>\n%s" % (len(rows), "\n".join(lines))
-            )
+            await self._notify(event, "\n".join(lines), is_manager)
             return
         if action == "clear":
             clear_self_enemies()
-            await self._reply(event, "<b>✅ لیست دشمنان پاکسازی شد</b>.")
+            await self._notify(event, "لیست دشمنان پاک شد", is_manager)
             return
         target_id, username, first_name = await self._resolve_target(event)
         if not target_id:
-            await self._reply(
-                event,
-                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
-            )
+            await self._notify(event, "روی پیام طرف ریپلای کن", is_manager)
             return
         who = (first_name or ("@" + username if username else str(target_id))).strip()
         if action == "set":
             add_self_enemy(target_id, username, first_name)
-            note = "<b>✅ دشمن تنظیم شد</b> — %s" % who
+            note = "دشمن تنظیم شد: %s" % who
         else:
             remove_self_enemy(target_id)
-            note = "<b>✅ دشمن حذف شد</b> — %s" % who
-        try:
-            await event.message.delete()
-        except Exception as e:
-            log("enemy: could not delete the command:", e)
-        sent = await self.client.send_message("me", note, parse_mode="html")
-        self._mark_own(sent)
+            note = "دشمن حذف شد: %s" % who
+        await self._notify(event, note, is_manager)
 
     async def enemy_auto_reply(self, event):
         """An enemy sent a message: reply to it with a saved attacker
@@ -1115,48 +1126,40 @@ class SelfBot:
 
     # ----- manager: تنظیم مدیر / حذف مدیر (command 13) -----
 
-    async def manager_command(self, action, event):
+    async def manager_command(self, action, event, is_manager=False):
         """تنظیم مدیر / حذف مدیر / لیست مدیران / پاکسازی مدیران.
-        Only the owner may do this (the dispatch enforces it)."""
+        Only the owner may do this (the dispatch enforces it).
+        Edit 35 — confirmations are written into the command message
+        (plain, no emoji); the list is plain text too."""
         if action == "list":
             rows = get_self_managers()
             if not rows:
-                await self._reply(event, "<b>لیست مدیران خالیه</b> — هنوز مدیری تنظیم نشده.")
+                await self._notify(event, "لیست مدیران خالیه", is_manager)
                 return
-            lines = []
+            lines = ["مدیران (%d نفر):" % len(rows)]
             for r in rows:
                 who = (r.get("first_name") or "").strip()
                 if r.get("username"):
                     who += " (@" + r["username"] + ")"
                 lines.append("• %s" % (who or str(r["user_id"])))
-            await self._reply(
-                event, "<b>🛡 لیست مدیران (%d نفر):</b>\n%s" % (len(rows), "\n".join(lines))
-            )
+            await self._notify(event, "\n".join(lines), is_manager)
             return
         if action == "clear":
             clear_self_managers()
-            await self._reply(event, "<b>✅ لیست مدیران پاکسازی شد</b>.")
+            await self._notify(event, "لیست مدیران پاک شد", is_manager)
             return
         target_id, username, first_name = await self._resolve_target(event)
         if not target_id:
-            await self._reply(
-                event,
-                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
-            )
+            await self._notify(event, "روی پیام طرف ریپلای کن", is_manager)
             return
         who = (first_name or ("@" + username if username else str(target_id))).strip()
         if action == "set":
             add_self_manager(target_id, username, first_name)
-            note = (
-                "<b>✅ مدیر تنظیم شد</b> — %s\n"
-                "دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>)؛ "
-                "به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی داره."
-                % who
-            )
+            note = "مدیر تنظیم شد: %s — دستور با نقطه (.پینگ)" % who
         else:
             remove_self_manager(target_id)
-            note = "<b>✅ مدیر حذف شد</b> — %s" % who
-        await self._reply(event, note)
+            note = "مدیر حذف شد: %s" % who
+        await self._notify(event, note, is_manager)
 
     # ----- specs / id / video_note (commands 15-17, Edit 34) -----
 
@@ -1354,27 +1357,27 @@ class SelfBot:
 
     # ----- downloader: دانلودر روشن / خاموش (command 14) -----
 
-    async def set_downloader(self, on, event):
+    async def set_downloader(self, on, event, is_manager=False):
         set_state("downloader_on", "1" if on else "0")
-        if on:
-            await self._reply(
-                event,
-                "<b>✅ دانلودر روشن شد</b> — هرجا لینک اینستا یا تیکتاک فرستاده بشه، پیامش حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.",
-            )
-        else:
-            await self._reply(event, "<b>✅ دانلودر خاموش شد</b>.")
+        await self._notify(
+            event, "دانلودر روشن شد" if on else "دانلودر خاموش شد", is_manager
+        )
 
     async def handle_media_link(self, event, own=False):
-        """An Instagram/TikTok link was sent (incoming, or Ali's own
-        outgoing message): delete the link message IMMEDIATELY (Edit
-        34 — Ali: it must go in place, not after the download), then
-        download the video and send it with NO caption. Returns True
-        when a link was handled."""
+        """An Instagram/TikTok link in the self owner's OWN outgoing
+        message (Edit 35 — other people's links are never handled):
+        delete the link message IMMEDIATELY (Edit 34 — Ali: it must
+        go in place, not after the download), then download the video
+        and send it with NO caption. Returns True when a link was
+        handled."""
         msg = event.message
         text = (getattr(msg, "text", None) or "").strip()
         link = find_media_link(text)
         if not link:
             return False
+        # Edit 35 — a short TikTok link (vt/vm.tiktok.com) redirects
+        # to the canonical URL; resolve it before downloading.
+        link = resolve_short_media_link(link)
         if not downloader_is_on():
             return False
         chat_id = getattr(event, "chat_id", None) or "me"
@@ -1397,10 +1400,10 @@ class SelfBot:
             if own:
                 # The link message is already deleted, so a reply to
                 # it would fail — send the error as a plain message.
+                # Edit 35 — short, plain, no emoji.
                 try:
                     sent = await self.client.send_message(
-                        chat_id, "<b>❌ دانلود نشد</b> — نتونستم ویدیوی این لینک رو بگیرم.",
-                        parse_mode="html")
+                        chat_id, "دانلود نشد", parse_mode=None)
                     self._mark_own(sent)
                 except Exception as e:
                     log("downloader error notice failed:", e)
@@ -1413,8 +1416,7 @@ class SelfBot:
             if own:
                 try:
                     sent = await self.client.send_message(
-                        chat_id, "<b>❌ دانلود نشد</b> — %s" % str(e)[:80],
-                        parse_mode="html")
+                        chat_id, "دانلود نشد: %s" % str(e)[:80], parse_mode=None)
                     self._mark_own(sent)
                 except Exception as e2:
                     log("downloader error notice failed:", e2)
@@ -1665,19 +1667,19 @@ class SelfBot:
         elif key == "guide":
             await self._reply(event, GUIDE_TEXT)
         elif key == "ping":
-            await self.reply_ping(event)
+            await self.reply_ping(event, is_manager)
         elif key == "install":
             asyncio.create_task(self.install_attackers(payload, event))
         elif key == "clock":
-            await self.set_clock(payload, event)
+            await self.set_clock(payload, event, is_manager)
         elif key == "font_clock":
-            await self.set_font_clock(payload, event)
+            await self.set_font_clock(payload, event, is_manager)
         elif key == "recent":
-            await self.set_recent(payload, event)
+            await self.set_recent(payload, event, is_manager)
         elif key == "download":
             asyncio.create_task(self.download_message(payload, event))
         elif key == "enemy":
-            asyncio.create_task(self.enemy_command(payload, event))
+            asyncio.create_task(self.enemy_command(payload, event, is_manager))
         elif key == "update":
             asyncio.create_task(self.update_command(payload, event))
         elif key == "sticker":
@@ -1688,11 +1690,11 @@ class SelfBot:
             # Owner only — a manager may never set/remove managers.
             if is_manager:
                 await self._reply(
-                    event, "<b>❌ این دستور فقط برای صاحب سلفه</b>.")
+                    event, "این دستور فقط برای صاحب سلفه", parse_mode=None)
                 return
-            asyncio.create_task(self.manager_command(payload, event))
+            asyncio.create_task(self.manager_command(payload, event, is_manager))
         elif key == "downloader":
-            await self.set_downloader(payload, event)
+            await self.set_downloader(payload, event, is_manager)
         elif key == "specs":
             # A task, like the other slow commands: a slow Railway API
             # must not block the command handler.
@@ -1742,15 +1744,13 @@ class SelfBot:
         # handled by the downloader (command 14) when it is on.
         await self.handle_media_link(event, own=True)
 
-    async def reply_ping(self, event):
-        """Ping is a number: measure one real round trip, then show it."""
-        t0 = time.monotonic()
-        sent = await self._reply(event, "🏓 ...")
-        dt = (time.monotonic() - t0) * 1000
-        try:
-            await sent.edit("<b>🏓 پینگ سلف: %dms</b>" % int(dt), parse_mode="html")
-        except Exception as e:
-            log("ping edit failed:", e)
+    async def reply_ping(self, event, is_manager=False):
+        """Ping is a number: measure one real round trip (the same
+        measure_ping() the mini-app ping box uses), then write it
+        into the command message — plain, no emoji (Edit 35)."""
+        ms = await self.measure_ping()
+        text = "پینگ: %dms" % ms if ms is not None else "پینگ اندازه‌گیری نشد"
+        await self._notify(event, text, is_manager)
 
     async def resolve_install_group(self, event):
         """The group to install into: the chat the command was typed
@@ -1980,7 +1980,7 @@ class SelfBot:
         await self._reply(event, "<b>نصب اتکرها تموم شد:</b>\n" + "\n".join(results))
 
     # ----- clock: Tehran time next to the account name -----
-    async def set_clock(self, on, event):
+    async def set_clock(self, on, event, is_manager=False):
         if not self.me:
             self.me = await self.client.get_me()
         base = strip_clock_suffix(self.me.first_name or "")
@@ -1988,10 +1988,9 @@ class SelfBot:
             set_state("clock_base_name", base)
             set_state("clock_on", "1")
             await self.clock_tick()
-            await self._reply(
-                event,
-                "<b>✅ ساعت روشن شد</b> — هر دقیقه ساعت تهران کنار اسمت آپدیت می‌شه.",
-            )
+            # Edit 35 — no reply: the result is written into the
+            # command message itself (plain, no emoji, one line).
+            await self._notify(event, "ساعت روشن شد", is_manager)
         else:
             set_state("clock_on", "0")
             try:
@@ -2001,24 +2000,20 @@ class SelfBot:
                 log("clock off flood-wait:", e.seconds)
             except Exception as e:
                 log("clock off failed:", e)
-            await self._reply(event, "<b>✅ ساعت خاموش شد</b> — ساعت از کنار اسمت حذف شد.")
+            await self._notify(event, "ساعت خاموش شد", is_manager)
 
-    async def set_font_clock(self, on, event):
+    async def set_font_clock(self, on, event, is_manager=False):
         """Font clock: a new digit font every minute. Only works while
         the clock itself is on; turning it off restores plain digits."""
         if on and not clock_is_on():
-            await self._reply(
-                event,
-                "<b>❌ اول ساعت رو روشن کن</b> — فونت ساعت فقط وقتی کار می‌کنه که ساعت روشن باشه.",
-            )
+            await self._notify(event, "اول ساعت رو روشن کن", is_manager)
             return
         set_state("font_clock_on", "1" if on else "0")
         await self.clock_tick()
-        await self._reply(
+        await self._notify(
             event,
-            "<b>✅ فونت ساعت روشن شد</b> — عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن."
-            if on
-            else "<b>✅ فونت ساعت خاموش شد</b> — عددها دوباره عادی نوشته می‌شن.",
+            "فونت ساعت روشن شد" if on else "فونت ساعت خاموش شد",
+            is_manager,
         )
 
     async def clock_loop(self):
@@ -2080,13 +2075,10 @@ class SelfBot:
         return sent
 
     # ----- recent: save deleted PV messages to Saved Messages -----
-    async def set_recent(self, on, event):
+    async def set_recent(self, on, event, is_manager=False):
         set_state("recent_on", "1" if on else "0")
-        await self._reply(
-            event,
-            "<b>✅ ریسنت روشن شد</b> — پیام‌های پاک‌شده پیوی توی سیو مسیج ذخیره می‌شن."
-            if on
-            else "<b>✅ ریسنت خاموش شد</b> — دیگه چیزی سیو نمی‌شه.",
+        await self._notify(
+            event, "ریسنت روشن شد" if on else "ریسنت خاموش شد", is_manager
         )
 
     @staticmethod
@@ -2137,20 +2129,24 @@ class SelfBot:
             key, payload = parse_command(text[1:])
             if key is not None:
                 if key not in MANAGER_COMMANDS:
+                    # Edit 35 — a manager's message cannot be edited,
+                    # so the refusal stays a reply, but short/plain.
                     await self._reply(
                         event,
-                        "<b>❌ این دستور برای مدیرها در دسترس نیست</b> — مدیرها فقط به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی دارن.",
+                        "این دستور برای مدیرها نیست — فقط ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲",
+                        parse_mode=None,
                     )
                     return
                 await self.dispatch_command(key, payload, event, is_manager=True)
                 return
-        # 2) The downloader: an IG/TikTok link anywhere, when it is on.
-        if text and await self.handle_media_link(event):
-            return
-        # 3) An enemy's message: reply with a saved attacker text.
+        # 2) An enemy's message: reply with a saved attacker text.
+        # (Edit 35 — the downloader no longer runs here: it reacted
+        # to ANYONE's link, so other people got their messages
+        # deleted and downloaded. Only the self owner's own messages
+        # reach it now, via on_command_message.)
         if sender_id and await self.enemy_auto_reply(event):
             return
-        # 4) The recent cache: PVs only (groups are not recovered).
+        # 3) The recent cache: PVs only (groups are not recovered).
         if not getattr(event, "is_private", False):
             return
         chat_id = getattr(event, "chat_id", None)
