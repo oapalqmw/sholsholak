@@ -1054,6 +1054,19 @@ class SelfBot:
             else "<b>✅ فونت ساعت خاموش شد</b> — عددها دوباره عادی نوشته می‌شن.",
         )
 
+    async def clock_loop(self):
+        """Aligned clock: sleep until the next whole minute, then tick.
+        A tick failure must never kill the loop (or the process)."""
+        while True:
+            try:
+                await asyncio.sleep(seconds_until_next_minute())
+                await self.clock_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log("clock loop error:", e)
+                await asyncio.sleep(5)
+
     async def clock_tick(self):
         """Once a minute: first_name = base + ' ' + Tehran HH:MM
         (styled with a new font each minute while the font clock is on)."""
