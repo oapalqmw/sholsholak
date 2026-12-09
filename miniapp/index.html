@@ -478,7 +478,10 @@
   .self-ping-box:active{transform:scale(.97)}
   .self-ping-box .ping-lbl{font-size:13px;color:var(--muted)}
   .self-ping-box .ping-val{font-size:19px;font-weight:800;margin-top:2px;direction:ltr}
-  .self-ping-box.measuring .ping-val{animation:spin 1s linear infinite}
+  /* Edit 34 — the ping value fades out once, then the new ping
+     fades in (the spin looked bad). */
+  .self-ping-box .ping-val{transition:opacity .35s ease}
+  .self-ping-box.fading .ping-val{opacity:0}
   .self-sub-box{display:flex;align-items:center;gap:10px;justify-content:center;text-align:center}
   .self-sub-box .menu-ico{width:30px;height:30px;flex-shrink:0}
   .self-sub-box b{font-size:16px;font-weight:800}
@@ -501,6 +504,22 @@
   #selfConfirm .cf-yes{color:#4ade80;border:1.5px solid rgba(74,222,128,.85);background:rgba(74,222,128,.14);box-shadow:0 0 14px rgba(74,222,128,.35)}
   #selfConfirm .cf-no{color:#f87171;border:1.5px solid rgba(248,113,113,.85);background:rgba(248,113,113,.14);box-shadow:0 0 14px rgba(248,113,113,.35)}
   #selfConfirm .cf-btn:active{transform:scale(.95)}
+  /* Edit 34 — the blinking green neon online dot on the avatar's
+     bottom corner, and the آنلاین line under the account name. */
+  #selfAvatarHost{position:relative;display:inline-block;line-height:0}
+  .self-online-dot{
+    position:absolute;right:3px;bottom:3px;width:16px;height:16px;border-radius:50%;
+    background:#4ade80;border:2.5px solid var(--bg);
+    box-shadow:0 0 10px rgba(74,222,128,.9);
+    animation:dotblink 1.6s ease-in-out infinite;
+  }
+  .self-online-dot.off{background:#64748b;box-shadow:none;animation:none}
+  @keyframes dotblink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.82)}}
+  .self-online{font-size:13px;color:#4ade80;font-weight:800;margin-top:4px}
+  .self-online.off{color:var(--muted)}
+  /* Edit 34 — the self commands are grouped into separate boxes. */
+  .self-cmd-group{margin:12px 0;border:1.5px solid rgba(var(--acc),.30);border-radius:14px;padding:10px 12px;background:rgba(var(--acc),.05)}
+  .self-cmd-group h3{margin:0 0 6px;font-size:14px;font-weight:800;color:var(--acc)}
   .self-name{font-size:17px;font-weight:800;margin-top:10px}
   .self-sub{font-size:13px;color:var(--muted);margin-top:2px;direction:ltr}
   /* 3-second login loading (plain dim background, FPS rule Edit 19) */
@@ -754,12 +773,13 @@
     <div id="view-self" style="display:none">
       <button class="back-btn" id="selfBackBtn">› بازگشت</button>
       <div class="self-top">
-        <button class="self-logout" id="selfLogoutBtn"></button>
         <button class="self-refresh" id="selfRefreshBtn" aria-label="refresh">↻</button>
+        <button class="self-logout" id="selfLogoutBtn"></button>
       </div>
       <div class="self-profile">
         <div id="selfAvatarHost"></div>
         <div class="self-name" id="selfName"></div>
+        <div class="self-online" id="selfOnline"></div>
         <div class="self-sub" id="selfSub"></div>
       </div>
       <div id="selfBoxes"></div>
@@ -880,6 +900,17 @@
       self_cmd_manager_remove: "حذف مدیر — روی پیام طرف ریپلای کن (فقط صاحب سلف)",
       self_cmd_dl_on: "دانلودر روشن — لینک اینستا و تیکتاک رو حذف و ویدیوش رو بفرست",
       self_cmd_dl_off: "دانلودر خاموش",
+      self_cmd_manager_list: "لیست مدیران سلف",
+      self_cmd_manager_clear: "پاکسازی لیست مدیران",
+      self_cmd_specs: "مشخصات سلف — وضعیت تریال ریلوی",
+      self_cmd_id: "آیدی — پروفایل و آیدی عددی کسی که روش ریپلای زدی",
+      self_cmd_video_note: "تبدیل به ویدیو مسیج — روی یه ویدیو ریپلای کن",
+      self_online: "آنلاین", self_offline: "آفلاین",
+      self_cmd_group_main: "اصلی", self_cmd_group_clock: "ساعت",
+      self_cmd_group_recent: "ریسنت و دانلود", self_cmd_group_spam: "اسپم",
+      self_cmd_group_enemy: "دشمن", self_cmd_group_manager: "مدیر",
+      self_cmd_group_tools: "ابزار",
+      self_own_api: "API خودم رو دارم",
       self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها",
       self_box_sub: "مدت زمان اشتراک", self_sub_unlimited: "نامحدود",
       self_box_ping: "پینگ سلف", self_ping_tap: "برای پینگ جدید بزن",
@@ -1022,6 +1053,17 @@
       self_cmd_manager_remove: "Remove manager — reply to their message (owner only)",
       self_cmd_dl_on: "Downloader on — delete IG/TikTok links and send the video",
       self_cmd_dl_off: "Downloader off",
+      self_cmd_manager_list: "Self manager list",
+      self_cmd_manager_clear: "Clear the manager list",
+      self_cmd_specs: "Self specs — Railway trial status",
+      self_cmd_id: "ID — profile and numeric ID of who you replied to",
+      self_cmd_video_note: "Convert to video message — reply to a video",
+      self_online: "Online", self_offline: "Offline",
+      self_cmd_group_main: "Main", self_cmd_group_clock: "Clock",
+      self_cmd_group_recent: "Recent & download", self_cmd_group_spam: "Spam",
+      self_cmd_group_enemy: "Enemy", self_cmd_group_manager: "Manager",
+      self_cmd_group_tools: "Tools",
+      self_own_api: "I have my own API",
       self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media",
       self_box_sub: "Subscription", self_sub_unlimited: "Unlimited",
       self_box_ping: "Self ping", self_ping_tap: "Tap for a new ping",
@@ -1206,12 +1248,13 @@
     ];
     SECTIONS = [
       {id:"appearance", icon:"🎨", title:t("app_title"), sub:t("app_sub"), roles:["main_owner","owner","admin","user"], group:-1, kind:"appearance"},
+      // Edit 34 — self-maker moved here, right under تنظیمات ظاهری
+      // (it used to sit under مدیران). The main owner manages who
+      // gets a self here; an active subscriber opens their own self
+      // from here.
+      {id:"selfmaker", icon:"🤖", title:t("selfmaker_title"), sub:t("selfmaker_sub"), roles:["main_owner"], group:-1, kind:"selfmaker"},
       {id:"owner", icon:"👑", title:t("s_owners"), sub:t("s_owners_sub"), roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:t("s_owners_list"), label:t("f_user"), ph:t("f_user_ph")},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
-      // Edit 33 — self-maker: under مدیران, with the self-attacker
-      // robot icon. The main owner manages who gets a self here; an
-      // active subscriber opens their own self from here.
-      {id:"selfmaker", icon:"🤖", title:t("selfmaker_title"), sub:t("selfmaker_sub"), roles:["main_owner"], group:-1, kind:"selfmaker"},
       {id:"token", icon:"🤖", title:t("s_tokens"), sub:t("s_tokens_sub"), roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:t("s_tokens_list")},
       {id:"spam", icon:"🔁", title:t("s_spam"), sub:t("s_spam_sub"), roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:t("s_spam_list"), label:t("f_target"), ph:t("f_target_ph")},
       {id:"repeat", icon:"🔂", title:t("s_repeat"), sub:t("s_repeat_sub"), roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
@@ -1568,10 +1611,12 @@
         openSection(sec);
       });
       host.appendChild(b);
-      if (idx === 0) {
+      if (idx === 1) {
         // Edit 17: the thin half purple divider lives HERE — between
-        // the appearance option and the owners option in the drawer
-        // menu — not on the home page.
+        // the self-attacker option and the owners option in the
+        // drawer menu — not on the home page. (Edit 34 moved it from
+        // after appearance to after self-attacker, since self-attacker
+        // now sits right under appearance.)
         var dv = document.createElement("div");
         dv.className = "app-divider";
         host.appendChild(dv);
@@ -2240,6 +2285,23 @@
       selfLoginPrefix = sel.value;
       sendSelfCode(btn);
     }));
+    // Edit 34 — the shared pair is the default now (the self fetches
+    // the api id/hash itself), but a user who has their own pair can
+    // still enter it here instead of the shared one.
+    var ownApi = document.createElement("button");
+    ownApi.className = "back-btn";
+    ownApi.style.marginTop = "10px";
+    ownApi.textContent = t("self_own_api");
+    ownApi.addEventListener("click", function(){
+      // Keep the number the user already typed, so the code can be
+      // sent right after the API pair is saved. If they have not
+      // typed one yet, the save handler sends them back to the
+      // phone step instead of sending an empty phone.
+      var v = (num.value || "").trim();
+      if (v) { selfLoginPhone = v; selfLoginPrefix = sel.value; }
+      renderSelfApiStep();
+    });
+    box.appendChild(ownApi);
     host.appendChild(box);
   }
   var selfLoginPhone = "";
@@ -2278,7 +2340,11 @@
       if (!id || !hash) { toast(t("write_first"), true); return; }
       btn.disabled = true;
       api("self_save_api", {api_id: id, api_hash: hash}).then(function(res){
-        if (res && res.ok) { toast("✅ " + t("saved")); haptic("success"); sendSelfCode(null); }
+        if (res && res.ok) {
+          toast("✅ " + t("saved")); haptic("success");
+          if (selfLoginPhone) sendSelfCode(null);
+          else renderSelfPhoneStep(); // no number typed yet — go back and ask for it
+        }
         else { btn.disabled = false; toast("❌ " + ((res && res.error) || t("err_generic")), true); }
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
@@ -2352,16 +2418,39 @@
     var av = avatarEl((u && (u.first_name || u.username)) || "?", (u && u.id) ? ("photo.php?user=" + u.id) : null);
     av.classList.add("self-avatar");
     host.appendChild(av);
+    // Edit 34 — the blinking green neon dot on the avatar's bottom
+    // corner (grey when the self is off).
+    var dot = document.createElement("span");
+    dot.className = "self-online-dot" + (selfActive ? "" : " off");
+    host.appendChild(dot);
     $("selfName").textContent = (u && u.first_name) ? (u.first_name + (u.last_name ? " " + u.last_name : "")) : ((u && u.username) ? "@" + u.username : "");
+    var onEl = $("selfOnline");
+    onEl.textContent = selfActive ? t("self_online") : t("self_offline");
+    onEl.className = "self-online" + (selfActive ? "" : " off");
     $("selfSub").textContent = (u && u.username) ? "@" + u.username : ((u && u.id) ? ("ID: " + u.id) : "");
     $("selfCmdsTitle").textContent = t("self_cmds_title");
     var cmds = $("selfCmds");
     cmds.innerHTML = "";
-    // Edit 29: every self command lives here too (same order as
-    // COMMANDS_TEXT in selfbot/main.py); new panel commands must be
-    // added here as well.
-    [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")], ["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")], ["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")], ["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]].forEach(function(it){
-      cmds.appendChild(cmdRow(it[0], it[1]));
+    // Edit 34: the self commands are grouped into separate boxes
+    // (not one long list) — same order as COMMANDS_TEXT in
+    // selfbot/main.py; new panel commands must be added here too.
+    var cmdGroups = [
+      [t("self_cmd_group_main"), [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]]],
+      [t("self_cmd_group_clock"), [["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")]]],
+      [t("self_cmd_group_recent"), [["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]]],
+      [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
+      [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
+      [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
+      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")]]]
+    ];
+    cmdGroups.forEach(function(g){
+      var gb = document.createElement("div");
+      gb.className = "self-cmd-group";
+      var h = document.createElement("h3");
+      h.textContent = g[0];
+      gb.appendChild(h);
+      g[1].forEach(function(it){ gb.appendChild(cmdRow(it[0], it[1])); });
+      cmds.appendChild(gb);
     });
     renderSelfBoxes();
   }
@@ -2438,7 +2527,7 @@
       ping.addEventListener("click", function(){
         if (selfPingBusy) return;
         selfPingBusy = true;
-        ping.classList.add("measuring");
+        ping.classList.add("fading");
         var before = sm.ping.at || 0;
         api("self_ping", {}).then(function(){
           var tries = 0;
@@ -2447,13 +2536,13 @@
             api("self_summary", {}).then(function(r2){
               if (r2 && r2.ok && r2.summary && r2.summary.ping.at > before && r2.summary.ping.ms !== null) {
                 clearInterval(timer);
-                ping.classList.remove("measuring");
+                ping.classList.remove("fading");
                 selfPingBusy = false;
                 pv.textContent = "پینگ = " + r2.summary.ping.ms + "ms";
                 haptic("light");
               } else if (tries >= 6) {
                 clearInterval(timer);
-                ping.classList.remove("measuring");
+                ping.classList.remove("fading");
                 selfPingBusy = false;
                 if (r2 && r2.ok && r2.summary && r2.summary.ping.ms !== null) {
                   pv.textContent = "پینگ = " + r2.summary.ping.ms + "ms";
@@ -2461,7 +2550,7 @@
               }
             }).catch(function(){});
           }, 1500);
-        }).catch(function(){ ping.classList.remove("measuring"); selfPingBusy = false; });
+        }).catch(function(){ ping.classList.remove("fading"); selfPingBusy = false; });
       });
       host.appendChild(ping);
     }).catch(function(){});
