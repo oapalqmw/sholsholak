@@ -121,7 +121,12 @@ def parse_message_link(link):
 
 
 def parse_download_command(text):
-    """'دانلود <link>' -> (True, link); anything else -> (False, None)."""
+    """'دانلود <t.me link>' -> (True, link); anything else -> (False, None).
+
+    Edit 36 — strict: the rest must be a VALID t.me message link.
+    "دانلود کردی؟" used to parse as a download of "کردی؟" and the
+    self answered "لینک درست نیست" in the middle of a chat with a
+    friend. A non-link rest is not a command at all now."""
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
@@ -130,6 +135,8 @@ def parse_download_command(text):
         return (False, None)
     rest = t[len("دانلود"):].strip()
     if not rest:
+        return (False, None)
+    if parse_message_link(rest) is None:
         return (False, None)
     return (True, rest)
 
@@ -342,12 +349,15 @@ def resolve_short_media_link(url, urlopen=None):
 # dispatch and the manager dispatch (managers use a dot prefix). ----
 # Keys: panel, guide, ping, install, clock, font_clock, recent,
 # download, spam, enemy, update, sticker, gif, manager, downloader,
-# specs, id, video_note.
+# specs, id, video_note, save, set_helper.
 # The payload is whatever the handler needs (n / on / link / action /
 # (fast, n, body) / username).
 def parse_command(text):
     """Parse a command text (no dot — strip it before calling).
-    Returns (key, payload) or (None, None)."""
+    Returns (key, payload) or (None, None).
+    Edit 36 — strict: a message that is not a well-formed command
+    parses to (None, None) and the self stays silent. "دانلود کردی؟"
+    is not a download, "اسپم کردی؟" is not a spam."""
     if not isinstance(text, str):
         return (None, None)
     t = text.strip()
@@ -399,6 +409,12 @@ def parse_command(text):
         return ("id", None)
     if t == "تبدیل به ویدیو مسیج":
         return ("video_note", None)
+    # Edit 36 — exact match only: "سیو کردی؟" / "سیو کن" are not
+    # the save command, and neither is "ست هلپر" with extra words.
+    if t == "سیو":
+        return ("save", None)
+    if t == "ست هلپر":
+        return ("set_helper", None)
     return (None, None)
 
 
@@ -414,13 +430,16 @@ MANAGER_COMMANDS = {
 
 
 def parse_update_command(text):
-    """'آپدیت' -> (True, None); 'آپدیت @user' / 'آپدیت user' -> (True, 'user')."""
+    """'آپدیت' -> (True, None); 'آپدیت @user' -> (True, 'user').
+    Edit 36 — strict: the username form NEEDS the @. "آپدیت کردی"
+    used to parse as an update for user "کردی" and the self answered
+    "اون یوزرنیم پیدا نشد" in the chat."""
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
     if t == "آپدیت":
         return (True, None)
-    m = re.match(r"^آپدیت\s+@?([\w]{3,32})$", t)
+    m = re.match(r"^آپدیت\s+@([\w]{3,32})$", t)
     if not m:
         return (False, None)
     return (True, m.group(1))

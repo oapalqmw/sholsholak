@@ -38,6 +38,7 @@ Without them the mini app login asks for them first.
 
 import asyncio
 import datetime
+import html
 import json
 import os
 import random
@@ -876,6 +877,8 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور پانزدهم =</b> <code>مشخصات</code>\n"
     + SEP + "\n<b>دستور شانزدهم =</b> <code>آیدی</code>\n"
     + SEP + "\n<b>دستور هفدهم =</b> <code>تبدیل به ویدیو مسیج</code>"
+    + SEP + "\n<b>دستور هجدهم =</b> <code>سیو</code>"
+    + SEP + "\n<b>دستور نوزدهم =</b> <code>ست هلپر</code>"
 )
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
@@ -915,7 +918,11 @@ GUIDE_TEXT = (
     "<b>۱۶. آیدی</b>\n"
     "<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.\n\n"
     "<b>۱۷. تبدیل به ویدیو مسیج</b>\n"
-    "<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه."
+    "<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.\n\n"
+    "<b>۱۸. سیو</b>\n"
+    "<code>سیو</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). بدون ریپلای هیچی نمی‌شه.\n\n"
+    "<b>۱۹. ست هلپر</b>\n"
+    "<code>ست هلپر</code> — به‌زودی میاد."
 )
 
 WELCOME_TEXT = (
@@ -1022,15 +1029,19 @@ class SelfBot:
         owns its own messages, so editing works. A manager's message
         cannot be edited by the self, so theirs stays a plain reply
         with the same text. If the edit fails for any other reason
-        (message deleted), fall back to a plain reply too."""
+        (message deleted), fall back to a plain reply too.
+        Edit 36 — the text is BOLD: html-escaped first (names can
+        contain <>&), wrapped in <b>...</b>, parse_mode="html" on
+        both the edit and the fallback reply."""
+        bold = "<b>%s</b>" % html.escape(text)
         if not is_manager:
             try:
-                await event.message.edit(text)
+                await event.message.edit(bold, parse_mode="html")
                 return
             except Exception as e:
                 log("notify edit failed, replying instead:", e)
         try:
-            await self._reply(event, text, parse_mode=None)
+            await self._reply(event, bold, parse_mode="html")
         except Exception as e:
             log("notify failed:", e)
 
@@ -1703,6 +1714,12 @@ class SelfBot:
             asyncio.create_task(self.id_command(event))
         elif key == "video_note":
             asyncio.create_task(self.video_note_command(event))
+        elif key == "save":
+            asyncio.create_task(self.save_command(event))
+        elif key == "set_helper":
+            # Edit 36 — stub: registered so Ali sees it exists, does
+            # nothing yet. Ali will explain what it should do later.
+            return
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -1734,12 +1751,10 @@ class SelfBot:
         if key is not None:
             await self.dispatch_command(key, payload, event)
             return
-        if text.startswith("اسپم"):
-            await self._reply(
-                event,
-                "<b>❌ اسپم درست نیست</b> — مثال: <code>اسپم 10 سلام</code> یا <code>اسپم سرعتی 10 سلام</code> (حداکثر ۱۰۰۰).",
-            )
-            return
+        # Edit 36 — no fallback reply: a message that is not a
+        # well-formed command stays completely silent. The old
+        # "اسپم درست نیست" reply fired on ordinary text starting
+        # with "اسپم" (e.g. "اسپم کردی؟" to a friend).
         # Not a command: an Instagram/TikTok link of Ali's own is
         # handled by the downloader (command 14) when it is on.
         await self.handle_media_link(event, own=True)
@@ -2339,6 +2354,48 @@ class SelfBot:
             await self._reply(event, "<b>❌ دانلود نشد</b> — " + str(e)[:100])
             return
         await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
+
+    async def save_command(self, event):
+        """Command 18 — سیو (Edit 36): reply to any message with
+        exactly "سیو" and it goes to Saved Messages. The "سیو"
+        message itself is deleted so NOTHING shows in the friend's
+        chat (the anti-embarrassment requirement — a stray "سیو"
+        must never speak in the middle of a conversation). No reply
+        means silent: no error, no hint. A forward failure is
+        reported to Saved Messages only, never to the chat. A failed
+        delete is only logged."""
+        reply_to = getattr(
+            getattr(event.message, "reply_to", None), "reply_to_msg_id", None
+        )
+        if not reply_to:
+            return
+        try:
+            target = await self.client.get_messages(event.chat_id, ids=reply_to)
+        except Exception as e:
+            log("save: could not fetch the replied message:", e)
+            target = None
+        if target is None:
+            return
+        try:
+            sent = await self.client.forward_messages("me", target)
+            self._mark_own(sent)
+        except Exception as e:
+            log("save: forward failed:", e)
+            try:
+                sent = await self.client.send_message(
+                    "me",
+                    "<b>سیو نشد</b> — %s" % html.escape(str(e)[:80]),
+                    parse_mode="html",
+                )
+                self._mark_own(sent)
+            except Exception as e2:
+                log("save: error notice failed:", e2)
+        # Delete the command message either way — nothing may show
+        # in the friend's chat, success or failure.
+        try:
+            await event.message.delete()
+        except Exception as e:
+            log("save: could not delete the command message:", e)
 
     # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
     async def spam_messages(self, n, body, fast, event, quiet=False, reply_to=None):
