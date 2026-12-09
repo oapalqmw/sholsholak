@@ -160,10 +160,13 @@ def tehran_stamp(ts=None):
 
 
 def strip_clock_suffix(name):
-    """'Rudi 6:50' -> 'Rudi'; a plain name stays as-is."""
+    """'Rudi 6:50' -> 'Rudi'; 'Rudi 𝟔:𝟓𝟎' -> 'Rudi' too (a styled
+    clock suffix from the font clock). A plain name stays as-is."""
     if not isinstance(name, str):
         return ""
-    return re.sub(r"\s+\d{1,2}:\d{2}$", "", name.strip())
+    digits = "".join(CLOCK_FONTS)
+    pat = r"\s+[" + re.escape(digits) + r"]{1,2}:[" + re.escape(digits) + r"]{2}$"
+    return re.sub(pat, "", name.strip())
 
 
 SPAM_MAX = 1000  # the most messages one self-spam may send.
@@ -199,3 +202,63 @@ def seconds_until_next_minute(ts=None):
     if ts is None:
         ts = time.time()
     return 60.0 - (ts % 60.0)
+
+
+# ---- Edit 31: clock fonts (10 digit styles, cycled every minute) ----
+# Each entry is the digits 0-9 in one Unicode style. Index 0 is plain.
+CLOCK_FONTS = [
+    "0123456789",  # plain
+    "𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗",  # mathematical bold
+    "𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡",  # double-struck
+    "𝟢𝟣𝟤𝟥𝟦𝟧𝟨𝟩𝟪𝟫",  # sans-serif
+    "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵",  # sans-serif bold
+    "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿",  # monospace
+    "０１２３４５６７８９",  # fullwidth
+    "⓪①②③④⑤⑥⑦⑧⑨",  # circled
+    "⁰¹²³⁴⁵⁶⁷⁸⁹",  # superscript
+    "₀₁₂₃₄₅₆₇₈₉",  # subscript
+]
+
+
+def style_clock_digits(hhmm, font_index):
+    """Render 'H:MM' in one of the CLOCK_FONTS (':' stays plain)."""
+    font = CLOCK_FONTS[int(font_index) % len(CLOCK_FONTS)]
+    table = {ord("0123456789"[i]): font[i] for i in range(10)}
+    return str(hhmm).translate(table)
+
+
+def parse_font_clock_command(text):
+    """'فونت ساعت روشن' -> (True, True); 'فونت ساعت خاموش' -> (True, False)."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "فونت ساعت روشن":
+        return (True, True)
+    if t == "فونت ساعت خاموش":
+        return (True, False)
+    return (False, None)
+
+
+def parse_enemy_command(text):
+    """'تنظیم دشمن' -> (True, 'set'); 'حذف دشمن' -> (True, 'remove')."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "تنظیم دشمن":
+        return (True, "set")
+    if t == "حذف دشمن":
+        return (True, "remove")
+    return (False, None)
+
+
+def parse_update_command(text):
+    """'آپدیت' -> (True, None); 'آپدیت @user' / 'آپدیت user' -> (True, 'user')."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "آپدیت":
+        return (True, None)
+    m = re.match(r"^آپدیت\s+@?([\w]{3,32})$", t)
+    if not m:
+        return (False, None)
+    return (True, m.group(1))

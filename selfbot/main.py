@@ -39,25 +39,33 @@ Without them the mini app login asks for them first.
 import asyncio
 import datetime
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from util import (  # noqa: E402
+    CLOCK_FONTS,
     is_guide_command,
     is_panel_command,
     is_ping_command,
     normalize_phone,
     parse_clock_command,
     parse_download_command,
+    parse_enemy_command,
+    parse_font_clock_command,
     parse_install_command,
     parse_message_link,
     parse_recent_command,
     parse_spam_command,
+    parse_update_command,
     seconds_until_next_minute,
+    TEHRAN_OFFSET,
     strip_clock_suffix,
+    style_clock_digits,
     tehran_hhmm,
     tehran_stamp,
 )
@@ -74,13 +82,20 @@ from telethon.errors import (  # noqa: E402
 )
 from telethon.sessions import StringSession  # noqa: E402
 from telethon.tl.functions.account import UpdateProfileRequest  # noqa: E402
-from telethon.tl.functions.channels import EditAdminRequest  # noqa: E402
-from telethon.tl.types import ChatAdminRights  # noqa: E402
+from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest  # noqa: E402
+from telethon.tl.functions.messages import AddChatUserRequest  # noqa: E402
+from telethon.tl.types import (  # noqa: E402
+    ChatAdminRights,
+    DocumentAttributeSticker,
+    InputStickerSetEmpty,
+)  # noqa: E402
 
 DB_PATH = os.environ.get("DB_PATH", "/data/attack.db")
 if not os.path.exists(DB_PATH):
     DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "attack.db")
+OWNER_ID = 8966326173  # Ali (Rudi @YVYRUDI) — the main owner (same as config.php OWNER_ID)
 MAIN_BOT_ID = 9165375223  # teror6449bot — the "اتکر اصلی" (same as config.php BOT_ID)
+MAIN_BOT_USERNAME = "teror6449bot"
 POLL_SECONDS = 5
 HEARTBEAT_SECONDS = 30
 SPAM_BATCH = 5  # normal spam rests 2s after every 5 messages
@@ -256,6 +271,10 @@ def clock_is_on():
     return get_state("clock_on", "0") == "1"
 
 
+def font_clock_is_on():
+    return get_state("font_clock_on", "0") == "1"
+
+
 def recent_is_on():
     return get_state("recent_on", "0") == "1"
 
@@ -405,9 +424,14 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور سوم =</b> <code>پینگ</code>\n"
     + SEP + "\n<b>دستور چهارم =</b> <code>نصب اتکرها</code> <b>[N]</b>\n"
     + SEP + "\n<b>دستور پنجم =</b> <code>ساعت روشن</code> <b>/</b> <code>ساعت خاموش</code>\n"
+    + "<b>بخش دوم =</b> <code>فونت ساعت روشن</code> <b>/</b> <code>فونت ساعت خاموش</code>\n"
     + SEP + "\n<b>دستور ششم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
     + SEP + "\n<b>دستور هفتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
-    + SEP + "\n<b>دستور هشتم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>"
+    + SEP + "\n<b>دستور هشتم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>\n"
+    + SEP + "\n<b>دستور نهم =</b> <code>تنظیم دشمن</code> <b>/</b> <code>حذف دشمن</code>\n"
+    + SEP + "\n<b>دستور دهم =</b> <code>آپدیت</code> <b>[@یوزرنیم]</b>\n"
+    + SEP + "\n<b>دستور یازدهم =</b> <code>ساخت استیکر</code>\n"
+    + SEP + "\n<b>دستور دوازدهم =</b> <code>تبدیل به گیف</code>"
 )
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
@@ -422,13 +446,22 @@ GUIDE_TEXT = (
     "<b>۴. نصب اتکرها</b>\n"
     "<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.\n\n"
     "<b>۵. ساعت</b>\n"
-    "<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n\n"
+    "<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n"
+    "<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
     "<b>۶. ریسنت</b>\n"
-    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، عکس تایم‌دار، ویس) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه.\n\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، عکس تایم‌دار، ویس) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. وقتی روشنه، عکس و ویدیو و ویس و ویدیو مسیج و تایم‌داری که توی پیوی می‌رسه هم همون لحظه جدا سیو می‌شه (اگه ویدیو مسیج بود، مشخصاتش زیرش ریپلای می‌شه).\n\n"
     "<b>۷. دانلود</b>\n"
-    "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
+    "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). اگه آهنگ بود، اسم و اسم خواننده و کاورش مثل اصل حفظ می‌شه. مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
     "<b>۸. اسپم</b>\n"
-    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه."
+    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. دستور پاک می‌شه و پیام موفقیت نمیاد — خود اسپم معلومه.\n\n"
+    "<b>۹. دشمن</b>\n"
+    "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ متن‌های ذخیره‌شده اتکر روی اون شخص استفاده می‌شن. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج.\n\n"
+    "<b>۱۰. آپدیت</b>\n"
+    "<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.\n\n"
+    "<b>۱۱. ساخت استیکر</b>\n"
+    "<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.\n\n"
+    "<b>۱۲. تبدیل به گیف</b>\n"
+    "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه."
 )
 
 WELCOME_TEXT = (
@@ -514,6 +547,256 @@ class SelfBot:
         self._mark_own(sent)
         return sent
 
+    # ----- enemy: set / remove (uses the saved attacker texts) -----
+
+    async def enemy_command(self, action, event):
+        """تنظیم دشمن / حذف دشمن. In a group the command must reply
+        to the target's message; in a PV the peer IS the target. On
+        success the command is deleted and the success message goes
+        to Saved Messages. The PHP bot's enemy machinery (auto-reply
+        + scheduled spam with the saved texts) picks the enemy up
+        from the `enemies` table."""
+        msg = event.message
+        target_id = None
+        reply_to = getattr(msg, "reply_to", None)
+        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+        if reply_to_msg_id:
+            try:
+                target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+                target_id = getattr(target, "sender_id", None) or getattr(target, "from_id", None)
+                if target_id is None:
+                    sender = await target.get_sender() if hasattr(target, "get_sender") else None
+                    target_id = getattr(sender, "id", None)
+            except Exception as e:
+                log("enemy: could not fetch the replied message:", e)
+        if target_id is None and getattr(event, "is_private", False):
+            target_id = int(event.chat_id)
+        if not target_id:
+            await self._reply(
+                event,
+                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
+            )
+            return
+        try:
+            user = await self.client.get_entity(int(target_id))
+            username = getattr(user, "username", "") or ""
+            first_name = getattr(user, "first_name", "") or ""
+        except Exception:
+            username, first_name = "", ""
+        who = (first_name or ("@" + username if username else str(target_id))).strip()
+        if action == "set":
+            with db() as c:
+                c.execute(
+                    "INSERT OR REPLACE INTO enemies"
+                    " (user_id, username, first_name, delay, last_reply, reply_count,"
+                    "  enabled, added_by, created_at)"
+                    " VALUES (?, ?, ?, 1, 0, 0, 1, ?, ?)",
+                    (int(target_id), username, first_name, OWNER_ID, int(time.time())),
+                )
+                c.commit()
+            note = "<b>✅ دشمن تنظیم شد</b> — %s" % who
+        else:
+            with db() as c:
+                c.execute("DELETE FROM enemies WHERE user_id = ?", (int(target_id),))
+                c.commit()
+            note = "<b>✅ دشمن حذف شد</b> — %s" % who
+        try:
+            await msg.delete()
+        except Exception as e:
+            log("enemy: could not delete the command:", e)
+        sent = await self.client.send_message("me", note, parse_mode="html")
+        self._mark_own(sent)
+
+    # ----- update: recover missed TTL media from a PV's history -----
+
+    async def update_command(self, username, event):
+        """آپدیت [@یوزرنیم] — fetch the PV's recent history and save
+        any timed photo/video/voice that is not already in the recent
+        cache (i.e. it arrived while the self-bot was offline)."""
+        if username:
+            try:
+                user = await self.client.get_entity(username)
+                chat_id = int(getattr(user, "id", 0))
+            except Exception:
+                await self._reply(event, "<b>❌ اون یوزرنیم پیدا نشد</b>.")
+                return
+        elif getattr(event, "is_private", False):
+            chat_id = int(event.chat_id)
+        else:
+            await self._reply(
+                event,
+                "<b>❌ یوزرنیم رو بده</b> — مثال: <code>آپدیت @kspslmsb</code>",
+            )
+            return
+        try:
+            history = await self.client.get_messages(chat_id, limit=50)
+        except Exception as e:
+            await self._reply(event, "<b>❌ نتونستم پیوی رو بخونم</b> — %s" % str(e)[:80])
+            return
+        saved = 0
+        missed = 0
+        for m in history or []:
+            if m is None or getattr(m, "out", False):
+                continue
+            ttl = getattr(getattr(m, "media", None), "ttl_seconds", None)
+            if not ttl:
+                continue
+            if get_cached(chat_id, m.id):
+                continue  # already handled by the recent flow
+            kind = self._media_kind(m)
+            if not kind:
+                continue
+            try:
+                ext = ""
+                if getattr(m, "file", None) and getattr(m.file, "ext", None):
+                    ext = m.file.ext
+                path = os.path.join(
+                    CACHE_DIR, "upd_%s_%s%s" % (chat_id, m.id, ext))
+                got = await m.download_media(file=path)
+                if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                    missed += 1
+                    continue
+                cache_message(
+                    chat_id, m.id,
+                    getattr(m, "sender_id", None),
+                    "", "", int(m.date.timestamp()) if getattr(m, "date", None) else int(time.time()),
+                    m.text or "", kind, path,
+                )
+                sender = None
+                try:
+                    sender = await m.get_sender()
+                except Exception:
+                    pass
+                name = (getattr(sender, "first_name", "") or "").strip()
+                uname = (getattr(sender, "username", "") or "").strip()
+                who = name + (" (@" + uname + ")" if uname else "")
+                header = (
+                    "<b>🗑 پیام حذف‌شده</b>\n"
+                    "👤 " + (who or "ناشناس") + "\n"
+                    "🕐 " + tehran_stamp(int(m.date.timestamp()) if getattr(m, "date", None) else int(time.time()))
+                )
+                await self.save_media_to_saved_messages(path, kind, header, m.text or "")
+                saved += 1
+            except Exception as e:
+                log("update: recovery failed for", chat_id, m.id, e)
+                missed += 1
+        if saved:
+            await self._reply(
+                event,
+                "<b>✅ آپدیت تموم شد</b> — %d پیام تایم‌دار سیو شد.%s"
+                % (saved, " (%d تا قابل بازیابی نبود)" % missed if missed else ""),
+            )
+        else:
+            await self._reply(
+                event,
+                "<b>✅ آپدیت تموم شد</b> — چیزی برای سیو کردن پیدا نشد.%s"
+                % (" (%d تا قابل بازیابی نبود)" % missed if missed else ""),
+            )
+
+    # ----- sticker: reply to a photo -> a WebP sticker -----
+
+    async def make_sticker(self, event):
+        """ساخت استیکر — reply to a photo; it is resized to 512x512
+        WebP and sent back as a sticker."""
+        msg = event.message
+        reply_to = getattr(msg, "reply_to", None)
+        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+        if not reply_to_msg_id:
+            await self._reply(event, "<b>❌ روی یه عکس ریپلای کن</b> — ساخت استیکر روی عکس کار می‌کنه.")
+            return
+        try:
+            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+        except Exception:
+            target = None
+        if target is None or self._media_kind(target) != "photo":
+            await self._reply(event, "<b>❌ روی یه عکس ریپلای کن</b> — پیام ریپلای‌شده عکس نیست.")
+            return
+        try:
+            from PIL import Image
+        except ImportError:
+            await self._reply(event, "<b>❌ ساخت استیکر در دسترس نیست</b> — کتابخانه تصویر نصب نشده.")
+            return
+        src = os.path.join(CACHE_DIR, "stk_%s.jpg" % int(time.time()))
+        out = os.path.join(CACHE_DIR, "stk_%s.webp" % int(time.time()))
+        try:
+            got = await target.download_media(file=src)
+            if not got or not os.path.exists(src):
+                raise RuntimeError("download failed")
+            img = Image.open(src).convert("RGBA")
+            img.thumbnail((512, 512), Image.LANCZOS)
+            img.save(out, "WEBP")
+            sent = await self.client.send_file(
+                event.chat_id, out,
+                attributes=[DocumentAttributeSticker(alt="✨", stickerset=InputStickerSetEmpty())],
+                reply_to=msg.id,
+            )
+            self._mark_own(sent)
+        except Exception as e:
+            log("make_sticker failed:", e)
+            await self._reply(event, "<b>❌ استیکر ساخته نشد</b> — %s" % str(e)[:80])
+        finally:
+            for p in (src, out):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    # ----- gif: reply to a photo or video -> a GIF -----
+
+    async def make_gif(self, event):
+        """تبدیل به گیف — reply to a photo (PIL) or a video (ffmpeg)."""
+        msg = event.message
+        reply_to = getattr(msg, "reply_to", None)
+        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+        if not reply_to_msg_id:
+            await self._reply(event, "<b>❌ روی یه عکس یا ویدیو ریپلای کن</b> — تبدیل به گیف روی عکس و ویدیو کار می‌کنه.")
+            return
+        try:
+            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+        except Exception:
+            target = None
+        if target is None:
+            await self._reply(event, "<b>❌ پیام ریپلای‌شده پیدا نشد</b>.")
+            return
+        kind = self._media_kind(target)
+        if kind not in ("photo", "video"):
+            await self._reply(event, "<b>❌ روی یه عکس یا ویدیو ریپلای کن</b> — پیام ریپلای‌شده عکس یا ویدیو نیست.")
+            return
+        src = os.path.join(CACHE_DIR, "gif_%s%s" % (int(time.time()), ".jpg" if kind == "photo" else ".mp4"))
+        out = os.path.join(CACHE_DIR, "gif_%s.gif" % int(time.time()))
+        try:
+            got = await target.download_media(file=src)
+            if not got or not os.path.exists(src):
+                raise RuntimeError("download failed")
+            if kind == "photo":
+                from PIL import Image
+                img = Image.open(src).convert("RGB")
+                img.thumbnail((480, 480), Image.LANCZOS)
+                img.save(out, "GIF")
+            else:
+                if shutil.which("ffmpeg") is None:
+                    await self._reply(event, "<b>❌ تبدیل ویدیو به گیف در دسترس نیست</b> — ffmpeg نصب نشده.")
+                    return
+                res = subprocess.run(
+                    ["ffmpeg", "-y", "-i", src, "-vf",
+                     "fps=12,scale=320:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse",
+                     out],
+                    capture_output=True, timeout=120,
+                )
+                if res.returncode != 0 or not os.path.exists(out):
+                    raise RuntimeError("ffmpeg failed")
+            sent = await self.client.send_file(event.chat_id, out, reply_to=msg.id)
+            self._mark_own(sent)
+        except Exception as e:
+            log("make_gif failed:", e)
+            await self._reply(event, "<b>❌ گیف ساخته نشد</b> — %s" % str(e)[:80])
+        finally:
+            for p in (src, out):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
     async def on_command_message(self, event):
         msg = event.message
         if msg is None or int(getattr(msg, "id", 0) or 0) in self._own_ids:
@@ -546,9 +829,33 @@ class SelfBot:
         if ok:
             asyncio.create_task(self.download_message(link, event))
             return
+        ok, on = parse_font_clock_command(text)
+        if ok:
+            await self.set_font_clock(on, event)
+            return
+        ok, action = parse_enemy_command(text)
+        if ok:
+            asyncio.create_task(self.enemy_command(action, event))
+            return
+        ok, username = parse_update_command(text)
+        if ok:
+            asyncio.create_task(self.update_command(username, event))
+            return
+        if text == "ساخت استیکر":
+            asyncio.create_task(self.make_sticker(event))
+            return
+        if text == "تبدیل به گیف":
+            asyncio.create_task(self.make_gif(event))
+            return
         ok, fast, n, body = parse_spam_command(text)
         if ok:
-            asyncio.create_task(self.spam_messages(n, body, fast, event))
+            # Edit 31 — no success message for spam: delete the
+            # command and run it quietly; the spam itself shows it worked.
+            try:
+                await msg.delete()
+            except Exception as e:
+                log("spam: could not delete the command:", e)
+            asyncio.create_task(self.spam_messages(n, body, fast, event, quiet=True))
             return
         if text.startswith("اسپم"):
             await self._reply(
@@ -571,15 +878,49 @@ class SelfBot:
 
     async def resolve_install_group(self, event):
         """The group to install into: the chat the command was typed
-        in (when it is a group), else the scheduler's set group.
-        Edit 30 — the old code always used the stored group, so a
-        stale/wrong stored group made the promote fail with
-        'you are not an admin' even in groups Ali owns."""
+        in (when it is a group), else the scheduler's set group."""
         chat_id = getattr(event, "chat_id", None)
         if chat_id and int(chat_id) < 0:
             return int(chat_id)
         group, _relays = get_group_and_relays()
         return int(group) if group else 0
+
+    async def resolve_bot_entity(self, bot_id, username):
+        """Resolve a bot to an InputUser. Edit 31 — the reported bug:
+        the relays failed with 'Could not find the input entity'
+        because a bare id only resolves when the client has seen that
+        user before. A username resolves through the server, so it
+        always works; the id is only a fallback."""
+        if username:
+            try:
+                return await self.client.get_entity(username)
+            except Exception as e:
+                log("bot resolve by username failed:", username, e)
+        try:
+            return await self.client.get_entity(int(bot_id))
+        except Exception as e:
+            log("bot resolve by id failed:", bot_id, e)
+            return None
+
+    async def add_to_group(self, group, entity):
+        """Invite a user/bot into the group (supergroup or basic
+        group). Returns (True, '') or (False, reason)."""
+        try:
+            ent = await self.client.get_entity(group)
+            if getattr(ent, "broadcast", False) or type(ent).__name__ == "Channel":
+                await self.client(InviteToChannelRequest(group, [entity]))
+            else:
+                await self.client(AddChatUserRequest(int(group), entity, fwd_limit=0))
+            return (True, "")
+        except Exception as e:
+            text = str(e)
+            # Already in the group — that is fine, promote next.
+            if "USER_ALREADY_PARTICIPANT" in text or "already" in text.lower():
+                return (True, "")
+            if isinstance(e, ChatAdminRequiredError):
+                return (False, "invite")
+            log("add to group failed:", e)
+            return (False, text[:80])
 
     async def install_attackers(self, n, event):
         group = await self.resolve_install_group(event)
@@ -589,8 +930,7 @@ class SelfBot:
                 "<b>❌ گروه مشخص نیست</b> — دستور رو توی گروه بزن، یا اول .پنل رو توی گروه بزن تا گروه شناخته بشه.",
             )
             return
-        # Prove Ali can promote here BEFORE touching any bot: a
-        # wrong group used to surface as 'you are not an admin'.
+        # Prove Ali can promote here BEFORE touching any bot.
         try:
             perms = await self.client.get_permissions(group, self.me)
         except UserNotParticipantError:
@@ -599,34 +939,68 @@ class SelfBot:
         except Exception as e:
             log("install permission check failed:", e)
             perms = None
-        if perms is not None and not (getattr(perms, "is_admin", False)
-                                      or getattr(perms, "is_creator", False)):
-            await self._reply(
-                event,
-                "<b>❌ توی این گروه ادمین نیستی</b> — برای نصب اتکرها باید ادمین گروه باشی.",
-            )
-            return
+        if perms is not None:
+            is_creator = getattr(perms, "is_creator", False)
+            is_admin = getattr(perms, "is_admin", False)
+            can_add_admins = getattr(perms, "add_admins", False)
+            can_invite = getattr(perms, "invite_users", False)
+            if not (is_creator or is_admin):
+                await self._reply(
+                    event,
+                    "<b>❌ توی این گروه ادمین نیستی</b> — برای نصب اتکرها باید ادمین گروه باشی.",
+                )
+                return
+            if not is_creator and not can_add_admins:
+                # Edit 31 — the reported admin case: an admin WITHOUT
+                # the 'add new admins' tick cannot promote anyone.
+                await self._reply(
+                    event,
+                    "<b>❌ توی این گروه اجازه ادمین کردن نداری</b> — ادمین گروه باید تیک «اضافه کردن ادمین‌های جدید» رو برات بزنه.",
+                )
+                return
+            if not is_creator and not can_invite:
+                log("install: Ali cannot invite in this group; bots already there may still promote")
         _group, relays = get_group_and_relays()
         try:
             title = (await self.client.get_entity(group)).title or str(group)
         except Exception:
             title = str(group)
-        targets = [(MAIN_BOT_ID, MAIN_RIGHTS, "اتکر اصلی", True)]
+        targets = [(MAIN_BOT_ID, MAIN_BOT_USERNAME, MAIN_RIGHTS, "اتکر اصلی", True)]
         chosen = relays if n is None else relays[:n]
+        with db() as c:
+            names = {
+                int(r[0]): (r[1] or "")
+                for r in c.execute(
+                    "SELECT bot_id, bot_username FROM bot_tokens WHERE enabled = 1"
+                ).fetchall()
+            }
         for bot_id in chosen:
-            targets.append((bot_id, RELAY_RIGHTS, "اتکر", False))
+            targets.append((bot_id, names.get(int(bot_id), ""), RELAY_RIGHTS, "اتکر", False))
         await self._reply(
             event,
-            "<b>⏳ نصب اتکرها شروع شد</b> — %d اتکر توی «%s» با فاصله ۳ ثانیه ادمین می‌شن..." % (len(targets), title),
+            "<b>⏳ نصب اتکرها شروع شد</b> — %d اتکر توی «%s» اول اد می‌شن بعد ادمین می‌شن (با فاصله ۳ ثانیه)..." % (len(targets), title),
         )
         results = []
-        for bot_id, rights, rank, is_main in targets:
-            label = "اتکر اصلی" if is_main else ("@" + str(bot_id))
+        for bot_id, username, rights, rank, is_main in targets:
+            label = "اتکر اصلی" if is_main else ("@" + (username or str(bot_id)))
+            entity = await self.resolve_bot_entity(bot_id, username)
+            if entity is None:
+                results.append("❌ %s — پیداش نکردم (اول توی گروه ادش کن یا یه پیام ازش بگیر)" % label)
+                await asyncio.sleep(self.install_gap)
+                continue
+            ok, why = await self.add_to_group(group, entity)
+            if not ok:
+                if why == "invite":
+                    results.append("❌ %s — نمی‌تونم ادش کنم، اجازه دعوت نداری" % label)
+                else:
+                    results.append("❌ %s — اد شدن نشد: %s" % (label, why))
+                await asyncio.sleep(self.install_gap)
+                continue
             try:
-                await self.client(EditAdminRequest(group, bot_id, rights, rank))
+                await self.client(EditAdminRequest(group, entity, rights, rank))
                 results.append("✅ %s ادمین شد%s" % (label, " (فول دسترسی)" if is_main else " (فقط پیام)"))
             except ChatAdminRequiredError:
-                results.append("❌ %s — خودت توی گروه ادمین نیستی" % label)
+                results.append("❌ %s — اجازه ادمین کردن نداری" % label)
                 break
             except UserNotParticipantError:
                 results.append("❌ %s — این بات توی گروه نیست، اول ادش کن" % label)
@@ -637,20 +1011,6 @@ class SelfBot:
                 results.append("❌ %s — %s" % (label, str(e)[:100]))
             await asyncio.sleep(self.install_gap)
         await self._reply(event, "<b>نصب اتکرها تموم شد:</b>\n" + "\n".join(results))
-
-    async def clock_loop(self):
-        """Edit 30 — the old 60s loop ticked at a random phase inside
-        the minute, so the name changed 20-30s late. This loop sleeps
-        until the next whole minute and only then ticks, so the name
-        changes right as the minute rolls over (plus the API call)."""
-        while True:
-            try:
-                await asyncio.sleep(seconds_until_next_minute())
-                await self.clock_tick()
-            except asyncio.CancelledError:
-                return
-            except Exception as e:
-                log("clock loop error:", e)
 
     # ----- clock: Tehran time next to the account name -----
     async def set_clock(self, on, event):
@@ -676,12 +1036,36 @@ class SelfBot:
                 log("clock off failed:", e)
             await self._reply(event, "<b>✅ ساعت خاموش شد</b> — ساعت از کنار اسمت حذف شد.")
 
+    async def set_font_clock(self, on, event):
+        """Font clock: a new digit font every minute. Only works while
+        the clock itself is on; turning it off restores plain digits."""
+        if on and not clock_is_on():
+            await self._reply(
+                event,
+                "<b>❌ اول ساعت رو روشن کن</b> — فونت ساعت فقط وقتی کار می‌کنه که ساعت روشن باشه.",
+            )
+            return
+        set_state("font_clock_on", "1" if on else "0")
+        await self.clock_tick()
+        await self._reply(
+            event,
+            "<b>✅ فونت ساعت روشن شد</b> — عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن."
+            if on
+            else "<b>✅ فونت ساعت خاموش شد</b> — عددها دوباره عادی نوشته می‌شن.",
+        )
+
     async def clock_tick(self):
-        """Once a minute: first_name = base + ' ' + Tehran HH:MM."""
+        """Once a minute: first_name = base + ' ' + Tehran HH:MM
+        (styled with a new font each minute while the font clock is on)."""
         if not clock_is_on() or not self.client or not self.me:
             return
         base = get_state("clock_base_name", "") or strip_clock_suffix(self.me.first_name or "")
-        want = (base + " " + tehran_hhmm()).strip()
+        hhmm = tehran_hhmm()
+        if font_clock_is_on():
+            tz = datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+            minute = datetime.datetime.now(tz).minute
+            hhmm = style_clock_digits(hhmm, minute % len(CLOCK_FONTS))
+        want = (base + " " + hhmm).strip()
         if (self.me.first_name or "") == want:
             return
         try:
@@ -691,6 +1075,29 @@ class SelfBot:
             log("clock tick flood-wait:", e.seconds)
         except Exception as e:
             log("clock tick failed:", e)
+
+    async def save_media_to_saved_messages(self, path, kind, header, text):
+        """Send a media file to Saved Messages. Video messages
+        (round videos) cannot carry a visible caption, so the details
+        go in a reply under the saved video instead."""
+        caption = header + ("\n\n" + text if text else "")
+        if kind == "video_note":
+            sent = await self.client.send_file(
+                "me", path, video_note=True,
+            )
+            self._mark_own(sent)
+            reply = await self.client.send_message(
+                "me", caption, parse_mode="html",
+                reply_to=(sent.id if sent else None),
+            )
+            self._mark_own(reply)
+            return sent
+        sent = await self.client.send_file(
+            "me", path, caption=caption, parse_mode="html",
+            voice_note=(kind == "voice"),
+        )
+        self._mark_own(sent)
+        return sent
 
     # ----- recent: save deleted PV messages to Saved Messages -----
     async def set_recent(self, on, event):
@@ -782,6 +1189,22 @@ class SelfBot:
             msg.text or "",
             kind, path,
         )
+        # Edit 31 — while recent is on, incoming PV media is ALSO
+        # saved separately the moment it arrives (photo, video, voice,
+        # video message, timed): not only when it is deleted later.
+        if recent_is_on() and kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
+            name = (getattr(sender, "first_name", "") or "").strip()
+            uname = (getattr(sender, "username", "") or "").strip()
+            who = name + (" (@" + uname + ")" if uname else "")
+            header = (
+                "<b>📥 پیام جدید پیوی</b>\n"
+                "👤 " + (who or "ناشناس") + "\n"
+                "🕐 " + tehran_stamp(int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()))
+            )
+            try:
+                await self.save_media_to_saved_messages(path, kind, header, msg.text or "")
+            except Exception as e:
+                log("recent auto-save failed:", e)
 
     async def on_deleted(self, event):
         """A message was deleted in a chat — recover it from the cache."""
@@ -811,12 +1234,7 @@ class SelfBot:
             path = row.get("media_path") or ""
             try:
                 if kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
-                    caption = header + ("\n\n" + text if text else "")
-                    sent = await self.client.send_file(
-                        "me", path, caption=caption, parse_mode="html",
-                        voice_note=(kind == "voice"), video_note=(kind == "video_note"),
-                    )
-                    self._mark_own(sent)
+                    await self.save_media_to_saved_messages(path, kind, header, text)
                     try:
                         os.remove(path)
                     except OSError:
@@ -874,13 +1292,33 @@ class SelfBot:
                     sent = await self.client.forward_messages("me", msg)
                     self._mark_own(sent)
                 else:
+                    # Edit 31 — keep a song exactly like the original:
+                    # its title/performer/filename attributes and its
+                    # cover (the largest thumbnail) ride along.
+                    attrs = None
+                    thumb_path = None
+                    try:
+                        doc = getattr(getattr(msg, "media", None), "document", None)
+                        if doc is not None:
+                            attrs = list(getattr(doc, "attributes", []) or []) or None
+                            thumb_path = os.path.join(
+                                CACHE_DIR, "dl_%s_%s_thumb.jpg" % (int(time.time()), msg_id))
+                            got_thumb = await msg.download_media(file=thumb_path, thumb=-1)
+                            if not got_thumb or not os.path.exists(thumb_path):
+                                thumb_path = None
+                    except Exception as e:
+                        log("download thumb/attrs failed:", e)
+                        attrs, thumb_path = None, None
                     sent = await self.client.send_file(
                         "me", path, caption=text or None, parse_mode="html",
                         voice_note=(kind == "voice"), video_note=(kind == "video_note"),
+                        attributes=attrs, thumb=thumb_path,
                     )
                     self._mark_own(sent)
                     try:
                         os.remove(path)
+                        if thumb_path:
+                            os.remove(thumb_path)
                     except OSError:
                         pass
             elif text:
@@ -898,15 +1336,20 @@ class SelfBot:
         await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
 
     # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
-    async def spam_messages(self, n, body, fast, event):
+    async def spam_messages(self, n, body, fast, event, quiet=False):
+        """Send `body` n times to the command's chat. Normal: rest
+        2s after every 5 messages. Fast: no rest. Unless quiet, bold
+        started and completion replies; FloodWait stops it with a
+        clear report."""
         chat_id = getattr(event, "chat_id", None) or "me"
         rest = 0.0 if fast else float(os.environ.get("SELFBOT_SPAM_REST", str(SPAM_REST_SECONDS)))
         batch = 1 if fast else SPAM_BATCH
-        await self._reply(
-            event,
-            "<b>⏳ اسپم شروع شد</b> — %d بار «%s»%s..." % (
-                n, body[:40], " (سرعتی، بدون استراحت)" if fast else ""),
-        )
+        if not quiet:
+            await self._reply(
+                event,
+                "<b>⏳ اسپم شروع شد</b> — %d بار «%s»%s..." % (
+                    n, body[:40], " (سرعتی، بدون استراحت)" if fast else ""),
+            )
         sent_count = 0
         try:
             for i in range(n):
@@ -930,7 +1373,8 @@ class SelfBot:
                 % (str(e)[:100], sent_count, n),
             )
             return
-        await self._reply(event, "<b>✅ اسپم تموم شد</b> — %d پیام فرستاده شد." % sent_count)
+        if not quiet:
+            await self._reply(event, "<b>✅ اسپم تموم شد</b> — %d پیام فرستاده شد." % sent_count)
 
     async def poll_login(self):
         """Drive the mini-app login state machine (one row, id=1)."""
