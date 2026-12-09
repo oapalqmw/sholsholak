@@ -39,6 +39,7 @@ Without them the mini app login asks for them first.
 import asyncio
 import datetime
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -49,15 +50,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from util import (  # noqa: E402
     CLOCK_FONTS,
+    find_media_link,
     is_guide_command,
     is_panel_command,
     is_ping_command,
+    MANAGER_COMMANDS,
     normalize_phone,
     parse_clock_command,
+    parse_command,
     parse_download_command,
+    parse_downloader_command,
     parse_enemy_command,
     parse_font_clock_command,
     parse_install_command,
+    parse_manager_command,
     parse_message_link,
     parse_recent_command,
     parse_spam_command,
@@ -81,6 +87,7 @@ from telethon.errors import (  # noqa: E402
     UserNotParticipantError,
 )
 from telethon.sessions import StringSession  # noqa: E402
+from telethon.tl.functions import PingRequest  # noqa: E402
 from telethon.tl.functions.account import UpdateProfileRequest  # noqa: E402
 from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest  # noqa: E402
 from telethon.tl.functions.messages import AddChatUserRequest  # noqa: E402
@@ -93,7 +100,16 @@ from telethon.tl.types import (  # noqa: E402
 DB_PATH = os.environ.get("DB_PATH", "/data/attack.db")
 if not os.path.exists(DB_PATH):
     DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "attack.db")
+# Edit 33 (self-maker): the MAIN db holds the shared PHP-bot data
+# (bot_tokens, scheduler, enemy_texts, selfbot_accounts). A
+# subscriber's process uses its OWN db file for its state (session,
+# login, clock, recent, enemies, managers) and reads the shared data
+# from MAIN_DB_PATH. For Ali's own process both are the same file.
+MAIN_DB_PATH = os.environ.get("MAIN_DB_PATH", "") or DB_PATH
 OWNER_ID = 8966326173  # Ali (Rudi @YVYRUDI) — the main owner (same as config.php OWNER_ID)
+# The account this process acts as: Ali by default; a subscriber's
+# subprocess is started with SELFBOT_OWNER_ID=<their Telegram id>.
+SELFBOT_OWNER_ID = int(os.environ.get("SELFBOT_OWNER_ID", str(OWNER_ID)) or OWNER_ID)
 MAIN_BOT_ID = 9165375223  # teror6449bot — the "اتکر اصلی" (same as config.php BOT_ID)
 MAIN_BOT_USERNAME = "teror6449bot"
 POLL_SECONDS = 5
@@ -105,22 +121,40 @@ CACHE_MAX_AGE = 7 * 24 * 3600
 MEDIA_MAX_BYTES = 50 * 1024 * 1024  # skip downloading media bigger than this
 # Deleted-message evidence: media files next to the DB (on Railway
 # that is /data/selfbot_cache, on the same volume as attack.db).
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "selfbot_cache")
+# A subscriber's db file (selfbot_<uid>.db) gets its own cache dir.
+def cache_dir_for(db_path):
+    d = os.path.dirname(os.path.abspath(db_path))
+    base = os.path.basename(db_path)
+    if base.startswith("selfbot_") and base.endswith(".db"):
+        return os.path.join(d, "selfbot_cache_" + base[len("selfbot_"):-3])
+    return os.path.join(d, "selfbot_cache")
+
+
+CACHE_DIR = cache_dir_for(DB_PATH)
+
+LOG_TAG = "[selfbot]" if SELFBOT_OWNER_ID == OWNER_ID else "[selfbot:%d]" % SELFBOT_OWNER_ID
 
 
 def log(*a):
-    print("[selfbot]", *a, flush=True)
+    print(LOG_TAG, *a, flush=True)
 
 
-def db():
-    conn = sqlite3.connect(DB_PATH, timeout=10)
+def db(path=None):
+    conn = sqlite3.connect(path or DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def get_login_row():
+def user_db_path(uid):
+    """The per-user db file for a subscriber (<db-dir>/selfbot_<uid>.db)."""
+    return os.path.join(
+        os.path.dirname(os.path.abspath(MAIN_DB_PATH)), "selfbot_%d.db" % int(uid)
+    )
+
+
+def get_login_row(path=None):
     try:
-        with db() as c:
+        with db(path) as c:
             r = c.execute("SELECT * FROM self_login WHERE id = 1").fetchone()
             return dict(r) if r else None
     except Exception as e:  # table missing until setup_database runs
@@ -128,7 +162,7 @@ def get_login_row():
         return None
 
 
-def get_api_creds():
+def get_api_creds(path=None):
     """(api_id, api_hash): Railway env vars win; otherwise the values
     Ali entered in the mini app (masked inputs, stored in self_login).
     Read at use time, not import time — the creds may arrive after
@@ -137,7 +171,7 @@ def get_api_creds():
     env_hash = os.environ.get("TELETHON_API_HASH", "") or ""
     if env_id and env_hash:
         return int(env_id), env_hash
-    row = get_login_row()
+    row = get_login_row(path)
     if row:
         try:
             return int(row.get("api_id") or 0), row.get("api_hash") or ""
@@ -146,13 +180,13 @@ def get_api_creds():
     return 0, ""
 
 
-def set_login(state=None, **fields):
+def set_login(state=None, path=None, **fields):
     # Two steps, not an UPSERT: the INSERT of an UPSERT only sets the
     # columns in its own VALUES list, so on a FRESH row every field
     # (e.g. the phone) was silently dropped and the login failed with
     # "invalid number". Ensure the row, then UPDATE it.
     try:
-        with db() as c:
+        with db(path) as c:
             now = int(time.time())
             c.execute(
                 "INSERT OR IGNORE INTO self_login (id, state, updated_at) "
@@ -177,10 +211,10 @@ def set_login(state=None, **fields):
         log("login row write failed:", e)
 
 
-def get_session():
+def get_session(path=None):
     # There is only one self account, so any stored session is the one.
     try:
-        with db() as c:
+        with db(path) as c:
             r = c.execute(
                 "SELECT session_string FROM self_accounts "
                 "WHERE session_string != '' AND session_string IS NOT NULL LIMIT 1"
@@ -191,8 +225,8 @@ def get_session():
         return ""
 
 
-def save_session(user_id, first_name, username, session_string):
-    with db() as c:
+def save_session(user_id, first_name, username, session_string, path=None):
+    with db(path) as c:
         c.execute(
             "INSERT OR REPLACE INTO self_accounts "
             "(user_id, first_name, username, activated_at, session_string) "
@@ -201,17 +235,18 @@ def save_session(user_id, first_name, username, session_string):
         )
 
 
-def clear_session():
+def clear_session(path=None):
     try:
-        with db() as c:
+        with db(path) as c:
             c.execute("DELETE FROM self_accounts")
     except Exception as e:
         log("session clear failed:", e)
 
 
-def get_group_and_relays():
-    """(scheduler group id, [relay bot ids in Tokens list order])."""
-    with db() as c:
+def get_group_and_relays(path=None):
+    """(scheduler group id, [relay bot ids in Tokens list order]).
+    Shared data (Ali's attacker bots) — read from the MAIN db."""
+    with db(path or MAIN_DB_PATH) as c:
         g = c.execute("SELECT chat_id FROM scheduler WHERE id = 1").fetchone()
         group = int(g[0]) if g and g[0] else 0
         rows = c.execute(
@@ -221,9 +256,9 @@ def get_group_and_relays():
         return group, [int(r[0]) for r in rows if r[0]]
 
 
-def heartbeat():
+def heartbeat(path=None):
     try:
-        with db() as c:
+        with db(path) as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS selfbot_status"
                 "(id INTEGER PRIMARY KEY, last_beat INTEGER)"
@@ -237,9 +272,9 @@ def heartbeat():
         log("heartbeat failed:", e)
 
 
-def get_state(key, default=""):
+def get_state(key, default="", path=None):
     try:
-        with db() as c:
+        with db(path) as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS selfbot_state"
                 "(key TEXT PRIMARY KEY, value TEXT)"
@@ -251,9 +286,9 @@ def get_state(key, default=""):
         return default
 
 
-def set_state(key, value):
+def set_state(key, value, path=None):
     try:
-        with db() as c:
+        with db(path) as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS selfbot_state"
                 "(key TEXT PRIMARY KEY, value TEXT)"
@@ -267,20 +302,24 @@ def set_state(key, value):
         log("state write failed:", e)
 
 
-def clock_is_on():
-    return get_state("clock_on", "0") == "1"
+def clock_is_on(path=None):
+    return get_state("clock_on", "0", path) == "1"
 
 
-def font_clock_is_on():
-    return get_state("font_clock_on", "0") == "1"
+def font_clock_is_on(path=None):
+    return get_state("font_clock_on", "0", path) == "1"
 
 
-def recent_is_on():
-    return get_state("recent_on", "0") == "1"
+def recent_is_on(path=None):
+    return get_state("recent_on", "0", path) == "1"
 
 
-def ensure_recent_table():
-    with db() as c:
+def downloader_is_on(path=None):
+    return get_state("downloader_on", "0", path) == "1"
+
+
+def ensure_recent_table(path=None):
+    with db(path) as c:
         c.execute(
             "CREATE TABLE IF NOT EXISTS selfbot_recent"
             "(chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, "
@@ -288,29 +327,37 @@ def ensure_recent_table():
             "text TEXT, media_type TEXT, media_path TEXT, "
             "PRIMARY KEY (chat_id, msg_id))"
         )
+        # Edit 33 — is_ttl marks timed media (the mini app counts
+        # "تایم‌دارها" from it). Old rows have no column; add it.
+        try:
+            c.execute("ALTER TABLE selfbot_recent ADD COLUMN is_ttl INTEGER DEFAULT 0")
+        except Exception:
+            pass
 
 
 def cache_message(chat_id, msg_id, sender_id, sender_name, sender_username,
-                  date, text, media_type, media_path):
+                  date, text, media_type, media_path, is_ttl=False, path=None):
     try:
-        ensure_recent_table()
-        with db() as c:
+        ensure_recent_table(path)
+        with db(path) as c:
             c.execute(
                 "INSERT OR REPLACE INTO selfbot_recent "
                 "(chat_id, msg_id, sender_id, sender_name, sender_username, "
-                "date, text, media_type, media_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "date, text, media_type, media_path, is_ttl) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(chat_id), int(msg_id), int(sender_id or 0),
                  sender_name or "", sender_username or "", int(date or 0),
-                 text or "", media_type or "", media_path or ""),
+                 text or "", media_type or "", media_path or "",
+                 1 if is_ttl else 0),
             )
     except Exception as e:
         log("recent cache failed:", e)
 
 
-def get_cached(chat_id, msg_id):
+def get_cached(chat_id, msg_id, path=None):
     try:
-        ensure_recent_table()
-        with db() as c:
+        ensure_recent_table(path)
+        with db(path) as c:
             r = c.execute(
                 "SELECT * FROM selfbot_recent WHERE chat_id = ? AND msg_id = ?",
                 (int(chat_id), int(msg_id)),
@@ -321,7 +368,7 @@ def get_cached(chat_id, msg_id):
         return None
 
 
-def get_cached_any(msg_id):
+def get_cached_any(msg_id, path=None):
     """Most recent cached row with this message id, any chat.
 
     Edit 30 — the bug that broke recent: Telegram's
@@ -331,8 +378,8 @@ def get_cached_any(msg_id):
     Message ids are per-chat, so two chats can share one id; the
     most recent row is the best guess and the cache is small."""
     try:
-        ensure_recent_table()
-        with db() as c:
+        ensure_recent_table(path)
+        with db(path) as c:
             r = c.execute(
                 "SELECT * FROM selfbot_recent WHERE msg_id = ? "
                 "ORDER BY date DESC LIMIT 1",
@@ -344,10 +391,10 @@ def get_cached_any(msg_id):
         return None
 
 
-def delete_cached(chat_id, msg_id, remove_file=True):
-    row = get_cached(chat_id, msg_id)
+def delete_cached(chat_id, msg_id, remove_file=True, path=None):
+    row = get_cached(chat_id, msg_id, path)
     try:
-        with db() as c:
+        with db(path) as c:
             c.execute(
                 "DELETE FROM selfbot_recent WHERE chat_id = ? AND msg_id = ?",
                 (int(chat_id), int(msg_id)),
@@ -361,11 +408,11 @@ def delete_cached(chat_id, msg_id, remove_file=True):
             pass
 
 
-def prune_cache():
+def prune_cache(path=None):
     """Keep the recent cache bounded: 7 days / 500 rows, oldest first."""
     try:
-        ensure_recent_table()
-        with db() as c:
+        ensure_recent_table(path)
+        with db(path) as c:
             old = c.execute(
                 "SELECT chat_id, msg_id, media_path FROM selfbot_recent "
                 "WHERE date < ?",
@@ -394,6 +441,189 @@ def prune_cache():
                     pass
     except Exception as e:
         log("recent prune failed:", e)
+
+
+# ---- Edit 33: self enemies + managers (own lists, NOT the PHP
+# bot's `enemies` table — Ali wants self enemies separate) ----
+def ensure_self_lists(path=None):
+    with db(path) as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS selfbot_enemies"
+            "(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, "
+            "added_at INTEGER)"
+        )
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS selfbot_managers"
+            "(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, "
+            "added_at INTEGER)"
+        )
+
+
+def get_self_enemies(path=None):
+    try:
+        ensure_self_lists(path)
+        with db(path) as c:
+            return [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM selfbot_enemies ORDER BY added_at ASC"
+                ).fetchall()
+            ]
+    except Exception as e:
+        log("self enemies read failed:", e)
+        return []
+
+
+def is_self_enemy(user_id, path=None):
+    try:
+        ensure_self_lists(path)
+        with db(path) as c:
+            return c.execute(
+                "SELECT 1 FROM selfbot_enemies WHERE user_id = ?", (int(user_id),)
+            ).fetchone() is not None
+    except Exception:
+        return False
+
+
+def add_self_enemy(user_id, username, first_name, path=None):
+    ensure_self_lists(path)
+    with db(path) as c:
+        c.execute(
+            "INSERT OR REPLACE INTO selfbot_enemies "
+            "(user_id, username, first_name, added_at) VALUES (?, ?, ?, ?)",
+            (int(user_id), username or "", first_name or "", int(time.time())),
+        )
+
+
+def remove_self_enemy(user_id, path=None):
+    ensure_self_lists(path)
+    with db(path) as c:
+        c.execute("DELETE FROM selfbot_enemies WHERE user_id = ?", (int(user_id),))
+
+
+def clear_self_enemies(path=None):
+    ensure_self_lists(path)
+    with db(path) as c:
+        c.execute("DELETE FROM selfbot_enemies")
+
+
+def get_self_managers(path=None):
+    try:
+        ensure_self_lists(path)
+        with db(path) as c:
+            return [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM selfbot_managers ORDER BY added_at ASC"
+                ).fetchall()
+            ]
+    except Exception as e:
+        log("self managers read failed:", e)
+        return []
+
+
+def is_self_manager(user_id, path=None):
+    try:
+        ensure_self_lists(path)
+        with db(path) as c:
+            return c.execute(
+                "SELECT 1 FROM selfbot_managers WHERE user_id = ?", (int(user_id),)
+            ).fetchone() is not None
+    except Exception:
+        return False
+
+
+def add_self_manager(user_id, username, first_name, path=None):
+    ensure_self_lists(path)
+    with db(path) as c:
+        c.execute(
+            "INSERT OR REPLACE INTO selfbot_managers "
+            "(user_id, username, first_name, added_at) VALUES (?, ?, ?, ?)",
+            (int(user_id), username or "", first_name or "", int(time.time())),
+        )
+
+
+def remove_self_manager(user_id, path=None):
+    ensure_self_lists(path)
+    with db(path) as c:
+        c.execute("DELETE FROM selfbot_managers WHERE user_id = ?", (int(user_id),))
+
+
+def get_enemy_texts(path=None):
+    """The saved attacker texts (the PHP bot's enemy_texts table,
+    shared) — the self enemy auto-reply uses ONLY these."""
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            return [
+                r[0]
+                for r in c.execute("SELECT text FROM enemy_texts").fetchall()
+                if r[0]
+            ]
+    except Exception as e:
+        log("enemy texts read failed:", e)
+        return []
+
+
+def get_account_row(user_id, path=None):
+    """One selfbot_accounts row (the self-maker registry, shared)."""
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            r = c.execute(
+                "SELECT * FROM selfbot_accounts WHERE user_id = ?", (int(user_id),)
+            ).fetchone()
+            return dict(r) if r else None
+    except Exception:
+        return None
+
+
+def ensure_selfbot_schema(path=None):
+    """Create every table a self-bot process needs in its own db."""
+    with db(path) as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS self_accounts"
+            "(user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, "
+            "activated_at INTEGER, session_string TEXT DEFAULT '')"
+        )
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS self_login"
+            "(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', "
+            "phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', "
+            "password TEXT DEFAULT '', state TEXT DEFAULT 'idle', "
+            "error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, "
+            "api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')"
+        )
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS selfbot_status"
+            "(id INTEGER PRIMARY KEY, last_beat INTEGER)"
+        )
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS selfbot_state"
+            "(key TEXT PRIMARY KEY, value TEXT)"
+        )
+        ensure_recent_table(path)
+        ensure_self_lists(path)
+
+
+def download_media_link(url, out_path):
+    """Download an Instagram/TikTok video with yt-dlp. Returns True
+    when a non-empty file was produced. (Module-level so tests can
+    monkeypatch it; the real call is a subprocess with a timeout.)"""
+    try:
+        r = subprocess.run(
+            [
+                "yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+                "--no-playlist", "-o", out_path, "--", url,
+            ],
+            capture_output=True, text=True, timeout=90,
+        )
+        return (
+            r.returncode == 0
+            and os.path.exists(out_path)
+            and os.path.getsize(out_path) > 0
+        )
+    except Exception as e:
+        log("yt-dlp download failed:", e)
+        return False
 
 
 MAIN_RIGHTS = ChatAdminRights(
@@ -429,9 +659,12 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور هفتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
     + SEP + "\n<b>دستور هشتم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>\n"
     + SEP + "\n<b>دستور نهم =</b> <code>تنظیم دشمن</code> <b>/</b> <code>حذف دشمن</code>\n"
+    + "<b>بخش دوم =</b> <code>لیست دشمنان</code> <b>/</b> <code>پاکسازی دشمنان</code>\n"
     + SEP + "\n<b>دستور دهم =</b> <code>آپدیت</code> <b>[@یوزرنیم]</b>\n"
     + SEP + "\n<b>دستور یازدهم =</b> <code>ساخت استیکر</code>\n"
-    + SEP + "\n<b>دستور دوازدهم =</b> <code>تبدیل به گیف</code>"
+    + SEP + "\n<b>دستور دوازدهم =</b> <code>تبدیل به گیف</code>\n"
+    + SEP + "\n<b>دستور سیزدهم =</b> <code>تنظیم مدیر</code> <b>/</b> <code>حذف مدیر</code>\n"
+    + SEP + "\n<b>دستور چهاردهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>"
 )
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
@@ -449,19 +682,23 @@ GUIDE_TEXT = (
     "<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n"
     "<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
     "<b>۶. ریسنت</b>\n"
-    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، عکس تایم‌دار، ویس) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. وقتی روشنه، عکس و ویدیو و ویس و ویدیو مسیج و تایم‌داری که توی پیوی می‌رسه هم همون لحظه جدا سیو می‌شه (اگه ویدیو مسیج بود، مشخصاتش زیرش ریپلای می‌شه).\n\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، عکس تایم‌دار، ویس) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فقط پیام‌های تایم‌دار موقع رسیدن هم جدا سیو می‌شن (چون زود ناپدید می‌شن)؛ عکس و ویس و گیف و استیکر عادی فقط وقتی حذف بشن سیو می‌شن. اگه ویدیو مسیج سیو شد، مشخصاتش زیرش ریپلای می‌شه.\n\n"
     "<b>۷. دانلود</b>\n"
     "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). اگه آهنگ بود، اسم و اسم خواننده و کاورش مثل اصل حفظ می‌شه. مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
     "<b>۸. اسپم</b>\n"
-    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. دستور پاک می‌شه و پیام موفقیت نمیاد — خود اسپم معلومه.\n\n"
+    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. دستور پاک می‌شه و پیام موفقیت نمیاد — خود اسپم معلومه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.\n\n"
     "<b>۹. دشمن</b>\n"
-    "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ متن‌های ذخیره‌شده اتکر روی اون شخص استفاده می‌شن. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج.\n\n"
+    "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ دشمن وارد لیست دشمنای سلف می‌شه (نه دشمنان اتکر) و سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.\n\n"
     "<b>۱۰. آپدیت</b>\n"
     "<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.\n\n"
     "<b>۱۱. ساخت استیکر</b>\n"
     "<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.\n\n"
     "<b>۱۲. تبدیل به گیف</b>\n"
-    "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه."
+    "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.\n\n"
+    "<b>۱۳. مدیر</b>\n"
+    "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی داره.\n\n"
+    "<b>۱۴. دانلودر</b>\n"
+    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — فقط اینستا و تیکتاک. وقتی روشنه، هرجا لینک این دوتا فرستاده بشه (توی هر چت یا پیوی)، پیام لینک حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه."
 )
 
 WELCOME_TEXT = (
@@ -470,7 +707,11 @@ WELCOME_TEXT = (
 
 
 class SelfBot:
-    def __init__(self):
+    def __init__(self, owner_id=None):
+        # The account this instance acts as: Ali by default; a
+        # subscriber's subprocess passes its own Telegram id.
+        self.owner_id = int(owner_id if owner_id is not None else SELFBOT_OWNER_ID)
+        self.is_owner = self.owner_id == OWNER_ID
         self.client = None
         self.me = None
         self.pending_phone = None
@@ -481,6 +722,15 @@ class SelfBot:
         # IDs of messages this process sent itself: the outgoing
         # watcher must not treat its own replies/saves as commands.
         self._own_ids = set()
+        # Enemy auto-reply cooldown: last reply time per enemy user.
+        self._enemy_last_reply = {}
+        # Subscription expiry (subscriber instances): True while the
+        # account is expired and waiting for a renewal.
+        self.expired = False
+        # Self-maker supervisor (Ali's instance only): uid -> Popen.
+        self._child_procs = {}
+        # Last measured ping (ms) and when it was measured.
+        self._last_ping_at = 0.0
 
     def _mark_own(self, msg):
         try:
@@ -547,15 +797,16 @@ class SelfBot:
         self._mark_own(sent)
         return sent
 
-    # ----- enemy: set / remove (uses the saved attacker texts) -----
+    # ----- enemy: the SELF list (Edit 33) -----
+    # Ali: "وقتی روی یکی تنظیم دشمن میزنم نمیخوام وارد دشمنان اتکر
+    # بشه میخوام وارد دشمنای سلف بشه" — the enemy goes into the
+    # self-bot's OWN list (selfbot_enemies), NOT the PHP bot's
+    # `enemies` table. The self-bot itself replies to the enemy's
+    # messages with ONLY the saved attacker texts (enemy_texts).
 
-    async def enemy_command(self, action, event):
-        """تنظیم دشمن / حذف دشمن. In a group the command must reply
-        to the target's message; in a PV the peer IS the target. On
-        success the command is deleted and the success message goes
-        to Saved Messages. The PHP bot's enemy machinery (auto-reply
-        + scheduled spam with the saved texts) picks the enemy up
-        from the `enemies` table."""
+    async def _resolve_target(self, event):
+        """(target_id, username, first_name) from a reply (group) or
+        the PV peer; (None, '', '') when neither works."""
         msg = event.message
         target_id = None
         reply_to = getattr(msg, "reply_to", None)
@@ -568,44 +819,196 @@ class SelfBot:
                     sender = await target.get_sender() if hasattr(target, "get_sender") else None
                     target_id = getattr(sender, "id", None)
             except Exception as e:
-                log("enemy: could not fetch the replied message:", e)
+                log("target: could not fetch the replied message:", e)
         if target_id is None and getattr(event, "is_private", False):
             target_id = int(event.chat_id)
         if not target_id:
-            await self._reply(
-                event,
-                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
-            )
-            return
+            return None, "", ""
         try:
             user = await self.client.get_entity(int(target_id))
             username = getattr(user, "username", "") or ""
             first_name = getattr(user, "first_name", "") or ""
         except Exception:
             username, first_name = "", ""
+        return int(target_id), username, first_name
+
+    async def enemy_command(self, action, event):
+        """تنظیم دشمن / حذف دشمن / لیست دشمنان / پاکسازی دشمنان."""
+        if action == "list":
+            rows = get_self_enemies()
+            if not rows:
+                await self._reply(event, "<b>لیست دشمنان خالیه</b> — هنوز دشمنی تنظیم نشده.")
+                return
+            lines = []
+            for r in rows:
+                who = (r.get("first_name") or "").strip()
+                if r.get("username"):
+                    who += " (@" + r["username"] + ")"
+                lines.append("• %s" % (who or str(r["user_id"])))
+            await self._reply(
+                event, "<b>👥 لیست دشمنان (%d نفر):</b>\n%s" % (len(rows), "\n".join(lines))
+            )
+            return
+        if action == "clear":
+            clear_self_enemies()
+            await self._reply(event, "<b>✅ لیست دشمنان پاکسازی شد</b>.")
+            return
+        target_id, username, first_name = await self._resolve_target(event)
+        if not target_id:
+            await self._reply(
+                event,
+                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
+            )
+            return
         who = (first_name or ("@" + username if username else str(target_id))).strip()
         if action == "set":
-            with db() as c:
-                c.execute(
-                    "INSERT OR REPLACE INTO enemies"
-                    " (user_id, username, first_name, delay, last_reply, reply_count,"
-                    "  enabled, added_by, created_at)"
-                    " VALUES (?, ?, ?, 1, 0, 0, 1, ?, ?)",
-                    (int(target_id), username, first_name, OWNER_ID, int(time.time())),
-                )
-                c.commit()
+            add_self_enemy(target_id, username, first_name)
             note = "<b>✅ دشمن تنظیم شد</b> — %s" % who
         else:
-            with db() as c:
-                c.execute("DELETE FROM enemies WHERE user_id = ?", (int(target_id),))
-                c.commit()
+            remove_self_enemy(target_id)
             note = "<b>✅ دشمن حذف شد</b> — %s" % who
         try:
-            await msg.delete()
+            await event.message.delete()
         except Exception as e:
             log("enemy: could not delete the command:", e)
         sent = await self.client.send_message("me", note, parse_mode="html")
         self._mark_own(sent)
+
+    async def enemy_auto_reply(self, event):
+        """An enemy sent a message: reply to it with a saved attacker
+        text (enemy_texts ONLY). 3s cooldown per enemy so one flood of
+        messages does not become a flood of replies."""
+        sender_id = getattr(event, "sender_id", None)
+        if not sender_id or not is_self_enemy(sender_id):
+            return False
+        now = time.time()
+        if now - self._enemy_last_reply.get(int(sender_id), 0) < 3:
+            return True  # still an enemy — just cooling down
+        texts = get_enemy_texts()
+        if not texts:
+            return True
+        try:
+            sent = await event.reply(random.choice(texts))
+            self._mark_own(sent)
+            self._enemy_last_reply[int(sender_id)] = now
+        except Exception as e:
+            log("enemy auto-reply failed:", e)
+        return True
+
+    # ----- manager: تنظیم مدیر / حذف مدیر (command 13) -----
+
+    async def manager_command(self, action, event):
+        """Set/remove a self-bot manager. Only the owner may do this
+        (the dispatch enforces it)."""
+        target_id, username, first_name = await self._resolve_target(event)
+        if not target_id:
+            await self._reply(
+                event,
+                "<b>❌ روی پیام طرف ریپلای کن</b> — توی گروه باید روی پیام اون شخص ریپلای بزنی؛ توی پیوی لازم نیست.",
+            )
+            return
+        who = (first_name or ("@" + username if username else str(target_id))).strip()
+        if action == "set":
+            add_self_manager(target_id, username, first_name)
+            note = (
+                "<b>✅ مدیر تنظیم شد</b> — %s\n"
+                "دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>)؛ "
+                "به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی داره."
+                % who
+            )
+        else:
+            remove_self_manager(target_id)
+            note = "<b>✅ مدیر حذف شد</b> — %s" % who
+        await self._reply(event, note)
+
+    # ----- downloader: دانلودر روشن / خاموش (command 14) -----
+
+    async def set_downloader(self, on, event):
+        set_state("downloader_on", "1" if on else "0")
+        if on:
+            await self._reply(
+                event,
+                "<b>✅ دانلودر روشن شد</b> — هرجا لینک اینستا یا تیکتاک فرستاده بشه، پیامش حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.",
+            )
+        else:
+            await self._reply(event, "<b>✅ دانلودر خاموش شد</b>.")
+
+    async def handle_media_link(self, event, own=False):
+        """An Instagram/TikTok link was sent (incoming, or Ali's own
+        outgoing message): download the video, delete the link
+        message, send the video with NO caption. Returns True when a
+        link was handled."""
+        msg = event.message
+        text = (getattr(msg, "text", None) or "").strip()
+        link = find_media_link(text)
+        if not link:
+            return False
+        if not downloader_is_on():
+            return False
+        chat_id = getattr(event, "chat_id", None) or "me"
+        out_path = os.path.join(
+            CACHE_DIR, "dl_%s_%s.mp4" % (chat_id, getattr(msg, "id", 0))
+        )
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            ok = download_media_link(link, out_path)
+        except Exception as e:
+            log("downloader failed:", e)
+            ok = False
+        if not ok:
+            if own:
+                await self._reply(
+                    event, "<b>❌ دانلود نشد</b> — نتونستم ویدیوی این لینک رو بگیرم.",
+                )
+            return True  # a link was found; leave the message alone
+        try:
+            await msg.delete()
+        except Exception as e:
+            log("downloader: could not delete the link message:", e)
+        try:
+            sent = await self.client.send_file(chat_id, out_path)
+            self._mark_own(sent)
+        except Exception as e:
+            log("downloader send failed:", e)
+            if own:
+                await self._reply(event, "<b>❌ دانلود نشد</b> — %s" % str(e)[:80])
+        finally:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        return True
+
+    # ----- ping measurement (the mini app ping box) -----
+
+    async def measure_ping(self):
+        """One real MTProto round trip, in ms (None on failure)."""
+        if not self.client:
+            return None
+        try:
+            t0 = time.monotonic()
+            await self.client(PingRequest(ping_id=random.randint(1, 2 ** 31)))
+            return int((time.monotonic() - t0) * 1000)
+        except Exception as e:
+            log("ping measure failed:", e)
+            return None
+
+    async def maybe_measure_ping(self, force=False):
+        """Measure the ping when the mini app asked for one
+        (ping_requested_at set) or every 30s; store it in state."""
+        if not self.client or not self.me:
+            return
+        now = time.time()
+        requested = get_state("ping_requested_at", "0")
+        if not force and requested == "0" and now - self._last_ping_at < 30:
+            return
+        ms = await self.measure_ping()
+        if ms is not None:
+            set_state("last_ping_ms", str(ms))
+            set_state("last_ping_at", str(int(now)))
+            self._last_ping_at = now
+        if requested != "0":
+            set_state("ping_requested_at", "0")
 
     # ----- update: recover missed TTL media from a PV's history -----
 
@@ -797,6 +1200,62 @@ class SelfBot:
                 except OSError:
                     pass
 
+    async def dispatch_command(self, key, payload, event, is_manager=False):
+        """Run one parsed command. `is_manager` = a manager's
+        dot-prefixed command (only MANAGER_COMMANDS may run)."""
+        if key == "panel":
+            await self._reply(event, COMMANDS_TEXT)
+        elif key == "guide":
+            await self._reply(event, GUIDE_TEXT)
+        elif key == "ping":
+            await self.reply_ping(event)
+        elif key == "install":
+            asyncio.create_task(self.install_attackers(payload, event))
+        elif key == "clock":
+            await self.set_clock(payload, event)
+        elif key == "font_clock":
+            await self.set_font_clock(payload, event)
+        elif key == "recent":
+            await self.set_recent(payload, event)
+        elif key == "download":
+            asyncio.create_task(self.download_message(payload, event))
+        elif key == "enemy":
+            asyncio.create_task(self.enemy_command(payload, event))
+        elif key == "update":
+            asyncio.create_task(self.update_command(payload, event))
+        elif key == "sticker":
+            asyncio.create_task(self.make_sticker(event))
+        elif key == "gif":
+            asyncio.create_task(self.make_gif(event))
+        elif key == "manager":
+            # Owner only — a manager may never set/remove managers.
+            if is_manager:
+                await self._reply(
+                    event, "<b>❌ این دستور فقط برای صاحب سلفه</b>.")
+                return
+            asyncio.create_task(self.manager_command(payload, event))
+        elif key == "downloader":
+            await self.set_downloader(payload, event)
+        elif key == "spam":
+            fast, n, body = payload
+            # Edit 31 — no success message for spam: delete the
+            # command and run it quietly; the spam itself shows it worked.
+            # Edit 33 — when the command replied to someone, the spam
+            # messages reply to that person's message too.
+            reply_to = None
+            reply_to_msg = getattr(
+                getattr(event.message, "reply_to", None), "reply_to_msg_id", None
+            )
+            if reply_to_msg:
+                reply_to = reply_to_msg
+            try:
+                await event.message.delete()
+            except Exception as e:
+                log("spam: could not delete the command:", e)
+            asyncio.create_task(
+                self.spam_messages(n, body, fast, event, quiet=True, reply_to=reply_to)
+            )
+
     async def on_command_message(self, event):
         msg = event.message
         if msg is None or int(getattr(msg, "id", 0) or 0) in self._own_ids:
@@ -804,58 +1263,9 @@ class SelfBot:
         text = (msg.text or "").strip()
         if not text:
             return
-        if is_panel_command(text):
-            await self._reply(event, COMMANDS_TEXT)
-            return
-        if is_guide_command(text):
-            await self._reply(event, GUIDE_TEXT)
-            return
-        if is_ping_command(text):
-            await self.reply_ping(event)
-            return
-        ok, n = parse_install_command(text)
-        if ok:
-            asyncio.create_task(self.install_attackers(n, event))
-            return
-        ok, on = parse_clock_command(text)
-        if ok:
-            await self.set_clock(on, event)
-            return
-        ok, on = parse_recent_command(text)
-        if ok:
-            await self.set_recent(on, event)
-            return
-        ok, link = parse_download_command(text)
-        if ok:
-            asyncio.create_task(self.download_message(link, event))
-            return
-        ok, on = parse_font_clock_command(text)
-        if ok:
-            await self.set_font_clock(on, event)
-            return
-        ok, action = parse_enemy_command(text)
-        if ok:
-            asyncio.create_task(self.enemy_command(action, event))
-            return
-        ok, username = parse_update_command(text)
-        if ok:
-            asyncio.create_task(self.update_command(username, event))
-            return
-        if text == "ساخت استیکر":
-            asyncio.create_task(self.make_sticker(event))
-            return
-        if text == "تبدیل به گیف":
-            asyncio.create_task(self.make_gif(event))
-            return
-        ok, fast, n, body = parse_spam_command(text)
-        if ok:
-            # Edit 31 — no success message for spam: delete the
-            # command and run it quietly; the spam itself shows it worked.
-            try:
-                await msg.delete()
-            except Exception as e:
-                log("spam: could not delete the command:", e)
-            asyncio.create_task(self.spam_messages(n, body, fast, event, quiet=True))
+        key, payload = parse_command(text)
+        if key is not None:
+            await self.dispatch_command(key, payload, event)
             return
         if text.startswith("اسپم"):
             await self._reply(
@@ -863,8 +1273,9 @@ class SelfBot:
                 "<b>❌ اسپم درست نیست</b> — مثال: <code>اسپم 10 سلام</code> یا <code>اسپم سرعتی 10 سلام</code> (حداکثر ۱۰۰۰).",
             )
             return
-        # Not a command — ignore (also covers our own replies, which
-        # are outgoing too but never match a command exactly).
+        # Not a command: an Instagram/TikTok link of Ali's own is
+        # handled by the downloader (command 14) when it is on.
+        await self.handle_media_link(event, own=True)
 
     async def reply_ping(self, event):
         """Ping is a number: measure one real round trip, then show it."""
@@ -922,6 +1333,61 @@ class SelfBot:
             log("add to group failed:", e)
             return (False, text[:80])
 
+    @staticmethod
+    def _intersect_rights(wanted, allowed):
+        """AND a wanted ChatAdminRights with the promoter's own rights.
+        Telegram rejects a promote whose rights are not a subset of the
+        promoter's — this is the real cause of the admin-group error
+        Ali reported (the bots were ADDED fine, the promote failed)."""
+        if allowed is None:
+            return wanted
+        fields = (
+            "change_info", "post_messages", "edit_messages",
+            "delete_messages", "ban_users", "invite_users",
+            "pin_messages", "add_admins", "anonymous", "manage_call",
+            "manage_topics", "post_stories", "edit_stories",
+            "delete_stories", "manage_chat",
+        )
+        out = {}
+        for f in fields:
+            w = getattr(wanted, f, None)
+            a = getattr(allowed, f, None)
+            out[f] = bool(w) and bool(a) if w is not None else None
+        # `other` is a legacy flag (not in the fields above).
+        if getattr(wanted, "other", None) is not None:
+            out["other"] = bool(getattr(wanted, "other", False)) and bool(
+                getattr(allowed, "other", False)
+            )
+        return ChatAdminRights(**{k: v for k, v in out.items() if v is not None})
+
+    @staticmethod
+    def _rights_with(rights, **overrides):
+        """A copy of a ChatAdminRights with some fields overridden."""
+        fields = (
+            "change_info", "post_messages", "edit_messages",
+            "delete_messages", "ban_users", "invite_users",
+            "pin_messages", "add_admins", "anonymous", "manage_call",
+            "manage_topics", "post_stories", "edit_stories",
+            "delete_stories", "manage_chat",
+        )
+        vals = {f: getattr(rights, f, None) for f in fields}
+        vals.update(overrides)
+        if getattr(rights, "other", None) is not None:
+            vals["other"] = getattr(rights, "other")
+        return ChatAdminRights(**{k: v for k, v in vals.items() if v is not None})
+
+    @staticmethod
+    def _rights_names(rights):
+        names = {
+            "change_info": "تغییر اطلاعات", "post_messages": "ارسال پیام",
+            "edit_messages": "ویرایش پیام", "delete_messages": "حذف پیام",
+            "ban_users": "بن کردن", "invite_users": "دعوت",
+            "pin_messages": "پین کردن", "add_admins": "ادمین کردن",
+            "anonymous": "ناشناس بودن", "manage_call": "مدیریت تماس",
+            "manage_topics": "مدیریت تاپیک",
+        }
+        return [v for k, v in names.items() if getattr(rights, k, False)]
+
     async def install_attackers(self, n, event):
         group = await self.resolve_install_group(event)
         if not group:
@@ -960,12 +1426,43 @@ class SelfBot:
                 return
             if not is_creator and not can_invite:
                 log("install: Ali cannot invite in this group; bots already there may still promote")
+        # Edit 33 — the admin-group bug: the bots were ADDED fine but
+        # the promote failed with "your admin rights do not allow you
+        # to do this or you passed the wrong rights combination".
+        # Telegram only lets a promoter grant rights he HIMSELF has,
+        # and only the creator can grant add_admins/anonymous. So a
+        # non-creator promotes with the intersection of the wanted
+        # rights and his own rights (a relay whose only right,
+        # post_messages, he lacks still promotes — with no rights).
+        my_rights = None
+        if perms is not None:
+            part = getattr(perms, "participant", None)
+            my_rights = getattr(part, "admin_rights", None) if part else None
+        is_creator = perms is not None and getattr(perms, "is_creator", False)
+        if is_creator or perms is None:
+            # Creator: full rights. Permission check failed: try the
+            # full set too — the promote reports the real error then.
+            main_rights, relay_rights = MAIN_RIGHTS, RELAY_RIGHTS
+            dropped = []
+        else:
+            main_rights = self._intersect_rights(MAIN_RIGHTS, my_rights)
+            main_rights = self._rights_with(
+                main_rights, add_admins=False, anonymous=False
+            )
+            relay_rights = self._intersect_rights(RELAY_RIGHTS, my_rights)
+            if not self._rights_names(relay_rights):
+                relay_rights = ChatAdminRights()
+            dropped = [
+                name
+                for name in self._rights_names(MAIN_RIGHTS)
+                if name not in self._rights_names(main_rights)
+            ]
         _group, relays = get_group_and_relays()
         try:
             title = (await self.client.get_entity(group)).title or str(group)
         except Exception:
             title = str(group)
-        targets = [(MAIN_BOT_ID, MAIN_BOT_USERNAME, MAIN_RIGHTS, "اتکر اصلی", True)]
+        targets = [(MAIN_BOT_ID, MAIN_BOT_USERNAME, main_rights, "اتکر اصلی", True)]
         chosen = relays if n is None else relays[:n]
         with db() as c:
             names = {
@@ -975,7 +1472,7 @@ class SelfBot:
                 ).fetchall()
             }
         for bot_id in chosen:
-            targets.append((bot_id, names.get(int(bot_id), ""), RELAY_RIGHTS, "اتکر", False))
+            targets.append((bot_id, names.get(int(bot_id), ""), relay_rights, "اتکر", False))
         await self._reply(
             event,
             "<b>⏳ نصب اتکرها شروع شد</b> — %d اتکر توی «%s» اول اد می‌شن بعد ادمین می‌شن (با فاصله ۳ ثانیه)..." % (len(targets), title),
@@ -1010,6 +1507,11 @@ class SelfBot:
             except Exception as e:
                 results.append("❌ %s — %s" % (label, str(e)[:100]))
             await asyncio.sleep(self.install_gap)
+        if dropped:
+            results.append(
+                "⚠️ اتکر اصلی با دسترسی محدود ادمین شد (بدون: %s) — چون خودت توی این گروه این دسترسی‌ها رو نداری."
+                % "، ".join(dropped)
+            )
         await self._reply(event, "<b>نصب اتکرها تموم شد:</b>\n" + "\n".join(results))
 
     # ----- clock: Tehran time next to the account name -----
@@ -1155,10 +1657,35 @@ class SelfBot:
         return "document"
 
     async def on_incoming_message(self, event):
-        """Cache incoming PV messages (text + media) for the recent feature."""
+        """Incoming messages (groups + PVs): manager dot-commands,
+        the downloader (IG/TikTok links), the enemy auto-reply, and
+        the recent cache for PVs. Order matters: a manager's command
+        is a command, not a message to cache or reply to."""
         msg = event.message
         if msg is None or getattr(msg, "out", False):
             return
+        text = (msg.text or "").strip()
+        sender_id = getattr(event, "sender_id", None)
+        # 1) A manager's dot-prefixed command (e.g. ".پینگ") — the dot
+        # is REQUIRED for managers; without it this is a normal message.
+        if text.startswith(".") and sender_id and is_self_manager(sender_id):
+            key, payload = parse_command(text[1:])
+            if key is not None:
+                if key not in MANAGER_COMMANDS:
+                    await self._reply(
+                        event,
+                        "<b>❌ این دستور برای مدیرها در دسترس نیست</b> — مدیرها فقط به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی دارن.",
+                    )
+                    return
+                await self.dispatch_command(key, payload, event, is_manager=True)
+                return
+        # 2) The downloader: an IG/TikTok link anywhere, when it is on.
+        if text and await self.handle_media_link(event):
+            return
+        # 3) An enemy's message: reply with a saved attacker text.
+        if sender_id and await self.enemy_auto_reply(event):
+            return
+        # 4) The recent cache: PVs only (groups are not recovered).
         if not getattr(event, "is_private", False):
             return
         chat_id = getattr(event, "chat_id", None)
@@ -1166,6 +1693,7 @@ class SelfBot:
             return  # Saved Messages to self — nothing to recover there
         sender = await event.get_sender() if hasattr(event, "get_sender") else None
         kind = self._media_kind(msg)
+        is_ttl = getattr(getattr(msg, "media", None), "ttl_seconds", None) is not None
         path = ""
         if kind:
             size = 0
@@ -1200,17 +1728,20 @@ class SelfBot:
             getattr(sender, "username", "") or "",
             int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()),
             msg.text or "",
-            kind, path,
+            kind, path, is_ttl=is_ttl,
         )
-        # Edit 31 — while recent is on, incoming PV media is ALSO
-        # saved separately the moment it arrives (photo, video, voice,
-        # video message, timed): not only when it is deleted later.
-        if recent_is_on() and kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
+        # Edit 33 — Ali's correction of Edit 31: while recent is on,
+        # ONLY timed media is saved the moment it arrives (a timed
+        # photo/video/voice/video message disappears, so that is the
+        # only moment it can be saved). Ordinary photos, voice,
+        # gifs and stickers are NOT saved on arrival — only when they
+        # are DELETED (the on_deleted path) or when they are timed.
+        if recent_is_on() and is_ttl and kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
             name = (getattr(sender, "first_name", "") or "").strip()
             uname = (getattr(sender, "username", "") or "").strip()
             who = name + (" (@" + uname + ")" if uname else "")
             header = (
-                "<b>📥 پیام جدید پیوی</b>\n"
+                "<b>📥 پیام تایم‌دار پیوی</b>\n"
                 "👤 " + (who or "ناشناس") + "\n"
                 "🕐 " + tehran_stamp(int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()))
             )
@@ -1349,11 +1880,12 @@ class SelfBot:
         await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
 
     # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
-    async def spam_messages(self, n, body, fast, event, quiet=False):
+    async def spam_messages(self, n, body, fast, event, quiet=False, reply_to=None):
         """Send `body` n times to the command's chat. Normal: rest
         2s after every 5 messages. Fast: no rest. Unless quiet, bold
         started and completion replies; FloodWait stops it with a
-        clear report."""
+        clear report. When the command replied to someone (reply_to),
+        every spam message replies to that person's message too."""
         chat_id = getattr(event, "chat_id", None) or "me"
         rest = 0.0 if fast else float(os.environ.get("SELFBOT_SPAM_REST", str(SPAM_REST_SECONDS)))
         batch = 1 if fast else SPAM_BATCH
@@ -1366,7 +1898,10 @@ class SelfBot:
         sent_count = 0
         try:
             for i in range(n):
-                msg = await self.client.send_message(chat_id, body)
+                if reply_to:
+                    msg = await self.client.send_message(chat_id, body, reply_to=reply_to)
+                else:
+                    msg = await self.client.send_message(chat_id, body)
                 self._mark_own(msg)
                 sent_count += 1
                 if not fast and (i + 1) % batch == 0 and i + 1 < n:
@@ -1397,6 +1932,16 @@ class SelfBot:
         state = row.get("state") or "idle"
         if state == "logged_out":
             if self.client:
+                # Edit 33 — Ali: on logout, first write in Saved
+                # Messages that the self is logging out, then log out.
+                try:
+                    await self.client.send_message(
+                        "me",
+                        "<b>👋 سلف داره لاگ اوت می‌زنه</b> — تا وقتی دوباره ساخته بشه، دستورها کار نمی‌کنن.",
+                        parse_mode="html",
+                    )
+                except Exception as e:
+                    log("logout note failed:", e)
                 try:
                     await self.client.log_out()
                 except Exception:
@@ -1501,7 +2046,94 @@ class SelfBot:
             log("welcome message failed:", e)
         log("logged in as", self.me.first_name, "@" + (self.me.username or ""))
 
+    # ----- self-maker supervisor (Ali's instance only) -----
+    def _supervisor_env(self, uid):
+        env = dict(os.environ)
+        env.pop("TELETHON_API_ID", None)  # a subscriber uses THEIR OWN
+        env.pop("TELETHON_API_HASH", None)  # creds (mini app), not Ali's
+        env["DB_PATH"] = user_db_path(uid)
+        env["MAIN_DB_PATH"] = MAIN_DB_PATH
+        env["SELFBOT_OWNER_ID"] = str(int(uid))
+        return env
+
+    async def _supervise(self):
+        """Keep one subprocess per active subscriber account. Runs
+        only in Ali's own instance; a subscriber's process never
+        supervises. A crashed child is respawned; a removed account's
+        child is terminated."""
+        try:
+            with db(MAIN_DB_PATH) as c:
+                rows = c.execute(
+                    "SELECT user_id FROM selfbot_accounts WHERE status = 'active'"
+                ).fetchall()
+            active = {int(r[0]) for r in rows}
+        except Exception:
+            active = set()
+        for uid, proc in list(self._child_procs.items()):
+            if proc.poll() is not None:
+                del self._child_procs[uid]  # exited — respawn below if active
+            elif uid not in active:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                del self._child_procs[uid]
+                log("supervisor: stopped the process for", uid)
+        for uid in active:
+            if uid == OWNER_ID or uid in self._child_procs:
+                continue
+            try:
+                ensure_selfbot_schema(user_db_path(uid))
+                proc = subprocess.Popen(
+                    [sys.executable, os.path.abspath(__file__)],
+                    env=self._supervisor_env(uid),
+                )
+                self._child_procs[uid] = proc
+                log("supervisor: started the process for", uid)
+            except Exception as e:
+                log("supervisor: could not start the process for", uid, e)
+
+    async def _check_subscription(self):
+        """Subscriber instances only: when the subscription expires,
+        send the expiry note to Saved Messages, disconnect, and wait
+        for a renewal (the session is KEPT, so a renewal reconnects
+        with it — 'با سشن وارد شه'). A removed account exits."""
+        if self.is_owner or not self.me:
+            return
+        row = get_account_row(self.owner_id)
+        if row is None:
+            log("subscription: account removed, exiting")
+            raise SystemExit(0)
+        expires_at = int(row.get("expires_at") or 0)
+        status = row.get("status") or ""
+        if status != "active" or expires_at <= int(time.time()):
+            if not self.expired:
+                self.expired = True
+                try:
+                    await self.client.send_message(
+                        "me",
+                        "<b>⏰ اشتراک سلف تموم شد</b> — سلف لاگ اوت شد. برای تمدید، صاحب سلف باید اشتراک رو تمدید کنه.",
+                        parse_mode="html",
+                    )
+                except Exception as e:
+                    log("expiry note failed:", e)
+                try:
+                    await self.client.disconnect()
+                except Exception:
+                    pass
+                self.client = None
+                self.me = None
+                self.handler_registered = False
+                log("subscription expired; waiting for a renewal")
+            return
+        if self.expired:
+            # Renewed — reconnect with the kept session.
+            self.expired = False
+            log("subscription renewed; reconnecting")
+            await self.connect_with_session()
+
     async def run(self):
+        ensure_selfbot_schema()
         if not get_api_creds()[0]:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
         await self.connect_with_session()
@@ -1509,18 +2141,37 @@ class SelfBot:
         asyncio.create_task(self.clock_loop())
         last_beat = 0
         last_prune = time.time()
+        last_supervise = 0
         while True:
             now = time.time()
             if now - last_beat >= HEARTBEAT_SECONDS:
                 heartbeat()
                 last_beat = now
+            # The ping box asks for a fresh measurement (a request must
+            # be answered within ~5s, not at the next 30s heartbeat).
+            try:
+                await self.maybe_measure_ping()
+            except Exception as e:
+                log("ping measure failed:", e)
             if now - last_prune >= 3600:
                 prune_cache()
                 last_prune = now
+            if self.is_owner and now - last_supervise >= 30:
+                last_supervise = now
+                try:
+                    await self._supervise()
+                except Exception as e:
+                    log("supervisor error:", e)
             try:
                 await self.poll_login()
             except Exception as e:
                 log("poll error:", e)
+            try:
+                await self._check_subscription()
+            except SystemExit:
+                raise
+            except Exception as e:
+                log("subscription check failed:", e)
             await asyncio.sleep(POLL_SECONDS)
 
 
@@ -1529,6 +2180,8 @@ def main():
     try:
         asyncio.run(bot.run())
     except KeyboardInterrupt:
+        pass
+    except SystemExit:
         pass
 
 

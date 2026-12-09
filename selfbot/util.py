@@ -240,7 +240,8 @@ def parse_font_clock_command(text):
 
 
 def parse_enemy_command(text):
-    """'تنظیم دشمن' -> (True, 'set'); 'حذف دشمن' -> (True, 'remove')."""
+    """'تنظیم دشمن' -> (True, 'set'); 'حذف دشمن' -> (True, 'remove');
+    'لیست دشمنان' -> (True, 'list'); 'پاکسازی دشمنان' -> (True, 'clear')."""
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
@@ -248,7 +249,118 @@ def parse_enemy_command(text):
         return (True, "set")
     if t == "حذف دشمن":
         return (True, "remove")
+    if t == "لیست دشمنان":
+        return (True, "list")
+    if t == "پاکسازی دشمنان":
+        return (True, "clear")
     return (False, None)
+
+
+def parse_manager_command(text):
+    """'تنظیم مدیر' -> (True, 'set'); 'حذف مدیر' -> (True, 'remove')."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "تنظیم مدیر":
+        return (True, "set")
+    if t == "حذف مدیر":
+        return (True, "remove")
+    return (False, None)
+
+
+def parse_downloader_command(text):
+    """'دانلودر روشن' -> (True, True); 'دانلودر خاموش' -> (True, False)."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "دانلودر روشن":
+        return (True, True)
+    if t == "دانلودر خاموش":
+        return (True, False)
+    return (False, None)
+
+
+# Instagram + TikTok links (the downloader, command 14, only these two).
+_MEDIA_LINK_RE = re.compile(
+    r"https?://(?:www\.)?(?:instagram\.com|tiktok\.com|vm\.tiktok\.com)/\S+",
+    re.IGNORECASE,
+)
+
+
+def find_media_link(text):
+    """First Instagram/TikTok link in a message, or None."""
+    if not isinstance(text, str):
+        return None
+    m = _MEDIA_LINK_RE.search(text)
+    return m.group(0).rstrip(").,") if m else None
+
+
+# ---- Edit 33: one parser for every command, shared by the owner
+# dispatch and the manager dispatch (managers use a dot prefix). ----
+# Keys: panel, guide, ping, install, clock, font_clock, recent,
+# download, spam, enemy, update, sticker, gif, manager, downloader.
+# The payload is whatever the handler needs (n / on / link / action /
+# (fast, n, body) / username).
+def parse_command(text):
+    """Parse a command text (no dot — strip it before calling).
+    Returns (key, payload) or (None, None)."""
+    if not isinstance(text, str):
+        return (None, None)
+    t = text.strip()
+    if not t:
+        return (None, None)
+    if is_panel_command(t):
+        return ("panel", None)
+    if is_guide_command(t):
+        return ("guide", None)
+    if is_ping_command(t):
+        return ("ping", None)
+    ok, n = parse_install_command(t)
+    if ok:
+        return ("install", n)
+    ok, on = parse_clock_command(t)
+    if ok:
+        return ("clock", on)
+    ok, on = parse_recent_command(t)
+    if ok:
+        return ("recent", on)
+    ok, link = parse_download_command(t)
+    if ok:
+        return ("download", link)
+    ok, on = parse_font_clock_command(t)
+    if ok:
+        return ("font_clock", on)
+    ok, action = parse_enemy_command(t)
+    if ok:
+        return ("enemy", action)
+    ok, username = parse_update_command(t)
+    if ok:
+        return ("update", username)
+    if t == "ساخت استیکر":
+        return ("sticker", None)
+    if t == "تبدیل به گیف":
+        return ("gif", None)
+    ok, fast, n, body = parse_spam_command(t)
+    if ok:
+        return ("spam", (fast, n, body))
+    ok, action = parse_manager_command(t)
+    if ok:
+        return ("manager", action)
+    ok, on = parse_downloader_command(t)
+    if ok:
+        return ("downloader", on)
+    return (None, None)
+
+
+# Commands a self-bot manager (مدیر) may use (dot-prefixed):
+# 1-4 (پنل، راهنما، پینگ، نصب اتکرها), 7-9 (دانلود، اسپم، دشمن),
+# 11-12 (ساخت استیکر، تبدیل به گیف). NOT clock, font clock, recent,
+# update, manager, downloader.
+MANAGER_COMMANDS = {
+    "panel", "guide", "ping", "install",
+    "download", "spam", "enemy",
+    "sticker", "gif",
+}
 
 
 def parse_update_command(text):
