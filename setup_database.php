@@ -483,6 +483,14 @@ CREATE TABLE IF NOT EXISTS selfbot_status(
     last_beat INTEGER DEFAULT 0
 )
 ");
+// (Edit 37) The heartbeat also records whether the client is
+// really connected+logged in (connected=1) or not (0), so the
+// mini app stops showing a logged-out self as active. The Python
+// heartbeat adds the same column by migration on old DBs.
+try {
+    $db->exec("ALTER TABLE selfbot_status ADD COLUMN connected INTEGER DEFAULT 0");
+} catch (Exception $e) {
+}
 try {
     $db->exec("ALTER TABLE self_accounts ADD COLUMN session_string TEXT DEFAULT ''");
 } catch (Exception $e) {

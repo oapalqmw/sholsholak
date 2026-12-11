@@ -3475,7 +3475,28 @@ function selfIsActive($uid)
     try {
         $stmt = $db->prepare("SELECT user_id FROM self_accounts WHERE user_id = ?");
         $stmt->execute([(int)$uid]);
-        return $stmt->fetchColumn() !== false;
+        if ($stmt->fetchColumn() === false) {
+            return false; // no session — never logged in, or logged out
+        }
+        // Edit 37 — the session row alone is NOT proof the self is
+        // live: after a logout the process keeps heartbeating, so
+        // the mini app used to show a logged-out self as active.
+        // The process heartbeats connected=1 only while its client
+        // is actually logged in (see selfbot/main.py heartbeat()).
+        $row = $db->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return true; // the process never heartbeated yet — trust the session row
+        }
+        $connected = 1;
+        try {
+            $c = $db->query("SELECT connected FROM selfbot_status WHERE id = 1")->fetchColumn();
+            $connected = ($c === false || $c === null) ? 1 : (int)$c;
+        } catch (Exception $e) {
+            // Old DB without the column (before the first post-deploy
+            // heartbeat adds it): fall back to the beat alone.
+            $connected = 1;
+        }
+        return $connected === 1 && (time() - (int)$row["last_beat"]) < 120;
     } catch (Exception $e) {
         return false;
     }
@@ -3753,6 +3774,93 @@ function selfPingRequest()
         "at" => ($at === false || $at === null) ? 0 : (int)$at,
     ];
 }
+// Edit 37 — the control page (کنترل گزینه‌ها): the six on/off
+// options, stored in the self-bot's selfbot_state table. The
+// Python process reads these flags live (the clock tick restores
+// the name/bio when a flag it reads is off), so flipping one here
+// takes effect within a minute.
+function selfToggleKeys()
+{
+    return ["clock_on", "font_clock_on", "bio_clock_on", "font_bio_clock_on", "recent_on", "downloader_on"];
+}
+function selfToggles()
+{
+    $db = selfDb();
+    $out = [];
+    foreach (selfToggleKeys() as $k) {
+        $out[$k] = false;
+    }
+    try {
+        $rows = $db->query("SELECT key, value FROM selfbot_state")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            if (in_array($r["key"], selfToggleKeys(), true)) {
+                $out[$r["key"]] = ((string)$r["value"] === "1");
+            }
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+function selfSetToggle($key, $on)
+{
+    if (!in_array($key, selfToggleKeys(), true)) {
+        return false;
+    }
+    $db = selfDb();
+    try {
+        // Turning a clock on from the mini app only flips the flag:
+        // the Python tick recomputes the base from the current name
+        // (clock) or bio (bio clock), so drop any stale stored base
+        // — otherwise a name the user changed by hand while the
+        // clock was off would be overwritten by the old base.
+        if ($on && $key === "clock_on") {
+            $db->prepare("DELETE FROM selfbot_state WHERE key = 'clock_base_name'")->execute();
+        }
+        if ($on && $key === "bio_clock_on") {
+            $db->prepare("DELETE FROM selfbot_state WHERE key IN ('bio_clock_base', 'bio_clock_last')")->execute();
+        }
+        $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([$key, $on ? "1" : "0"]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfReset()
+{
+    // Edit 37 — "ریست سلف": delete everything that belongs to the
+    // user WITHOUT logging out: enemies, managers, the recent cache
+    // (rows + their downloaded media files) and all toggles off.
+    // The session (self_accounts) and the subscription
+    // (selfbot_accounts) are NOT touched. The stored clock/bio bases
+    // are KEPT on purpose: the Python tick needs them to restore
+    // the name and bio within a minute of the flags going off.
+    $db = selfDb();
+    try {
+        $db->exec("DELETE FROM selfbot_enemies");
+    } catch (Exception $e) {
+    }
+    try {
+        $db->exec("DELETE FROM selfbot_managers");
+    } catch (Exception $e) {
+    }
+    try {
+        $paths = $db->query("SELECT media_path FROM selfbot_recent WHERE media_path != ''")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($paths as $p) {
+            if (is_string($p) && $p !== "") {
+                @unlink($p);
+            }
+        }
+        $db->exec("DELETE FROM selfbot_recent");
+    } catch (Exception $e) {
+    }
+    try {
+        foreach (selfToggleKeys() as $k) {
+            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, '0') ON CONFLICT(key) DO UPDATE SET value = '0'")->execute([$k]);
+        }
+    } catch (Exception $e) {
+    }
+    return true;
+}
 function selfAccountsList()
 {
     global $db;
@@ -3769,8 +3877,19 @@ function selfAccountsList()
         if (file_exists($path)) {
             try {
                 $pdo = new PDO("sqlite:" . $path);
-                $beat = (int)$pdo->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetchColumn();
-                $alive = $beat > 0 && (time() - $beat) < 120;
+                $row = $pdo->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+                $beat = $row ? (int)$row["last_beat"] : 0;
+                // Edit 37 — alive means the process is up AND its
+                // client is actually logged in (connected=1); a
+                // logged-out process keeps heartbeating with 0.
+                $connected = 1;
+                try {
+                    $c = $pdo->query("SELECT connected FROM selfbot_status WHERE id = 1")->fetchColumn();
+                    $connected = ($c === false || $c === null) ? 1 : (int)$c;
+                } catch (Exception $e) {
+                    $connected = 1;
+                }
+                $alive = $beat > 0 && (time() - $beat) < 120 && $connected === 1;
             } catch (Exception $e) {
             }
         }
