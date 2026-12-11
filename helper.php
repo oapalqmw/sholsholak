@@ -1,7 +1,7 @@
 <?php
 /*
 ====================
-TEROR HELPER BOT WEBHOOK (Edit 38)
+TEROR HELPER BOT WEBHOOK (Edit 40)
 ====================
 
 Standalone webhook endpoint for the HELPER bot (command 20,
@@ -20,21 +20,28 @@ updates to this URL, and every Bot API call below uses the stored
 helper token via botWithToken() — the main bot's TOKEN is never
 used here. The token is never echoed, logged or returned.
 
-Handled updates:
+Edit 40 — the helper is INLINE-ONLY now. The پنل command no
+longer sends anything through the helper (a bot sending to a
+user id always lands in the bot's own PV with that user, so it
+could never deliver the panel into Saved Messages or any other
+chat — the panel comes from the SELF, in the same chat, short +
+buttons). This endpoint only answers:
   (a) inline_query  -> answerInlineQuery with ONE article holding
-      the panel, so "@helperbot پنل" anywhere shows the panel.
+      the SHORT panel, so "@helperbot پنل" anywhere shows the
+      panel and it can be inserted into any chat.
   (b) callback_query "hp:<n>" (n = 1..21) -> editMessageText to
-      that command's guide text, with a back button ("hp:menu").
-  (c) callback_query "hp:menu" -> edit back to the panel + the
-      full command keyboard.
+      that command's guide text, with ONLY a back button.
+  (c) callback_query "hp:menu" -> edit back to the short panel +
+      the full command keyboard.
   Every callback is answered (answerCallbackQuery) so the button
   stops spinning. All other updates are ignored.
 
-DUPLICATION NOTE: HELPER_PANEL_TEXT / HELPER_GUIDE mirror
-selfbot/main.py COMMANDS_TEXT / GUIDE_TEXT (single source of
-truth is the Python panel). If the commands change, this map
-must be updated too — the two texts must stay in the same order
-(21 commands, ست هلپر is 20, تبدیل ویدیو به لینک is 21).
+DUPLICATION NOTE: HELPER_PANEL_TEXT mirrors selfbot/main.py
+PANEL_TEXT and helperGuideMap() mirrors GUIDE_MAP (single
+source of truth is the Python panel). If the commands change,
+this map must be updated too — the two texts must stay in the
+same order (21 commands, ست هلپر is 20, تبدیل ویدیو به لینک
+is 21).
 */
 
 error_reporting(E_ALL);
@@ -79,34 +86,12 @@ if ($helperToken === null) {
 }
 
 define("HELPER_SEP", "--------------------");
+// Edit 40 — the panel is a SHORT styled message (the same
+// PANEL_TEXT as the self's): just "پنل باز شد" + the buttons.
+// The full command list is the GUIDE, not the panel.
 define("HELPER_PANEL_TEXT",
-    "<b>دستورات سلف اتکر:</b>\n\n"
-    . HELPER_SEP . "\n<b>دستور اول =</b> <code>پنل</code>\n"
-    . HELPER_SEP . "\n<b>دستور دوم =</b> <code>راهنما</code>\n"
-    . HELPER_SEP . "\n<b>دستور سوم =</b> <code>پینگ</code>\n"
-    . HELPER_SEP . "\n<b>دستور چهارم =</b> <code>نصب اتکرها</code> <b>[N]</b>\n"
-    . HELPER_SEP . "\n<b>دستور پنجم =</b> <code>ساعت روشن</code> <b>/</b> <code>ساعت خاموش</code>\n"
-    . "<b>بخش دوم =</b> <code>فونت ساعت روشن</code> <b>/</b> <code>فونت ساعت خاموش</code>\n"
-    . HELPER_SEP . "\n<b>دستور ششم =</b> <code>ساعت بیو روشن</code> <b>/</b> <code>ساعت بیو خاموش</code>\n"
-    . "<b>بخش دوم =</b> <code>فونت ساعت بیو روشن</code> <b>/</b> <code>فونت ساعت بیو خاموش</code>\n"
-    . HELPER_SEP . "\n<b>دستور هفتم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
-    . HELPER_SEP . "\n<b>دستور هشتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
-    . HELPER_SEP . "\n<b>دستور نهم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>\n"
-    . HELPER_SEP . "\n<b>دستور دهم =</b> <code>تنظیم دشمن</code> <b>/</b> <code>حذف دشمن</code>\n"
-    . "<b>بخش دوم =</b> <code>لیست دشمنان</code> <b>/</b> <code>پاکسازی دشمنان</code>\n"
-    . HELPER_SEP . "\n<b>دستور یازدهم =</b> <code>آپدیت</code> <b>[@یوزرنیم]</b>\n"
-    . HELPER_SEP . "\n<b>دستور دوازدهم =</b> <code>ساخت استیکر</code>\n"
-    . HELPER_SEP . "\n<b>دستور سیزدهم =</b> <code>تبدیل به گیف</code>\n"
-    . HELPER_SEP . "\n<b>دستور چهاردهم =</b> <code>تنظیم مدیر</code> <b>/</b> <code>حذف مدیر</code>\n"
-    . "<b>بخش دوم =</b> <code>لیست مدیران</code> <b>/</b> <code>پاکسازی مدیران</code>\n"
-    . HELPER_SEP . "\n<b>دستور پانزدهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>\n"
-    . HELPER_SEP . "\n<b>دستور شانزدهم =</b> <code>مشخصات</code>\n"
-    . HELPER_SEP . "\n<b>دستور هفدهم =</b> <code>آیدی</code>\n"
-    . HELPER_SEP . "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
-    . HELPER_SEP . "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
-    . HELPER_SEP . "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
-    . HELPER_SEP . "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
-    . HELPER_SEP
+    "<b>⚡ پنل باز شد</b>\n"
+    . HELPER_SEP . "\n👇 <b>دستور رو انتخاب کن:</b>"
 );
 
 // Short but complete guide sections, mirroring GUIDE_TEXT.
@@ -132,7 +117,7 @@ function helperGuideMap()
         17 => "<b>۱۷. آیدی</b>\n<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.",
         18 => "<b>۱۸. تبدیل به ویدیو مسیج</b>\n<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.",
         19 => "<b>۱۹. سیو</b>\n<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه. اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.",
-        20 => "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو بزن تا پنل از طریق ربات بیاد. اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن (/setinline). برای حذف هلپر (و وب‌هوکش): <code>ست هلپر حذف</code> — پنل دوباره متنی میاد.",
+        20 => "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن — /setinline). خود دستور <code>پنل</code> همون‌جا که می‌زنیش، از طرف سلف با منوی دکمه‌ای میاد. برای حذف هلپر (و وب‌هوکش): <code>ست هلپر حذف</code>.",
         21 => "<b>۲۱. تبدیل ویدیو به لینک</b>\n<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ لینکش رو می‌گیری. تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر.",
     ];
 }
@@ -147,22 +132,16 @@ function helperCommandNames()
         19 => "سیو", 20 => "ست هلپر", 21 => "تبدیل ویدیو به لینک",
     ];
 }
-function helperFaNum($n)
-{
-    return str_replace(
-        ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
-        ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"],
-        (string)$n
-    );
-}
 function helperMenuKeyboard()
 {
+    // Edit 40 — 3 per row with plain command labels, matching
+    // the self's panel keyboard.
     $names = helperCommandNames();
     $rows = [];
     $row = [];
     foreach ($names as $n => $name) {
-        $row[] = ["text" => helperFaNum($n) . ". " . $name, "callback_data" => "hp:" . $n];
-        if (count($row) === 2) {
+        $row[] = ["text" => $name, "callback_data" => "hp:" . $n];
+        if (count($row) === 3) {
             $rows[] = $row;
             $row = [];
         }
@@ -175,6 +154,31 @@ function helperMenuKeyboard()
 function helperBackKeyboard()
 {
     return ["inline_keyboard" => [[["text" => "↩️ برگشت به پنل", "callback_data" => "hp:menu"]]]];
+}
+function helperSplitText($text, $limit = 4000)
+{
+    // Split a long message on newline boundaries into <= $limit
+    // char chunks (Edit 40 — the guide must never exceed
+    // Telegram's 4,096-char editMessageText limit; the current
+    // sections are all < 500 chars, so this is defensive).
+    if (mb_strlen($text, "UTF-8") <= $limit) {
+        return [$text];
+    }
+    $chunks = [];
+    $cur = "";
+    foreach (explode("\n", $text) as $line) {
+        $piece = $cur === "" ? $line : $cur . "\n" . $line;
+        if (mb_strlen($piece, "UTF-8") > $limit && $cur !== "") {
+            $chunks[] = $cur;
+            $cur = $line;
+        } else {
+            $cur = $piece;
+        }
+    }
+    if ($cur !== "") {
+        $chunks[] = $cur;
+    }
+    return $chunks ?: [$text];
 }
 
 // (a) inline_query -> the panel as a single article.
@@ -224,13 +228,27 @@ if (is_array($update["callback_query"] ?? null)) {
                 $text = $guide[$n];
                 $kb = helperBackKeyboard();
             }
+            // Edit 40 — the callback edit REPLACES the keyboard:
+            // a guide view has ONLY the back button, never the
+            // full menu. A >4000-char text is split: the first
+            // chunk edits this message, the rest follow as plain
+            // messages (the guide sections are all short today,
+            // so this is defensive).
+            $chunks = helperSplitText($text);
             botWithToken($helperToken, "editMessageText", [
                 "chat_id" => $chatId,
                 "message_id" => $msgId,
                 "parse_mode" => "HTML",
-                "text" => $text,
+                "text" => $chunks[0],
                 "reply_markup" => json_encode($kb, JSON_UNESCAPED_UNICODE),
             ]);
+            for ($i = 1; $i < count($chunks); $i++) {
+                botWithToken($helperToken, "sendMessage", [
+                    "chat_id" => $chatId,
+                    "parse_mode" => "HTML",
+                    "text" => $chunks[$i],
+                ]);
+            }
         }
     }
     exit;
