@@ -114,6 +114,8 @@ function trApi($s)
         "هنوز متنی ثبت نشده." => "No texts saved yet.",
         "ارسال فایل ناموفق بود — دوباره تلاش کن." => "Could not send the file — try again.",
         "فقط ادمین می‌تونه فایل متن رو بارگذاری کنه." => "Only admins can import a text file.",
+        "ارسال بکاپ ناموفق بود — دوباره تلاش کن." => "Could not send the backup — try again.",
+        "فایل بکاپ رو توی چت ربات بفرست." => "Send the backup file in the bot chat.",
         "پیام ارسال نشد — اول ربات رو استارت کن." => "Could not send the message — start the bot first.",
         "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن." => "All attackers are muted for this group or for you — turn one on in the Groups or access section first.",
         "توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن." => "Another operation is already running in this group. Stop it first.",
@@ -1030,6 +1032,41 @@ switch ($action) {
             "chat_id" => $uid,
             "text" => "📥 لطفا فایل رو وارد کنید.",
             "reply_markup" => json_encode(["inline_keyboard" => [[["text" => "Cancel", "callback_data" => "cancel_import", "style" => "danger"]]]]),
+        ]);
+        if (empty($sent["ok"])) apiOut(["ok" => false, "error" => "پیام ارسال نشد — اول ربات رو استارت کن."]);
+        apiOut(["ok" => true]);
+
+    case "self_backup_save":
+        // Edit 38 — full backup, main owner only: generate a FRESH
+        // complete backup on demand (never a stale file) and send it
+        // to the main owner via the main bot. The file holds sessions
+        // + tokens, so it is built in a temp file, sent once and
+        // deleted — never stored, never logged.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $backup = selfBackupExport();
+        $tmp = tempnam(sys_get_temp_dir(), "teror_backup_");
+        file_put_contents($tmp, json_encode($backup, JSON_UNESCAPED_UNICODE));
+        $fname = "backup-" . date("Ymd-His") . ".json";
+        $caption = "بکاپ کامل — " . date("Y/m/d H:i");
+        $sent = botSendDocument($uid, $tmp, $fname, $caption, "application/json");
+        @unlink($tmp);
+        if (empty($sent["ok"])) apiOut(["ok" => false, "error" => "ارسال بکاپ ناموفق بود — دوباره تلاش کن."]);
+        apiOut(["ok" => true, "tables" => count($backup["tables"]), "user_dbs" => count($backup["user_dbs"])]);
+
+    case "self_backup_import_start":
+        // Edit 38 — full-backup import, main owner only: mark the
+        // owner as "about to send a backup" (pending_imports kind
+        // 'backup', same pattern as the text-file import) and ask
+        // for the .json file in the bot's private chat, with a red
+        // Cancel button under it (callback_data "backup_cancel").
+        // The document itself is handled in index.php, which spawns
+        // the detached import_job.php — the webhook never imports.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!selfBackupImportStart($uid)) apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+        $sent = bot("sendMessage", [
+            "chat_id" => $uid,
+            "text" => "📥 فایل بکاپ کامل (.json) رو بفرست.",
+            "reply_markup" => json_encode(["inline_keyboard" => [[["text" => "کنسل", "callback_data" => "backup_cancel", "style" => "danger"]]]]),
         ]);
         if (empty($sent["ok"])) apiOut(["ok" => false, "error" => "پیام ارسال نشد — اول ربات رو استارت کن."]);
         apiOut(["ok" => true]);

@@ -437,6 +437,22 @@
   .self-card.logged{padding:12px 14px}
   .self-card .lr-avatar{width:46px;height:46px;font-size:18px}
   .self-card .self-chev{font-size:20px;color:var(--muted);flex-shrink:0}
+  /* Edit 38 — full backup (بکاپ کامل) box in the Owners section:
+     same glass/neon card as the self card; the two options inside
+     are neon buttons (the app's btn-primary, full width). */
+  .backup-box{margin-bottom:14px}
+  .backup-head{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
+    cursor:pointer;padding:14px 16px;border-radius:18px;font-family:inherit;
+    border:1.5px solid rgba(var(--acc),.55);
+    background:linear-gradient(135deg, rgba(var(--acc),.16), rgba(var(--acc),.05));
+    box-shadow:0 0 18px rgba(var(--acc),.22);color:var(--text);
+  }
+  .backup-head:active{transform:scale(.97)}
+  .backup-head b{font-size:15px;font-weight:800}
+  .backup-head .self-chev{font-size:20px;color:var(--muted);flex-shrink:0}
+  .backup-opts{margin-top:10px;display:grid;gap:10px}
+  .backup-opts .backup-opt{width:100%}
   /* Self account page */
   #view-self .self-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
   .self-logout{
@@ -960,7 +976,13 @@
       self_cmd_id: "آیدی — پروفایل و آیدی عددی کسی که روش ریپلای زدی",
       self_cmd_video_note: "تبدیل به ویدیو مسیج — روی یه ویدیو ریپلای کن",
       self_cmd_save: "سیو — پیام ریپلای‌شده می‌ره توی سیو مسیج (با آیدی: به همون آیدی فور می‌شه)",
-      self_cmd_set_helper: "ست هلپر — به‌زودی میاد",
+      self_cmd_set_helper: "ست هلپر [توکن] — توکن ربات هلپر رو بزن تا پنل از طریق ربات بیاد",
+      self_cmd_video_link: "تبدیل ویدیو به لینک — روی یه ویدیو یا فایل ریپلای کن (تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر)",
+      backup_title: "بکاپ کامل",
+      backup_save: "سیو بکاپ کامل",
+      backup_import: "وارد کردن بکاپ",
+      backup_saved: "بکاپ کامل فرستاده شد ✅",
+      backup_import_started: "فایل بکاپ رو توی چت ربات بفرست 📥",
       self_online: "آنلاین", self_offline: "آفلاین",
       self_cmd_group_main: "اصلی", self_cmd_group_clock: "ساعت",
       self_cmd_group_recent: "ریسنت و دانلود", self_cmd_group_spam: "اسپم",
@@ -1128,7 +1150,13 @@
       self_cmd_id: "ID — profile and numeric ID of who you replied to",
       self_cmd_video_note: "Convert to video message — reply to a video",
       self_cmd_save: "Save — the replied message goes to Saved Messages (with an ID: forwarded to that ID)",
-      self_cmd_set_helper: "Set helper — coming soon",
+      self_cmd_set_helper: "Set helper [token] — set the helper bot token so the panel comes via the bot",
+      self_cmd_video_link: "Convert video to link — reply to a video or file (500 MB max for subscribers, unlimited for the owner)",
+      backup_title: "Full backup",
+      backup_save: "Save full backup",
+      backup_import: "Import backup",
+      backup_saved: "Full backup sent ✅",
+      backup_import_started: "Send the backup file in the bot chat 📥",
       self_online: "Online", self_offline: "Offline",
       self_cmd_group_main: "Main", self_cmd_group_clock: "Clock",
       self_cmd_group_recent: "Recent & download", self_cmd_group_spam: "Spam",
@@ -2144,7 +2172,7 @@
     else if (sec.kind === "repeat") buildRepeat(sec, host);
     else if (sec.kind === "system") buildSystem(sec, host);
     else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", t("del_admin"));
-    else if (sec.kind === "owner") { buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
+    else if (sec.kind === "owner") { buildBackupCard(host); buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
     else if (sec.kind === "selfmaker") buildSelfMaker(host);
   }
 
@@ -2167,6 +2195,61 @@
   function ownerSection(){
     for (var i = 0; i < SECTIONS.length; i++) if (SECTIONS[i].id === "owner") return SECTIONS[i];
     return null;
+  }
+  /* Edit 38 — full backup (بکاپ کامل), main owner only. The box
+     sits in the Owners section ABOVE the self card (the section
+     itself is main-owner only, so no extra role check is needed).
+     Tapping the title toggles the two neon options: save (a fresh
+     backup is generated and sent to the main owner via the main
+     bot) and import (the bot then asks for the .json file in the
+     private chat, with a red Cancel button under it). */
+  function buildBackupCard(host){
+    var box = document.createElement("div");
+    box.className = "manage backup-box";
+    box.id = "backupBox";
+    var head = document.createElement("button");
+    head.className = "backup-head";
+    head.id = "backupHead";
+    var hb = document.createElement("b");
+    hb.textContent = t("backup_title");
+    head.appendChild(hb);
+    var ch = document.createElement("span");
+    ch.className = "self-chev";
+    ch.textContent = "‹";
+    head.appendChild(ch);
+    box.appendChild(head);
+    var opts = document.createElement("div");
+    opts.className = "backup-opts";
+    opts.id = "backupOpts";
+    opts.style.display = "none";
+    var saveBtn = submitBtn(t("backup_save"), function(btn){
+      btn.disabled = true;
+      api("self_backup_save", {}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) { toast("✅ " + t("backup_saved")); haptic("success"); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    });
+    saveBtn.classList.add("backup-opt");
+    saveBtn.id = "backupSaveBtn";
+    var impBtn = submitBtn(t("backup_import"), function(btn){
+      btn.disabled = true;
+      api("self_backup_import_start", {}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) { toast(t("backup_import_started")); haptic("success"); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    });
+    impBtn.classList.add("backup-opt");
+    impBtn.id = "backupImportBtn";
+    opts.appendChild(saveBtn);
+    opts.appendChild(impBtn);
+    box.appendChild(opts);
+    head.addEventListener("click", function(){
+      haptic("light");
+      opts.style.display = opts.style.display === "none" ? "" : "none";
+    });
+    host.appendChild(box);
   }
   function buildSelfCard(host){
     var card = document.createElement("button");
@@ -2541,7 +2624,7 @@
       [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
       [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
       [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
-      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")]]]
+      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل ویدیو به لینک", t("self_cmd_video_link")]]]
     ];
     cmdGroups.forEach(function(g){
       var gb = document.createElement("div");
