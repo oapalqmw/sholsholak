@@ -760,6 +760,28 @@ switch ($action) {
         selfPingRequest();
         apiOut(["ok" => true, "ping" => selfPingRequest()]);
 
+    case "self_toggles":
+        // Edit 37 — the control page (کنترل گزینه‌ها): the real
+        // on/off state of the six toggleable options, read from
+        // the self-bot's DB (not from the UI).
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        apiOut(["ok" => true, "toggles" => selfToggles()]);
+
+    case "self_toggle":
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $key = (string)($input["key"] ?? "");
+        $on = !empty($input["on"]);
+        if (!selfSetToggle($key, $on)) apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
+        apiOut(["ok" => true, "toggles" => selfToggles()]);
+
+    case "self_reset":
+        // Edit 37 — "ریست سلف": wipe the user's data (enemies,
+        // managers, recent cache, all toggles off) WITHOUT logging
+        // out — the session and the subscription stay.
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        selfReset();
+        apiOut(["ok" => true, "toggles" => selfToggles()]);
+
     case "self_accounts_list":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
         apiOut(["ok" => true, "accounts" => selfAccountsList()]);

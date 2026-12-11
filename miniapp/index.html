@@ -486,24 +486,54 @@
   .self-sub-box .menu-ico{width:30px;height:30px;flex-shrink:0}
   .self-sub-box b{font-size:16px;font-weight:800}
   .self-sub-box span{font-size:13px;color:var(--muted)}
-  /* Logout confirmation: two neon buttons, بله green / خیر red. */
-  #selfConfirm{position:fixed;inset:0;z-index:210;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62)}
-  #selfConfirm.show{display:flex}
-  #selfConfirm .cf-card{
+  /* Logout confirmation: two neon buttons, بله green / خیر red.
+     The reset confirm (#resetConfirm) reuses the same style. */
+  #selfConfirm,#resetConfirm{position:fixed;inset:0;z-index:210;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62)}
+  #selfConfirm.show,#resetConfirm.show{display:flex}
+  #selfConfirm .cf-card,#resetConfirm .cf-card{
     width:min(86vw,340px);border-radius:18px;padding:20px 18px;text-align:center;
     border:1.5px solid rgba(var(--acc),.55);
     background:linear-gradient(135deg, rgba(var(--acc),.20), rgba(var(--acc),.07));
     box-shadow:0 0 22px rgba(var(--acc),.30);color:var(--text);
   }
-  #selfConfirm .cf-card b{display:block;font-size:16px;font-weight:800;margin-bottom:16px;line-height:1.7}
-  #selfConfirm .cf-btns{display:flex;gap:12px;justify-content:center}
-  #selfConfirm .cf-btn{
+  #selfConfirm .cf-card b,#resetConfirm .cf-card b{display:block;font-size:16px;font-weight:800;margin-bottom:16px;line-height:1.7}
+  #selfConfirm .cf-btns,#resetConfirm .cf-btns{display:flex;gap:12px;justify-content:center}
+  #selfConfirm .cf-btn,#resetConfirm .cf-btn{
     cursor:pointer;padding:10px 26px;border-radius:12px;font-family:inherit;
     font-size:14px;font-weight:800;
   }
-  #selfConfirm .cf-yes{color:#4ade80;border:1.5px solid rgba(74,222,128,.85);background:rgba(74,222,128,.14);box-shadow:0 0 14px rgba(74,222,128,.35)}
-  #selfConfirm .cf-no{color:#f87171;border:1.5px solid rgba(248,113,113,.85);background:rgba(248,113,113,.14);box-shadow:0 0 14px rgba(248,113,113,.35)}
-  #selfConfirm .cf-btn:active{transform:scale(.95)}
+  #selfConfirm .cf-yes,#resetConfirm .cf-yes{color:#4ade80;border:1.5px solid rgba(74,222,128,.85);background:rgba(74,222,128,.14);box-shadow:0 0 14px rgba(74,222,128,.35)}
+  #selfConfirm .cf-no,#resetConfirm .cf-no{color:#f87171;border:1.5px solid rgba(248,113,113,.85);background:rgba(248,113,113,.14);box-shadow:0 0 14px rgba(248,113,113,.35)}
+  #selfConfirm .cf-btn:active,#resetConfirm .cf-btn:active{transform:scale(.95)}
+  /* Edit 37 — the control page (کنترل گزینه‌ها): neon toggle boxes,
+     green when on, red when off; tap to flip. The reset box is red
+     and opens the confirm dialog. */
+  .ctl-box{
+    cursor:pointer;border-radius:16px;padding:14px 16px;margin:12px 0;
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    border:1.5px solid transparent;transition:transform .12s ease;
+  }
+  .ctl-box:active{transform:scale(.97)}
+  .ctl-box b{font-size:15px;font-weight:800}
+  .ctl-box span{font-size:13px;font-weight:800}
+  .ctl-box.on{
+    border-color:rgba(74,222,128,.75);
+    background:linear-gradient(135deg, rgba(74,222,128,.20), rgba(74,222,128,.06));
+    box-shadow:0 0 18px rgba(74,222,128,.30);color:#4ade80;
+  }
+  .ctl-box.off{
+    border-color:rgba(248,113,113,.75);
+    background:linear-gradient(135deg, rgba(248,113,113,.18), rgba(248,113,113,.05));
+    box-shadow:0 0 18px rgba(248,113,113,.28);color:#f87171;
+  }
+  .ctl-reset{
+    cursor:pointer;border-radius:16px;padding:14px 16px;margin:12px 0;text-align:center;
+    border:1.5px solid rgba(248,113,113,.75);color:#f87171;
+    background:linear-gradient(135deg, rgba(248,113,113,.18), rgba(248,113,113,.05));
+    box-shadow:0 0 18px rgba(248,113,113,.28);
+    font-size:15px;font-weight:800;transition:transform .12s ease;
+  }
+  .ctl-reset:active{transform:scale(.97)}
   /* Edit 34 — the blinking green neon online dot on the avatar's
      bottom corner, and the آنلاین line under the account name. */
   #selfAvatarHost{position:relative;display:inline-block;line-height:0}
@@ -788,6 +818,15 @@
         <div class="cmd-card" id="selfCmds"></div>
       </div>
     </div>
+    <!-- Edit 37 — the control page (کنترل گزینه‌ها): all toggleable
+         options as neon boxes (green on / red off), plus ریست سلف. -->
+    <div id="view-self-controls" style="display:none">
+      <button class="back-btn" id="selfControlsBackBtn">› بازگشت</button>
+      <h1 class="page-title" id="selfControlsTitle"></h1>
+      <p class="page-sub" id="selfControlsHint"></p>
+      <div id="selfControlsBoxes"></div>
+      <div class="ctl-reset" id="selfResetBtn"></div>
+    </div>
     <!-- self attacker login (Edit 27): phone -> code -> 2FA password -->
     <div id="view-self-login" style="display:none">
       <button class="back-btn" id="selfLoginBackBtn">› بازگشت</button>
@@ -812,6 +851,18 @@
     <div class="cf-btns">
       <button class="cf-btn cf-yes" id="selfConfirmYes"></button>
       <button class="cf-btn cf-no" id="selfConfirmNo"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Edit 37 — reset confirmation: same style as the logout
+     confirm (بله green / خیر red). -->
+<div id="resetConfirm">
+  <div class="cf-card">
+    <b id="resetConfirmQ"></b>
+    <div class="cf-btns">
+      <button class="cf-btn cf-yes" id="resetConfirmYes"></button>
+      <button class="cf-btn cf-no" id="resetConfirmNo"></button>
     </div>
   </div>
 </div>
@@ -883,6 +934,9 @@
       self_cmd_ping: "پینگ سلف (عدد، به میلی‌ثانیه)",
       self_cmd_install: "اد کردن اتکرها به‌عنوان ادمین گروه",
       self_cmd_clock_on: "روشن کردن ساعت تهران کنار اسم اکانت", self_cmd_clock_off: "خاموش کردن ساعت کنار اسم",
+      self_cmd_bio_clock_on: "روشن کردن ساعت تهران جلوی بیو", self_cmd_bio_clock_off: "خاموش کردن ساعت بیو",
+      self_cmd_font_bio_clock_on: "فونت ساعت بیو روشن — هر دقیقه یه فونت جدید برای عددهای بیو",
+      self_cmd_font_bio_clock_off: "فونت ساعت بیو خاموش — عددهای بیو دوباره عادی",
       self_cmd_recent_on: "روشن کردن ریسنت (ذخیره پیام‌های پاک‌شده پیوی)", self_cmd_recent_off: "خاموش کردن ریسنت",
       self_cmd_download: "دانلود پیام از لینک و ذخیره توی سیو مسیج",
       self_cmd_spam: "اسپم معمولی — هر ۵ پیام ۲ ثانیه استراحت (حداکثر ۱۰۰۰)",
@@ -898,14 +952,14 @@
       self_cmd_enemy_clear: "پاکسازی لیست دشمنان",
       self_cmd_manager_set: "تنظیم مدیر — روی پیام طرف ریپلای کن (فقط صاحب سلف)",
       self_cmd_manager_remove: "حذف مدیر — روی پیام طرف ریپلای کن (فقط صاحب سلف)",
-      self_cmd_dl_on: "دانلودر روشن — لینک اینستا و تیکتاک رو حذف و ویدیوش رو بفرست",
+      self_cmd_dl_on: "دانلودر روشن — لینک اینستا و تیکتاک و شورت یوتیوب رو حذف و ویدیوش رو بفرست",
       self_cmd_dl_off: "دانلودر خاموش",
       self_cmd_manager_list: "لیست مدیران سلف",
       self_cmd_manager_clear: "پاکسازی لیست مدیران",
       self_cmd_specs: "مشخصات سلف — وضعیت تریال ریلوی",
       self_cmd_id: "آیدی — پروفایل و آیدی عددی کسی که روش ریپلای زدی",
       self_cmd_video_note: "تبدیل به ویدیو مسیج — روی یه ویدیو ریپلای کن",
-      self_cmd_save: "سیو — پیام ریپلای‌شده می‌ره توی سیو مسیج",
+      self_cmd_save: "سیو — پیام ریپلای‌شده می‌ره توی سیو مسیج (با آیدی: به همون آیدی فور می‌شه)",
       self_cmd_set_helper: "ست هلپر — به‌زودی میاد",
       self_online: "آنلاین", self_offline: "آفلاین",
       self_cmd_group_main: "اصلی", self_cmd_group_clock: "ساعت",
@@ -918,6 +972,16 @@
       self_box_ping: "پینگ سلف", self_ping_tap: "برای پینگ جدید بزن",
       self_confirm_q: "مطمئنی سلف لاگ اوت بزنه؟",
       self_confirm_yes: "بله", self_confirm_no: "خیر",
+      self_controls_title: "کنترل گزینه‌ها",
+      self_controls_hint: "روی هر گزینه بزن تا خاموش/روشن بشه",
+      self_ctl_clock: "ساعت", self_ctl_font_clock: "فونت ساعت",
+      self_ctl_bio_clock: "ساعت بیو", self_ctl_font_bio_clock: "فونت ساعت بیو",
+      self_ctl_recent: "ریسنت", self_ctl_downloader: "دانلودر",
+      self_ctl_on: "روشن", self_ctl_off: "خاموش",
+      self_ctl_reset: "ریست سلف",
+      self_reset_q: "مطمئنی سلف ریست بشه؟ دشمن‌ها، مدیرها، ریسنت و همه گزینه‌ها پاک می‌شن — ولی لاگ اوت نمی‌زنی.",
+      self_reset_done: "سلف ریست شد",
+      self_sub_left: "مونده",
       selfmaker_title: "سلف اتکر", selfmaker_sub: "دادن سلف به بقیه — آیدی و مدت زمان اشتراک",
       selfmaker_id: "آیدی کاربر", selfmaker_id_ph: "آیدی عددی تلگرام، مثلاً 123456789",
       selfmaker_days: "مدت زمان اشتراک (روز)", selfmaker_add: "اضافه کردن",
@@ -1038,6 +1102,9 @@
       self_cmd_ping: "Self ping (number, in ms)",
       self_cmd_install: "Add the attackers as group admins",
       self_cmd_clock_on: "Turn on the Tehran clock next to the account name", self_cmd_clock_off: "Turn off the clock",
+      self_cmd_bio_clock_on: "Turn on the Tehran clock in front of the bio", self_cmd_bio_clock_off: "Turn off the bio clock",
+      self_cmd_font_bio_clock_on: "Bio clock font on — a new font for the bio digits every minute",
+      self_cmd_font_bio_clock_off: "Bio clock font off — the bio digits go back to normal",
       self_cmd_recent_on: "Turn on recent (save deleted PV messages)", self_cmd_recent_off: "Turn off recent",
       self_cmd_download: "Download a message from a link into Saved Messages",
       self_cmd_spam: "Normal spam — 2s rest after every 5 messages (max 1000)",
@@ -1053,14 +1120,14 @@
       self_cmd_enemy_clear: "Clear the enemy list",
       self_cmd_manager_set: "Set manager — reply to their message (owner only)",
       self_cmd_manager_remove: "Remove manager — reply to their message (owner only)",
-      self_cmd_dl_on: "Downloader on — delete IG/TikTok links and send the video",
+      self_cmd_dl_on: "Downloader on — delete IG/TikTok/YouTube Shorts links and send the video",
       self_cmd_dl_off: "Downloader off",
       self_cmd_manager_list: "Self manager list",
       self_cmd_manager_clear: "Clear the manager list",
       self_cmd_specs: "Self specs — Railway trial status",
       self_cmd_id: "ID — profile and numeric ID of who you replied to",
       self_cmd_video_note: "Convert to video message — reply to a video",
-      self_cmd_save: "Save — the replied message goes to Saved Messages",
+      self_cmd_save: "Save — the replied message goes to Saved Messages (with an ID: forwarded to that ID)",
       self_cmd_set_helper: "Set helper — coming soon",
       self_online: "Online", self_offline: "Offline",
       self_cmd_group_main: "Main", self_cmd_group_clock: "Clock",
@@ -1073,6 +1140,16 @@
       self_box_ping: "Self ping", self_ping_tap: "Tap for a new ping",
       self_confirm_q: "Are you sure you want to log the self out?",
       self_confirm_yes: "Yes", self_confirm_no: "No",
+      self_controls_title: "Control options",
+      self_controls_hint: "Tap an option to turn it on/off",
+      self_ctl_clock: "Clock", self_ctl_font_clock: "Clock font",
+      self_ctl_bio_clock: "Bio clock", self_ctl_font_bio_clock: "Bio clock font",
+      self_ctl_recent: "Recent", self_ctl_downloader: "Downloader",
+      self_ctl_on: "On", self_ctl_off: "Off",
+      self_ctl_reset: "Reset self",
+      self_reset_q: "Are you sure you want to reset the self? Enemies, managers, recent cache and all options will be cleared — you stay logged in.",
+      self_reset_done: "Self reset",
+      self_sub_left: "left",
       selfmaker_title: "Self attacker", selfmaker_sub: "Give the self to others — ID and subscription time",
       selfmaker_id: "User ID", selfmaker_id_ph: "Numeric Telegram ID, e.g. 123456789",
       selfmaker_days: "Subscription time (days)", selfmaker_add: "Add",
@@ -1466,6 +1543,7 @@
     $("view-section").style.display = "none";
     $("view-self").style.display = "none";
     $("view-self-login").style.display = "none";
+    $("view-self-controls").style.display = "none";
     window.scrollTo(0, 0);
   }
   function openSection(sec){
@@ -1497,6 +1575,7 @@
     $("view-section").style.display = "";
     $("view-self").style.display = "none";
     $("view-self-login").style.display = "none";
+    $("view-self-controls").style.display = "none";
     window.scrollTo(0, 0);
     haptic("light");
   }
@@ -2200,10 +2279,14 @@
         stLine.className = "lr-sub";
         var exp = new Date(a.expires_at * 1000);
         var expTxt = exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
-        var st = a.status === "active" && a.expires_at > Math.floor(Date.now() / 1000)
-          ? (t("selfmaker_until") + " " + expTxt + " • " + (a.alive ? t("selfmaker_online") : t("selfmaker_offline")))
+        var leftSec = a.expires_at - Math.floor(Date.now() / 1000);
+        // Edit 37 — show what is LEFT, not the plan length:
+        // duration_days was the plan (e.g. 1), so a card kept
+        // saying "1 روز" even after the subscription had expired.
+        var st = a.status === "active" && leftSec > 0
+          ? (Math.ceil(leftSec / 86400) + " " + t("self_sub_left") + " • " + t("selfmaker_until") + " " + expTxt + " • " + (a.alive ? t("selfmaker_online") : t("selfmaker_offline")))
           : t("selfmaker_expired");
-        stLine.textContent = a.duration_days + " روز • " + st;
+        stLine.textContent = st;
         main.appendChild(stLine);
         row.appendChild(main);
         var del = document.createElement("button");
@@ -2261,6 +2344,7 @@
     $("view-section").style.display = "none";
     $("view-self").style.display = "none";
     $("view-self-login").style.display = "";
+    $("view-self-controls").style.display = "none";
     window.scrollTo(0, 0);
     haptic("light");
     startSelfLoginPoll();
@@ -2421,6 +2505,7 @@
     $("view-section").style.display = "none";
     $("view-self").style.display = "";
     $("view-self-login").style.display = "none";
+    $("view-self-controls").style.display = "none";
     window.scrollTo(0, 0);
     haptic("light");
   }
@@ -2451,7 +2536,7 @@
     // selfbot/main.py; new panel commands must be added here too.
     var cmdGroups = [
       [t("self_cmd_group_main"), [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]]],
-      [t("self_cmd_group_clock"), [["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")]]],
+      [t("self_cmd_group_clock"), [["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ساعت بیو روشن", t("self_cmd_bio_clock_on")], ["ساعت بیو خاموش", t("self_cmd_bio_clock_off")], ["فونت ساعت بیو روشن", t("self_cmd_font_bio_clock_on")], ["فونت ساعت بیو خاموش", t("self_cmd_font_bio_clock_off")]]],
       [t("self_cmd_group_recent"), [["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]]],
       [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
       [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
@@ -2468,6 +2553,32 @@
       cmds.appendChild(gb);
     });
     renderSelfBoxes();
+  }
+  /* Edit 37 — the subscription countdown: when less than 24h of
+     a subscription is left, the box shows a live HH:MM:SS timer
+     that ticks every second. */
+  var selfSubTimer = null;
+  function subCountdownText(expiresAt){
+    var left = Math.max(0, expiresAt * 1000 - Date.now());
+    var s = Math.floor(left / 1000);
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    function p(n){ return (n < 10 ? "0" : "") + n; }
+    return p(h) + ":" + p(m) + ":" + p(sec);
+  }
+  function startSubCountdown(){
+    if (selfSubTimer) clearInterval(selfSubTimer);
+    selfSubTimer = setInterval(function(){
+      var el = $("selfSubCountdown");
+      if (!el) { clearInterval(selfSubTimer); selfSubTimer = null; return; }
+      var exp = parseInt(el.dataset.expires || "0", 10);
+      if (!exp) { clearInterval(selfSubTimer); selfSubTimer = null; return; }
+      if (exp * 1000 - Date.now() <= 0) {
+        clearInterval(selfSubTimer); selfSubTimer = null;
+        el.textContent = t("selfmaker_expired");
+        return;
+      }
+      el.textContent = subCountdownText(exp);
+    }, 1000);
   }
   /* Edit 33 — the neon boxes under the profile: enemies /
      managers / saved timed media, the subscription box, and the
@@ -2517,8 +2628,23 @@
         sb.textContent = t("self_sub_unlimited");
       } else {
         var exp = new Date(sm.subscription.expires_at * 1000);
-        sb.textContent = sm.subscription.days + " روز — " + t("selfmaker_until") + " " +
-          exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
+        var left = sm.subscription.expires_at * 1000 - Date.now();
+        if (left <= 0) {
+          // Edit 37 — expired must say expired, never "1 day":
+          // days was the PLAN length (duration_days), not what is
+          // left. What is left is computed from expires_at.
+          sb.textContent = t("selfmaker_expired");
+        } else if (left < 86400000) {
+          // Under 24h: a live HH:MM:SS countdown that ticks.
+          sb.id = "selfSubCountdown";
+          sb.dataset.expires = String(sm.subscription.expires_at);
+          sb.textContent = subCountdownText(sm.subscription.expires_at);
+          startSubCountdown();
+        } else {
+          var daysLeft = Math.ceil(left / 86400000);
+          sb.textContent = daysLeft + " " + t("self_sub_left") + " — " + t("selfmaker_until") + " " +
+            exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
+        }
       }
       var ss = document.createElement("span");
       ss.textContent = t("self_box_sub");
@@ -2527,6 +2653,16 @@
       st.appendChild(ss);
       sub.appendChild(st);
       host.appendChild(sub);
+      // Edit 37 — the control page box, directly ABOVE the ping box.
+      var ctl = document.createElement("div");
+      ctl.className = "self-neon-box self-ping-box";
+      ctl.id = "selfControlsBox";
+      var cl = document.createElement("div");
+      cl.className = "ping-lbl";
+      cl.textContent = t("self_controls_title");
+      ctl.appendChild(cl);
+      ctl.addEventListener("click", function(){ openSelfControls(); });
+      host.appendChild(ctl);
       var ping = document.createElement("div");
       ping.className = "self-neon-box self-ping-box";
       ping.id = "selfPingBox";
@@ -2571,6 +2707,57 @@
     }).catch(function(){});
   }
 
+  /* Edit 37 — the control page (کنترل گزینه‌ها): six neon toggle
+     boxes (green on / red off) that read the real state from the
+     server and flip it on tap, plus ریست سلف with a confirm. */
+  var selfControlsList = [
+    ["clock_on", "self_ctl_clock"],
+    ["font_clock_on", "self_ctl_font_clock"],
+    ["bio_clock_on", "self_ctl_bio_clock"],
+    ["font_bio_clock_on", "self_ctl_font_bio_clock"],
+    ["recent_on", "self_ctl_recent"],
+    ["downloader_on", "self_ctl_downloader"],
+  ];
+  function renderControls(toggles){
+    var host = $("selfControlsBoxes");
+    if (!host) return;
+    host.innerHTML = "";
+    selfControlsList.forEach(function(it){
+      var key = it[0], lbl = t(it[1]);
+      var on = !!(toggles && toggles[key]);
+      var box = document.createElement("div");
+      box.className = "ctl-box " + (on ? "on" : "off");
+      box.id = "ctl-" + key;
+      var b = document.createElement("b");
+      b.textContent = lbl;
+      var s = document.createElement("span");
+      s.textContent = on ? t("self_ctl_on") : t("self_ctl_off");
+      box.appendChild(b);
+      box.appendChild(s);
+      box.addEventListener("click", function(){
+        api("self_toggle", {key: key, on: !on}).then(function(res){
+          if (res && res.ok && res.toggles) renderControls(res.toggles);
+        }).catch(function(){});
+      });
+      host.appendChild(box);
+    });
+  }
+  function openSelfControls(){
+    closeDrawer();
+    ["view-home", "view-page", "view-self", "view-self-login"].forEach(function(id){
+      var el = $(id); if (el) el.style.display = "none";
+    });
+    var v = $("view-self-controls");
+    if (v) v.style.display = "block";
+    $("selfControlsTitle").textContent = t("self_controls_title");
+    $("selfControlsHint").textContent = t("self_controls_hint");
+    $("selfResetBtn").textContent = t("self_ctl_reset");
+    api("self_toggles", {}).then(function(res){
+      if (res && res.ok) renderControls(res.toggles);
+    }).catch(function(){});
+    window.scrollTo(0, 0);
+  }
+
   // Edit 33 — logout asks first: "مطمئنی سلف لاگ اوت بزنه؟" with
   // بله (green neon) / خیر (red neon). On بله the self-bot writes
   // the note to Saved Messages and logs out.
@@ -2607,6 +2794,33 @@
   $("selfBackBtn").addEventListener("click", function(){
     var os = ownerSection();
     if (os && myRole === "main_owner") openSection(os); else showHome();
+  });
+  // Edit 37 — the control page back button returns to the self page.
+  $("selfControlsBackBtn").addEventListener("click", function(){
+    openSelfPage();
+  });
+  // Edit 37 — ریست سلف: a confirm first (بله green / خیر red,
+  // same style as the logout confirm), then wipe the user's data
+  // WITHOUT logging out; the session and subscription stay.
+  $("resetConfirmQ").textContent = t("self_reset_q");
+  $("resetConfirmYes").textContent = t("self_confirm_yes");
+  $("resetConfirmNo").textContent = t("self_confirm_no");
+  $("selfResetBtn").addEventListener("click", function(){
+    $("resetConfirm").classList.add("show");
+    haptic("light");
+  });
+  $("resetConfirmNo").addEventListener("click", function(){
+    $("resetConfirm").classList.remove("show");
+  });
+  $("resetConfirmYes").addEventListener("click", function(){
+    $("resetConfirm").classList.remove("show");
+    api("self_reset", {}).then(function(res){
+      if (res && res.ok) {
+        if (res.toggles) renderControls(res.toggles);
+        renderSelfBoxes();
+        toast("✅ " + t("self_reset_done")); haptic("success");
+      } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ toast("❌ " + t("err_conn"), true); });
   });
 
   /* Spam box (Edit 16): chat link + count + optional reply text.
