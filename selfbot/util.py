@@ -286,6 +286,33 @@ def parse_font_bio_clock_command(text):
     return (False, None)
 
 
+def parse_set_helper_command(text):
+    """Edit 38 — "ست هلپر <token>" -> (True, token); the token must
+    look like a Telegram bot token (<digits>:<30+ base64url chars>).
+    A bare "ست هلپر" or a malformed token -> (False, None): silent
+    (strict rule — the token is required, there is nothing to do
+    without one)."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "ست هلپر":
+        return (False, None)
+    if not t.startswith("ست هلپر "):
+        return (False, None)
+    token = t[len("ست هلپر"):].strip()
+    if re.match(r"^\d+:[A-Za-z0-9_-]{30,}$", token or ""):
+        return (True, token)
+    return (False, None)
+
+
+def parse_video_link_command(text):
+    """Edit 38 — exact "تبدیل ویدیو به لینک" -> (True, None);
+    anything else -> (False, None)."""
+    if not isinstance(text, str):
+        return (False, None)
+    return (True, None) if text.strip() == "تبدیل ویدیو به لینک" else (False, None)
+
+
 def parse_save_command(text):
     """Edit 37 — 'سیو' -> (True, None); 'سیو <id>' -> (True, id).
     The id is a numeric Telegram id (5+ digits, a leading '-' is
@@ -429,13 +456,82 @@ def resolve_short_media_link(url, urlopen=None):
     return url
 
 
+# ---- Edit 38: video-to-link helpers + uptime persistence ----
+VIDEO_LINK_MAX_BYTES = 500 * 1024 * 1024  # subscribers: 500 MB per conversion; the owner has no limit
+UPTIME_RESTART_WINDOW = 600  # seconds: a deploy restart takes ~1-2 min; a longer gap means the self was really down
+
+
+def sanitize_dl_filename(name, default_ext=""):
+    """A safe filename for the dl/ dir (command 21): no directory
+    part (path traversal), no control/weird characters, capped
+    length, a safe extension kept (or default_ext when there is
+    none). Returns the fallback when nothing usable is left."""
+    if not isinstance(name, str):
+        name = ""
+    # Drop any directory part and control characters.
+    base = name.replace("\\", "/").split("/")[-1].strip()
+    base = "".join(ch for ch in base if ch.isprintable())
+    # Keep letters/digits/space/dot/dash/underscore/brackets; the
+    # rest becomes an underscore, runs of spaces collapse.
+    base = re.sub(r"[^\w\s.\-()\[\]]+", "_", base, flags=re.UNICODE)
+    base = re.sub(r"\s+", " ", base).strip(" .")
+    if not base:
+        return "video." + default_ext if default_ext else "video"
+    if "." in base:
+        stem, ext = base.rsplit(".", 1)
+        if not re.match(r"^[A-Za-z0-9]{1,10}$", ext):
+            stem, ext = base, ""
+    else:
+        stem, ext = base, ""
+    stem = stem[:100].rstrip(" .") or "video"
+    if ext:
+        return stem + "." + ext
+    if default_ext:
+        return stem + "." + default_ext
+    return stem
+
+
+def format_file_size(n):
+    """Bytes as a short human size ('12.3 مگابایت')."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "—"
+    if n >= 1024 ** 3:
+        return "%.2f گیگابایت" % (n / 1024 ** 3)
+    if n >= 1024 ** 2:
+        return "%.1f مگابایت" % (n / 1024 ** 2)
+    if n >= 1024:
+        return "%d کیلوبایت" % (n // 1024)
+    return "%d بایت" % n
+
+
+def resolve_uptime_start(stored_since, last_beat, now, window=UPTIME_RESTART_WINDOW):
+    """Edit 38 — the uptime start to use after a (re)start: keep the
+    stored start when the last heartbeat was recent (a deploy
+    restart is ~1-2 min), otherwise the self was down for real and
+    the uptime restarts now. Returns the start timestamp (seconds)."""
+    try:
+        since = float(stored_since or 0)
+    except (TypeError, ValueError):
+        since = 0
+    try:
+        beat = float(last_beat) if last_beat is not None else 0
+    except (TypeError, ValueError):
+        beat = 0
+    if since and 0 < since <= now and beat and now - beat <= window:
+        return since
+    return now
+
+
 # ---- Edit 33: one parser for every command, shared by the owner
 # dispatch and the manager dispatch (managers use a dot prefix). ----
 # Keys: panel, guide, ping, install, clock, font_clock, bio_clock,
 # font_bio_clock, recent, download, spam, enemy, update, sticker,
-# gif, manager, downloader, specs, id, video_note, save, set_helper.
+# gif, manager, downloader, specs, id, video_note, save, set_helper,
+# video_link.
 # The payload is whatever the handler needs (n / on / link / action /
-# (fast, n, body) / username / target id).
+# (fast, n, body) / username / target id / helper token).
 def parse_command(text):
     """Parse a command text (no dot — strip it before calling).
     Returns (key, payload) or (None, None).
@@ -500,14 +596,21 @@ def parse_command(text):
     if t == "تبدیل به ویدیو مسیج":
         return ("video_note", None)
     # Edit 36 — exact match only: "سیو کردی؟" / "سیو کن" are not
-    # the save command, and neither is "ست هلپر" with extra words.
+    # the save command.
     # Edit 37 — "سیو <id>" forwards to that id instead of Saved
     # Messages (parse_save_command validates the id).
     ok, target = parse_save_command(t)
     if ok:
         return ("save", target)
-    if t == "ست هلپر":
-        return ("set_helper", None)
+    # Edit 38 — ست هلپر needs a token now (a bare "ست هلپر" is
+    # silent: there is nothing to do without a token), and
+    # تبدیل ویدیو به لینک is command 21.
+    ok, token = parse_set_helper_command(t)
+    if ok:
+        return ("set_helper", token)
+    ok, _none = parse_video_link_command(t)
+    if ok:
+        return ("video_link", None)
     return (None, None)
 
 
@@ -515,7 +618,8 @@ def parse_command(text):
 # 1-4 (پنل، راهنما، پینگ، نصب اتکرها), 8-10 (دانلود، اسپم، دشمن),
 # 12-13 (ساخت استیکر، تبدیل به گیف). NOT clock, font clock,
 # bio clock, font bio clock, recent, update, manager, downloader,
-# specs, id, video_note, save, set_helper.
+# specs, id, video_note, save, set_helper, video_link (20 spends
+# the owner's helper, 21 spends the owner's unlimited quota).
 MANAGER_COMMANDS = {
     "panel", "guide", "ping", "install",
     "download", "spam", "enemy",

@@ -42,6 +42,7 @@ import html
 import json
 import os
 import random
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -55,6 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from util import (  # noqa: E402
     CLOCK_FONTS,
     find_media_link,
+    format_file_size,
     is_guide_command,
     is_panel_command,
     is_ping_command,
@@ -74,9 +76,13 @@ from util import (  # noqa: E402
     parse_message_link,
     parse_recent_command,
     parse_save_command,
+    parse_set_helper_command,
     parse_spam_command,
     parse_update_command,
+    parse_video_link_command,
     resolve_short_media_link,
+    resolve_uptime_start,
+    sanitize_dl_filename,
     seconds_until_next_minute,
     TEHRAN_OFFSET,
     strip_bio_clock_prefix,
@@ -84,6 +90,7 @@ from util import (  # noqa: E402
     style_clock_digits,
     tehran_hhmm,
     tehran_stamp,
+    VIDEO_LINK_MAX_BYTES,
 )
 
 from telethon import TelegramClient, events  # noqa: E402
@@ -129,7 +136,25 @@ SPAM_BATCH = 5  # normal spam rests 2s after every 5 messages
 SPAM_REST_SECONDS = 2.0
 CACHE_MAX_ROWS = 500  # recent cache: at most 500 messages / 7 days
 CACHE_MAX_AGE = 7 * 24 * 3600
-MEDIA_MAX_BYTES = 50 * 1024 * 1024  # skip downloading media bigger than this
+# Edit 38 — the per-file arrival cap is 500 MB now (it was 50 MB:
+# a 400 MB video was skipped at arrival, so on deletion there was
+# no file to send — a deleted message cannot be fetched afterwards).
+MEDIA_MAX_BYTES = 500 * 1024 * 1024
+# Edit 38 — the cache dir shares the Railway volume with the DB and
+# the dl/ files: keep it under 2 GB total (oldest files first),
+# which leaves headroom for the database and the served downloads.
+CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+# Edit 38 — how long on_deleted waits for a still-running arrival
+# download before deciding the media is unrecoverable (a 400-500 MB
+# arrival download at Railway speed takes minutes; the wait is
+# bounded so a stuck download cannot hang the handler forever).
+ON_DELETED_WAIT_SECONDS = 300
+# Edit 38 — dl/ files (command 21) live 7 days, then prune_dl_dir
+# removes them (hourly in run(), next to prune_cache).
+DL_RETENTION_SECONDS = 7 * 24 * 3600
+# Edit 38 — a restart keeps the stored uptime start when the last
+# heartbeat was this recent (a deploy restart is ~1-2 min).
+UPTIME_RESTART_WINDOW = 600
 # Deleted-message evidence: media files next to the DB (on Railway
 # that is /data/selfbot_cache, on the same volume as attack.db).
 # A subscriber's db file (selfbot_<uid>.db) gets its own cache dir.
@@ -330,6 +355,19 @@ def heartbeat(path=None, connected=None):
         log("heartbeat failed:", e)
 
 
+def get_last_beat(path=None):
+    """The last heartbeat timestamp, or None (Edit 38 — the uptime
+    restore needs it to tell a deploy restart from a real stop)."""
+    try:
+        with db(path) as c:
+            r = c.execute(
+                "SELECT last_beat FROM selfbot_status WHERE id = 1"
+            ).fetchone()
+            return int(r[0]) if r and r[0] else None
+    except Exception:
+        return None
+
+
 def get_state(key, default="", path=None):
     try:
         with db(path) as c:
@@ -422,6 +460,22 @@ def cache_message(chat_id, msg_id, sender_id, sender_name, sender_username,
         log("recent cache failed:", e)
 
 
+def update_cached_path(chat_id, msg_id, media_path, path=None):
+    """Edit 38 — a background arrival download finished: point the
+    cached row at the file it produced (the row was cached first
+    with an empty path, so the row always exists by now)."""
+    try:
+        ensure_recent_table(path)
+        with db(path) as c:
+            c.execute(
+                "UPDATE selfbot_recent SET media_path = ? "
+                "WHERE chat_id = ? AND msg_id = ?",
+                (media_path or "", int(chat_id), int(msg_id)),
+            )
+    except Exception as e:
+        log("recent path update failed:", e)
+
+
 def get_cached(chat_id, msg_id, path=None):
     try:
         ensure_recent_table(path)
@@ -476,8 +530,29 @@ def delete_cached(chat_id, msg_id, remove_file=True, path=None):
             pass
 
 
+def cache_dir_size(cache_dir=None):
+    """Total bytes of the files in the recent cache dir (Edit 38 —
+    the disk guard: no new arrival download starts over the cap)."""
+    d = cache_dir or CACHE_DIR
+    total = 0
+    try:
+        for name in os.listdir(d):
+            try:
+                total += os.path.getsize(os.path.join(d, name))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
+
+
 def prune_cache(path=None):
-    """Keep the recent cache bounded: 7 days / 500 rows, oldest first."""
+    """Keep the recent cache bounded: 7 days / 500 rows, oldest first.
+    Edit 38 — plus a TOTAL-SIZE cap (2 GB): the cache dir shares the
+    Railway volume with the DB and the dl/ files, so the oldest files
+    go first and their rows' media_path is cleared (a later deletion
+    must not point at a file that is gone)."""
+    db_path = path if isinstance(path, str) else DB_PATH
     try:
         ensure_recent_table(path)
         with db(path) as c:
@@ -501,12 +576,46 @@ def prune_cache(path=None):
                 (CACHE_MAX_ROWS,),
             )
         for row in list(old) + list(over):
-            path = row[2] if len(row) > 2 else None
-            if path:
+            media_path = row[2] if len(row) > 2 else None
+            if media_path:
                 try:
-                    os.remove(path)
+                    os.remove(media_path)
                 except OSError:
                     pass
+        # Total-size cap: oldest files first.
+        cdir = cache_dir_for(db_path)
+        entries = []
+        try:
+            for name in os.listdir(cdir):
+                p = os.path.join(cdir, name)
+                try:
+                    st = os.stat(p)
+                    if os.path.isfile(p):
+                        entries.append((st.st_mtime, p, st.st_size))
+                except OSError:
+                    pass
+        except OSError:
+            entries = []
+        total = sum(e[2] for e in entries)
+        if total > CACHE_MAX_BYTES:
+            entries.sort()
+            with db(path) as c:
+                for _mtime, p, sz in entries:
+                    if total <= CACHE_MAX_BYTES:
+                        break
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        continue
+                    total -= sz
+                    try:
+                        c.execute(
+                            "UPDATE selfbot_recent SET media_path = '' "
+                            "WHERE media_path = ?",
+                            (p,),
+                        )
+                    except Exception:
+                        pass
     except Exception as e:
         log("recent prune failed:", e)
 
@@ -650,6 +759,214 @@ def get_account_row(user_id, path=None):
         return None
 
 
+# ---- Edit 38: helper bot (command 20 — ست هلپر) ----
+# One row, id=1, in the MAIN db (setup_database.php creates the
+# same table for fresh DBs). The token is stored, never logged.
+def ensure_helper_table(path=None):
+    with db(path) as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS self_helper"
+            "(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, "
+            "bot_id INTEGER, username TEXT, set_at INTEGER)"
+        )
+
+
+def get_helper(path=None):
+    """The stored helper-bot row, or None when no helper is set."""
+    try:
+        ensure_helper_table(path)
+        with db(path) as c:
+            r = c.execute("SELECT * FROM self_helper WHERE id = 1").fetchone()
+            return dict(r) if r else None
+    except Exception as e:
+        log("helper read failed:", e)
+        return None
+
+
+def set_helper_row(token, bot_id, username, path=None):
+    ensure_helper_table(path)
+    with db(path) as c:
+        c.execute(
+            "INSERT OR REPLACE INTO self_helper "
+            "(id, token, bot_id, username, set_at) VALUES (1, ?, ?, ?, ?)",
+            (token, int(bot_id) if bot_id else None,
+             username or "", int(time.time())),
+        )
+
+
+def _bot_api(token, method, data):
+    """One Bot API call (POST JSON). Returns the parsed payload
+    dict, or None on any failure. The token — and the URL carrying
+    it — is NEVER logged. Module-level so tests can monkeypatch it."""
+    try:
+        body = json.dumps(data or {}).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.telegram.org/bot" + token + "/" + method,
+            data=body, headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as e:
+        log("bot api %s failed: %s" % (method, e.__class__.__name__))
+        return None
+
+
+def _download_url_to_file(url, out_path, timeout=30):
+    """Download a URL (browser UA) to a file. True when a non-empty
+    file was produced (used for the Shorts thumbnail)."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r, open(out_path, "wb") as f:
+            shutil.copyfileobj(r, f)
+        return os.path.exists(out_path) and os.path.getsize(out_path) > 0
+    except Exception as e:
+        log("url download failed:", e)
+        return False
+
+
+# ---- Edit 38: YouTube Shorts via the gfwdev API (Shorts ONLY) ----
+# The yt-dlp Shorts path is broken on Ali's side, so Shorts go
+# through https://api.gfwdev.ir/youtube first and fall back to
+# yt-dlp when the key is missing or the API fails. The license key
+# comes ONLY from GFWDEV_LICENSE — never in code, tests or logs.
+def _pick_best_shorts_video(videos):
+    """The best mp4 entry from the API's downloads.video list:
+    highest-quality mp4 (mp4 preferred over webm). None when there
+    is no mp4 entry at all (the caller falls back to yt-dlp)."""
+    best = None
+    best_rank = None
+    for entry in videos or []:
+        if not isinstance(entry, dict):
+            continue
+        fmt = str(entry.get("format") or "").lower()
+        url = str(entry.get("url") or "")
+        if "mp4" not in fmt and ".mp4" not in url.lower():
+            continue
+        q = str(entry.get("quality") or "")
+        m = re.match(r"(\d+)", q)
+        qnum = int(m.group(1)) if m else 0
+        try:
+            size = int(entry.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        rank = (qnum, size)
+        if best_rank is None or rank > best_rank:
+            best, best_rank = entry, rank
+    return best
+
+
+def _gfwdev_api_json(api_url, urlopen=None):
+    """Fetch the gfwdev API JSON. `urlopen` is injectable for tests.
+
+    Real path: `requests` first — plain urllib's http.client
+    truncates this host's ~19 KB response (IncompleteRead) behind
+    some proxies (verified live: urllib fails, requests and curl
+    succeed with the same key and URL) — and urllib as fallback
+    when requests is unavailable. Raises on failure; the caller
+    turns it into the yt-dlp fallback."""
+    if urlopen is not None:
+        req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    try:
+        import requests
+    except ImportError:
+        requests = None
+    if requests is not None:
+        try:
+            r = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:
+            log("gfwdev shorts: requests API call failed, trying urllib:", e)
+    req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def download_shorts_via_gfwdev(url, out_path, urlopen=None):
+    """Fetch a YouTube Shorts video through the gfwdev API.
+    Returns (ok, title, thumbnail_url). `urlopen` is injectable so
+    tests can stub it (no real network, no real key)."""
+    key = os.environ.get("GFWDEV_LICENSE", "") or ""
+    if not key:
+        return (False, None, None)
+    open_fn = urlopen or urllib.request.urlopen
+    api = (
+        "https://api.gfwdev.ir/youtube?api_key="
+        + urllib.parse.quote(key, safe="")
+        + "&url=" + urllib.parse.quote(url, safe="")
+        + "&quality=best"
+    )
+    try:
+        payload = _gfwdev_api_json(api, urlopen)
+    except Exception as e:
+        log("gfwdev shorts: API call failed:", e)
+        return (False, None, None)
+    if not (payload or {}).get("status"):
+        return (False, None, None)
+    data = (payload or {}).get("data") or {}
+    best = _pick_best_shorts_video(((data.get("downloads") or {}).get("video") or []))
+    if not best or not best.get("url"):
+        return (False, None, None)
+    try:
+        req = urllib.request.Request(
+            best["url"], headers={"User-Agent": "Mozilla/5.0"})
+        with open_fn(req, timeout=60) as r, open(out_path, "wb") as f:
+            shutil.copyfileobj(r, f)
+    except Exception as e:
+        log("gfwdev shorts: video download failed:", e)
+        return (False, None, None)
+    if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+        return (False, None, None)
+    return (True, data.get("title") or None, data.get("thumbnail") or None)
+
+
+# ---- Edit 38: dl/ dir (command 21 — تبدیل ویدیو به لینک) ----
+# php -S serves static files from the project root, so dl/ under
+# the project root (the parent of selfbot/) is served automatically.
+# DL_DIR overrides it (tests point it at a temp dir).
+def dl_dir_for():
+    override = os.environ.get("DL_DIR", "") or ""
+    if override:
+        return os.path.abspath(override)
+    return os.path.abspath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dl")
+    )
+
+
+def unique_dl_path(dl_dir, filename):
+    """A path in dl/ that does not collide: an existing name gets a
+    short numeric suffix (name-2.mp4, name-3.mp4, ...)."""
+    cand = os.path.join(dl_dir, filename)
+    if not os.path.exists(cand):
+        return cand
+    stem, ext = os.path.splitext(filename)
+    n = 2
+    while True:
+        cand = os.path.join(dl_dir, "%s-%d%s" % (stem, n, ext))
+        if not os.path.exists(cand):
+            return cand
+        n += 1
+
+
+def prune_dl_dir(dl_dir=None, max_age=DL_RETENTION_SECONDS):
+    """Delete dl/ files older than 7 days (Edit 38 — the retention
+    for command 21 links; run hourly in run(), next to prune_cache)."""
+    d = dl_dir or dl_dir_for()
+    now = time.time()
+    try:
+        for name in os.listdir(d):
+            p = os.path.join(d, name)
+            try:
+                if os.path.isfile(p) and now - os.path.getmtime(p) > max_age:
+                    os.remove(p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _pidfile_path(uid):
     """Edit 37 — one pidfile per subscriber process, next to the DB:
     <db-dir>/selfbot_<uid>.pid. The supervisor uses it to notice a
@@ -768,6 +1085,7 @@ def ensure_selfbot_schema(path=None):
         )
         ensure_recent_table(path)
         ensure_self_lists(path)
+        ensure_helper_table(path)
 
 
 def _is_tiktok_url(url):
@@ -1023,12 +1341,12 @@ SEP = "--------------------"
 # copyable (inline <code>, one tap copies it); everything else is
 # bold. پنل and راهنما both show this same list; every command
 # added here must also be added to the mini app's commands box.
-# Edit 37 — 20 commands (ساعت بیو is 6, everything after it
-# shifted +1, ست هلپر is 20). SEP is exactly 20 dashes, every
-# command line ends with \n so the separator sits on its own line
-# under the previous command (the old 17-19 lines had no trailing
-# \n, so the next SEP glued to the command text), and the list
-# closes with a trailing SEP after the last command.
+# Edit 38 — 21 commands (ست هلپر is 20, تبدیل ویدیو به لینک is
+# 21). SEP is exactly 20 dashes, every command line ends with \n
+# so the separator sits on its own line under the previous command
+# (the old 17-19 lines had no trailing \n, so the next SEP glued
+# to the command text), and the list closes with a trailing SEP
+# after the last command.
 COMMANDS_TEXT = (
     "<b>دستورات سلف اتکر:</b>\n\n"
     + SEP + "\n<b>دستور اول =</b> <code>پنل</code>\n"
@@ -1054,14 +1372,16 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور هفدهم =</b> <code>آیدی</code>\n"
     + SEP + "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
     + SEP + "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
-    + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code>\n"
+    + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b>\n"
+    + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
     + SEP
 )
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
-# Edit 37 — renumbered 1-20 to match the panel exactly (ساعت بیو
-# is 6, ست هلپر is 20 in both), دانلودر mentions YouTube Shorts,
-# سیو documents the [آیدی] form.
+# Edit 38 — renumbered 1-21 to match the panel exactly (ساعت بیو
+# is 6, ست هلپر is 20, تبدیل ویدیو به لینک is 21 in both),
+# دانلودر mentions YouTube Shorts, سیو documents the [آیدی] form,
+# ریسنت mentions the 500 MB arrival cap.
 GUIDE_TEXT = (
     "<b>راهنمای سلف اتکر:</b>\n\n"
     "<b>۱. پنل</b>\n"
@@ -1079,7 +1399,7 @@ GUIDE_TEXT = (
     "<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n"
     "<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
     "<b>۷. ریسنت</b>\n"
-    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فقط پیام‌های تایم‌دار موقع رسیدن هم جدا سیو می‌شن (چون زود ناپدید می‌شن)؛ بقیه فقط وقتی حذف بشن سیو می‌شن. اگه ویدیو مسیج سیو شد، مشخصاتش زیرش ریپلای می‌شه. فایل‌های بزرگ‌تر از ۵۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.\n\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فقط پیام‌های تایم‌دار موقع رسیدن هم جدا سیو می‌شن (چون زود ناپدید می‌شن)؛ بقیه فقط وقتی حذف بشن سیو می‌شن. اگه ویدیو مسیج سیو شد، مشخصاتش زیرش ریپلای می‌شه. فایل‌های بزرگ‌تر از ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.\n\n"
     "<b>۸. دانلود</b>\n"
     "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). اگه آهنگ بود، اسم و اسم خواننده و کاورش مثل اصل حفظ می‌شه. مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
     "<b>۹. اسپم</b>\n"
@@ -1105,7 +1425,9 @@ GUIDE_TEXT = (
     "<b>۱۹. سیو</b>\n"
     "<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.\n\n"
     "<b>۲۰. ست هلپر</b>\n"
-    "<code>ست هلپر</code> — به‌زودی میاد."
+    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ بعدش پنل به‌جای پیام متنی، از طریق ربات هلپر با منوی شیشه‌ای میاد. اینلاین مود ربات رو هم توی BotFather روشن کن (/setinline) تا با @یوزرنیم ربات بتونی پنل رو هرجا صدا بزنی.\n\n"
+    "<b>۲۱. تبدیل ویدیو به لینک</b>\n"
+    "<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (قابل استفاده توی AMD). برای سابسکرایبرها تا ۵۰۰ مگابایت، برای اونر اصلی بدون محدودیت. لینک ۷ روز اعتبار داره."
 )
 
 WELCOME_TEXT = (
@@ -1140,6 +1462,24 @@ class SelfBot:
         self._last_ping_at = 0.0
         # Process start time (for the uptime line in مشخصات).
         self._started_at = time.time()
+        # Edit 38 — arrival downloads in flight (msg_id -> task):
+        # on_deleted waits for the one it needs before deciding the
+        # media is unrecoverable.
+        self._recent_downloads = {}
+
+    def restore_uptime(self):
+        """Edit 38 — the uptime in مشخصات must survive deploys: the
+        process start is persisted in selfbot_state, and a restart
+        keeps it when the last heartbeat was recent (a deploy takes
+        ~1-2 min); a longer gap means the self was really down, so
+        the uptime restarts now. Runs once per process start, in
+        run() before the loop."""
+        now = time.time()
+        stored = get_state("self_uptime_since", "")
+        start = resolve_uptime_start(stored, get_last_beat(), now)
+        self._started_at = start
+        if start == now:
+            set_state("self_uptime_since", str(int(now)))
 
     def _mark_own(self, msg):
         try:
@@ -1408,6 +1748,15 @@ class SelfBot:
         up = int(time.time() - getattr(self, "_started_at", time.time()))
         hours, rem = divmod(up, 3600)
         mins, _secs = divmod(rem, 60)
+        # Edit 38 — the helper bot (command 20) and the
+        # video-to-link limit (command 21).
+        helper = get_helper()
+        helper_line = (
+            "@" + helper["username"]
+            if helper and helper.get("username")
+            else "تنظیم نشده"
+        )
+        video_link_line = "بدون محدودیت" if self.is_owner else "تا ۵۰۰ مگابایت"
         lines = [
             "<b>\U0001f4cb مشخصات سلف:</b>",
             "",
@@ -1430,6 +1779,8 @@ class SelfBot:
             % ("روشن" if get_state("downloader_on", "0") == "1" else "خاموش"),
             "\U0001f465 دشمنان: %d نفر" % len(get_self_enemies()),
             "\U0001f6e1 مدیران: %d نفر" % len(get_self_managers()),
+            "\U0001f916 هلپر: %s" % helper_line,
+            "\U0001f517 تبدیل ویدیو به لینک: %s" % video_link_line,
             "",
             "<b>\U0001f682 وضعیت تریال ریلوی:</b>",
         ]
@@ -1635,12 +1986,35 @@ class SelfBot:
                     await asyncio.sleep(1)
         if not deleted:
             log("downloader: link message could not be deleted, downloading anyway")
-        try:
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            ok = download_media_link(link, out_path)
-        except Exception as e:
-            log("downloader failed:", e)
-            ok = False
+        # Edit 38 — YouTube Shorts ONLY: try the gfwdev API first
+        # (the yt-dlp Shorts path is broken on Ali's side). A Shorts
+        # video is sent WITH its title as the caption and its
+        # thumbnail — unlike IG/TikTok, which send without a caption.
+        # No key, an API failure, or no mp4 in the answer falls back
+        # to the yt-dlp path, so Shorts still work without the key.
+        caption = None
+        thumb_path = None
+        ok = False
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        if is_shorts_url(link) and (os.environ.get("GFWDEV_LICENSE") or ""):
+            ok, title, thumb_url = download_shorts_via_gfwdev(link, out_path)
+            if ok:
+                caption = title or None
+                if thumb_url:
+                    thumb_path = os.path.join(
+                        CACHE_DIR, "dl_%s_%s_thumb.jpg" % (chat_id, getattr(msg, "id", 0))
+                    )
+                    if not _download_url_to_file(thumb_url, thumb_path):
+                        thumb_path = None
+            else:
+                log("downloader: gfwdev Shorts failed, falling back to yt-dlp")
+        if not ok:
+            try:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                ok = download_media_link(link, out_path)
+            except Exception as e:
+                log("downloader failed:", e)
+                ok = False
         if not ok:
             if own:
                 # The link message is already deleted, so a reply to
@@ -1654,7 +2028,8 @@ class SelfBot:
                     log("downloader error notice failed:", e)
             return True  # a link was found (and already deleted)
         try:
-            sent = await self.client.send_file(chat_id, out_path)
+            sent = await self.client.send_file(
+                chat_id, out_path, caption=caption, thumb=thumb_path)
             self._mark_own(sent)
         except Exception as e:
             log("downloader send failed:", e)
@@ -1666,10 +2041,12 @@ class SelfBot:
                 except Exception as e2:
                     log("downloader error notice failed:", e2)
         finally:
-            try:
-                os.remove(out_path)
-            except OSError:
-                pass
+            for pth in (out_path, thumb_path):
+                if pth:
+                    try:
+                        os.remove(pth)
+                    except OSError:
+                        pass
         return True
 
     # ----- ping measurement (the mini app ping box) -----
@@ -1908,7 +2285,12 @@ class SelfBot:
         """Run one parsed command. `is_manager` = a manager's
         dot-prefixed command (only MANAGER_COMMANDS may run)."""
         if key == "panel":
-            await self._reply(event, COMMANDS_TEXT)
+            # Edit 38 — with a helper bot set, the panel goes through
+            # the helper (a glass menu with one button per command);
+            # without one, or when the helper send fails, it is the
+            # plain text panel from the self as before.
+            if not await self._send_panel_via_helper(event):
+                await self._reply(event, COMMANDS_TEXT)
         elif key == "guide":
             await self._reply(event, GUIDE_TEXT)
         elif key == "ping":
@@ -1955,9 +2337,12 @@ class SelfBot:
         elif key == "save":
             asyncio.create_task(self.save_command(event, payload))
         elif key == "set_helper":
-            # Edit 36 — stub: registered so Ali sees it exists, does
-            # nothing yet. Ali will explain what it should do later.
-            return
+            # Edit 38 — ست هلپر <token>: validate the token with
+            # getMe, store it, set the webhook to /helper.php.
+            asyncio.create_task(self.set_helper_command(payload, event))
+        elif key == "video_link":
+            # Edit 38 — تبدیل ویدیو به لینک (command 21).
+            asyncio.create_task(self.video_link_command(event))
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -2560,48 +2945,24 @@ class SelfBot:
         sender = await event.get_sender() if hasattr(event, "get_sender") else None
         kind = self._media_kind(msg)
         is_ttl = getattr(getattr(msg, "media", None), "ttl_seconds", None) is not None
-        path = ""
+        # Edit 38 — cache FIRST (empty path), then download in a
+        # BACKGROUND task. The old code awaited the download inline
+        # and only cached afterwards: for a big video the download
+        # takes minutes, and a message deleted before cache_message
+        # ran had NO row at all — on_deleted found nothing and the
+        # video was lost. The task updates the row's path when it
+        # finishes (update_cached_path); on_deleted waits for a
+        # pending download (bounded) before deciding the media is
+        # gone. A background task never blocks commands.
         # Edit 37 — download ALL incoming PV media at arrival while
         # recent is on (every kind: photo, video, document/file,
         # audio, voice, sticker, gif, video_note) and store the path,
         # so a later deletion can send the file — a deleted message
-        # cannot be fetched afterwards. The 50 MB skip and the
-        # 500 rows / 7 days prune stay. A failed download is retried
-        # once: a transient failure on a big video used to lose it
-        # forever, and the deletion notice could only say the media
-        # was unrecoverable.
-        if kind and recent_is_on():
-            size = 0
-            try:
-                size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
-            except Exception:
-                pass
-            if size <= MEDIA_MAX_BYTES:
-                ext = ""
-                try:
-                    ext = getattr(getattr(msg, "file", None), "ext", "") or ""
-                except Exception:
-                    pass
-                cand = os.path.join(CACHE_DIR, "%s_%s%s" % (chat_id, msg.id, ext))
-                for attempt in range(2):
-                    try:
-                        os.makedirs(CACHE_DIR, exist_ok=True)
-                        # Timed photos/videos are downloaded on arrival —
-                        # that is the only moment they still exist.
-                        got = await msg.download_media(file=cand)
-                        # download_media returns None for media that cannot
-                        # be downloaded (e.g. a link preview): do not store
-                        # a path to a file that was never created, and do
-                        # not retry that.
-                        if not got or not os.path.exists(cand) or os.path.getsize(cand) == 0:
-                            cand = ""
-                        path = cand
-                        break
-                    except Exception as e:
-                        log("recent media download failed (attempt %d):" % (attempt + 1), e)
-                        path = ""
-                        if attempt == 0:
-                            await asyncio.sleep(1)
+        # cannot be fetched afterwards. The 500 MB skip, the 2 GB
+        # total-size guard and the 500 rows / 7 days prune stay. A
+        # failed download is retried once: a transient failure on a
+        # big video used to lose it forever, and the deletion notice
+        # could only say the media was unrecoverable.
         cache_message(
             chat_id, msg.id,
             getattr(sender, "id", None) or getattr(event, "sender_id", None),
@@ -2609,8 +2970,43 @@ class SelfBot:
             getattr(sender, "username", "") or "",
             int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()),
             msg.text or "",
-            kind, path, is_ttl=is_ttl,
+            kind, "", is_ttl=is_ttl,
         )
+        path = ""
+        if kind and recent_is_on():
+            size = 0
+            try:
+                size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
+            except Exception:
+                pass
+            if size > MEDIA_MAX_BYTES:
+                log("recent: skipping a %s-byte file (over the 500 MB arrival cap)"
+                    % size)
+            elif cache_dir_size() >= CACHE_MAX_BYTES:
+                log("recent: cache dir is over the 2 GB cap — not downloading")
+            else:
+                task = asyncio.create_task(
+                    self._recent_download_task(chat_id, msg.id, msg))
+                self._recent_downloads[msg.id] = task
+                if len(self._recent_downloads) > 1000:
+                    # Only ever keeps live tasks (done ones remove
+                    # themselves); this is a safety net, not a limit.
+                    done = [k for k, t in self._recent_downloads.items() if t.done()]
+                    for k in done:
+                        self._recent_downloads.pop(k, None)
+                if is_ttl:
+                    # Timed media only exists right now: wait for the
+                    # download before the auto-save below (the task
+                    # itself is shielded, so a timeout here does not
+                    # cancel the download — it keeps running for a
+                    # later deletion).
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.shield(task), timeout=ON_DELETED_WAIT_SECONDS)
+                    except Exception as e:
+                        log("recent: timed download wait ended:", e)
+                    row = get_cached(chat_id, msg.id)
+                    path = (row or {}).get("media_path") or ""
         # Edit 33 — Ali's correction of Edit 31: while recent is on,
         # ONLY timed media is saved the moment it arrives (a timed
         # photo/video/voice/video message disappears, so that is the
@@ -2631,6 +3027,44 @@ class SelfBot:
             except Exception as e:
                 log("recent auto-save failed:", e)
 
+    async def _recent_download_task(self, chat_id, msg_id, msg):
+        """One arrival download, in the background (Edit 38): the row
+        is already cached (empty path); when the file lands, the
+        row's media_path is updated. A failed download is retried
+        once. Returns the path, or ''."""
+        try:
+            ext = ""
+            try:
+                ext = getattr(getattr(msg, "file", None), "ext", "") or ""
+            except Exception:
+                pass
+            cand = os.path.join(CACHE_DIR, "%s_%s%s" % (chat_id, msg_id, ext))
+            path = ""
+            for attempt in range(2):
+                try:
+                    os.makedirs(CACHE_DIR, exist_ok=True)
+                    # Timed photos/videos are downloaded on arrival —
+                    # that is the only moment they still exist.
+                    got = await msg.download_media(file=cand)
+                    # download_media returns None for media that cannot
+                    # be downloaded (e.g. a link preview): do not store
+                    # a path to a file that was never created, and do
+                    # not retry that.
+                    if not got or not os.path.exists(cand) or os.path.getsize(cand) == 0:
+                        cand = ""
+                    path = cand
+                    break
+                except Exception as e:
+                    log("recent media download failed (attempt %d):" % (attempt + 1), e)
+                    path = ""
+                    if attempt == 0:
+                        await asyncio.sleep(1)
+            if path:
+                update_cached_path(chat_id, msg_id, path)
+            return path
+        finally:
+            self._recent_downloads.pop(msg_id, None)
+
     async def on_deleted(self, event):
         """A message was deleted in a chat — recover it from the cache."""
         for mid in event.deleted_ids or []:
@@ -2642,6 +3076,22 @@ class SelfBot:
                 row = get_cached_any(mid)
             if not row:
                 continue
+            # Edit 38 — the media download may still be running (it
+            # is a background task now): wait for it (bounded) and
+            # re-read the row before deciding the media is gone. The
+            # task is shielded, so a timeout does not cancel the
+            # download — it keeps running for a later retry.
+            kind0 = row.get("media_type") or ""
+            path0 = row.get("media_path") or ""
+            if kind0 and (not path0 or not os.path.exists(path0)):
+                task = self._recent_downloads.get(mid)
+                if task is not None:
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.shield(task), timeout=ON_DELETED_WAIT_SECONDS)
+                    except Exception as e:
+                        log("recent: waited for the pending download:", e)
+                    row = get_cached(row["chat_id"], mid) or get_cached_any(mid) or row
             delete_cached(row["chat_id"], mid, remove_file=False)
             if not recent_is_on():
                 # Off: the row is gone now and can never be recovered.
@@ -2803,6 +3253,155 @@ class SelfBot:
             await event.message.delete()
         except Exception as e:
             log("save: could not delete the command message:", e)
+
+    # ----- helper bot: ست هلپر (command 20) + panel via helper -----
+
+    async def _send_panel_via_helper(self, event):
+        """Send the panel through the helper bot (Edit 38): the same
+        COMMANDS_TEXT, with one inline button per command
+        (callback_data hp:<n>, 3 per row). Returns True when the
+        helper sent it; False (no helper, or the send failed) means
+        the caller falls back to the self text panel."""
+        helper = get_helper()
+        if not helper or not helper.get("token"):
+            return False
+        labels = [
+            "پنل", "راهنما", "پینگ", "نصب اتکرها", "ساعت", "ساعت بیو",
+            "ریسنت", "دانلود", "اسپم", "دشمن", "آپدیت", "ساخت استیکر",
+            "تبدیل به گیف", "مدیر", "دانلودر", "مشخصات", "آیدی",
+            "تبدیل به ویدیو مسیج", "سیو", "ست هلپر", "تبدیل ویدیو به لینک",
+        ]
+        keyboard = []
+        row = []
+        for i, label in enumerate(labels, start=1):
+            row.append({"text": label, "callback_data": "hp:%d" % i})
+            if len(row) == 3:
+                keyboard.append(row)
+                row = []
+        if row:
+            keyboard.append(row)
+        res = _bot_api(helper["token"], "sendMessage", {
+            "chat_id": getattr(event, "chat_id", None),
+            "text": COMMANDS_TEXT,
+            "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": keyboard},
+        })
+        return bool(res and res.get("ok"))
+
+    async def set_helper_command(self, token, event):
+        """ست هلپر <token> (command 20): validate the token with
+        getMe, store it, set the webhook to /helper.php (inline +
+        callbacks need it; the panel-via-helper send does not).
+        The token is never logged. A bad token gets a short reply."""
+        res = _bot_api(token, "getMe", {})
+        if not res or not res.get("ok"):
+            await self._reply(event, "توکن هلپر درست نیست")
+            return
+        result = res.get("result") or {}
+        bot_id = result.get("id")
+        username = result.get("username") or ""
+        set_helper_row(token, bot_id, username)
+        domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
+        if domain:
+            _bot_api(token, "setWebhook", {
+                "url": domain.rstrip("/") + "/helper.php",
+                "allowed_updates": ["message", "callback_query", "inline_query"],
+            })
+        else:
+            # The token is still stored: panel-via-helper works
+            # (sendMessage needs no webhook); only inline/callbacks
+            # need the webhook, so they wait for the domain.
+            log("set_helper: RAILWAY_PUBLIC_DOMAIN is not set — webhook skipped")
+        await self._notify(
+            event,
+            "هلپر ست شد: @%s — اینلاین مود رو توی BotFather روشن کن (/setinline)"
+            % username,
+        )
+
+    # ----- video to link: تبدیل ویدیو به لینک (command 21) -----
+
+    async def video_link_command(self, event):
+        """تبدیل ویدیو به لینک: reply to a video or a file/document
+        -> download it into dl/ (php -S serves it from the web root)
+        and reply with a copyable download link + the file size.
+        The link exposes the Railway public domain to whoever
+        receives it — inherent to the feature. Subscribers: 500 MB
+        per conversion; the main owner: no limit. Files live 7 days
+        (prune_dl_dir, hourly in run()). No reply -> silent."""
+        msg = event.message
+        reply_to = getattr(msg, "reply_to", None)
+        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+        if not reply_to_msg_id:
+            return
+        try:
+            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+        except Exception:
+            target = None
+        if target is None:
+            await self._reply(event, "<b>❌ پیام ریپلای‌شده پیدا نشد</b>.")
+            return
+        kind = self._media_kind(target)
+        if kind not in ("video", "ttl_video", "video_note", "document"):
+            await self._reply(
+                event,
+                "<b>❌ روی یه ویدیو یا فایل ریپلای کن</b> — تبدیل به لینک روی ویدیو و فایل کار می‌کنه.",
+            )
+            return
+        size = 0
+        try:
+            size = int(getattr(getattr(target, "file", None), "size", 0) or 0)
+        except Exception:
+            pass
+        if not self.is_owner and size > VIDEO_LINK_MAX_BYTES:
+            await self._reply(event, "حجم ویدیو بیشتر از ۵۰۰ مگابایته")
+            return
+        domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
+        if not domain:
+            log("video_link: RAILWAY_PUBLIC_DOMAIN is not set — cannot build the link")
+            await self._reply(
+                event, "<b>❌ لینک ساخته نشد</b> — دامین عمومی تنظیم نشده."
+            )
+            return
+        # Filename: a file keeps its ORIGINAL name; a video gets a
+        # clean name (video_<id>.mp4). Sanitized, and unique in dl/.
+        raw_name = ""
+        try:
+            raw_name = getattr(getattr(target, "file", None), "name", "") or ""
+        except Exception:
+            pass
+        if kind == "document" and raw_name:
+            filename = sanitize_dl_filename(raw_name)
+        else:
+            filename = sanitize_dl_filename(
+                raw_name or "video_%d.mp4" % int(getattr(target, "id", 0)),
+                default_ext="mp4",
+            )
+        dl_dir = dl_dir_for()
+        try:
+            os.makedirs(dl_dir, exist_ok=True)
+        except OSError as e:
+            log("video_link: could not create dl/:", e)
+            await self._reply(event, "<b>❌ لینک ساخته نشد</b> — پوشه دانلود در دسترس نیست.")
+            return
+        path = unique_dl_path(dl_dir, filename)
+        try:
+            got = await target.download_media(file=path)
+            if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                raise RuntimeError("download failed")
+        except Exception as e:
+            log("video_link download failed:", e)
+            await self._reply(event, "<b>❌ دانلود نشد</b> — %s" % str(e)[:80])
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return
+        url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(os.path.basename(path))
+        size_text = format_file_size(os.path.getsize(path))
+        await self._reply(
+            event,
+            "<code>%s</code>\nحجم: %s" % (html.escape(url), size_text),
+        )
 
     # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
     async def spam_messages(self, n, body, fast, event, quiet=False, reply_to=None):
@@ -3124,6 +3723,10 @@ class SelfBot:
 
     async def run(self):
         ensure_selfbot_schema()
+        # Edit 38 — the uptime in مشخصات survives a deploy restart:
+        # restore the stored start (or reset it when the self was
+        # really down), once per process start.
+        self.restore_uptime()
         # Edit 37 — a subscriber's process records its pid so the
         # supervisor can adopt it (not duplicate it) after a restart.
         # Ali's own process is managed by start.sh and needs none.
@@ -3133,6 +3736,7 @@ class SelfBot:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
         await self.connect_with_session()
         prune_cache()
+        prune_dl_dir()
         asyncio.create_task(self.clock_loop())
         last_beat = 0
         last_prune = time.time()
@@ -3153,6 +3757,8 @@ class SelfBot:
                 log("ping measure failed:", e)
             if now - last_prune >= 3600:
                 prune_cache()
+                # Edit 38 — dl/ links (command 21) live 7 days.
+                prune_dl_dir()
                 last_prune = now
             if self.is_owner and now - last_supervise >= 30:
                 last_supervise = now
