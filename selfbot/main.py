@@ -58,23 +58,28 @@ from util import (  # noqa: E402
     is_guide_command,
     is_panel_command,
     is_ping_command,
+    is_shorts_url,
     MANAGER_COMMANDS,
     normalize_phone,
+    parse_bio_clock_command,
     parse_clock_command,
     parse_command,
     parse_download_command,
     parse_downloader_command,
     parse_enemy_command,
+    parse_font_bio_clock_command,
     parse_font_clock_command,
     parse_install_command,
     parse_manager_command,
     parse_message_link,
     parse_recent_command,
+    parse_save_command,
     parse_spam_command,
     parse_update_command,
     resolve_short_media_link,
     seconds_until_next_minute,
     TEHRAN_OFFSET,
+    strip_bio_clock_prefix,
     strip_clock_suffix,
     style_clock_digits,
     tehran_hhmm,
@@ -290,18 +295,37 @@ def get_group_and_relays(path=None):
         return group, [int(r[0]) for r in rows if r[0]]
 
 
-def heartbeat(path=None):
+def heartbeat(path=None, connected=None):
+    """Edit 37 — the beat now also records whether the client is
+    actually connected AND logged in (connected=1) or not (0), so
+    the mini app can tell a live self from a logged-out/disconnected
+    one instead of trusting the heartbeat alone. `connected` is
+    passed by run(); when it is None the previous value is kept.
+    The `connected` column is added by migration (old rows have no
+    column — the ALTER is a no-op once it exists)."""
     try:
         with db(path) as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS selfbot_status"
                 "(id INTEGER PRIMARY KEY, last_beat INTEGER)"
             )
-            c.execute(
-                "INSERT INTO selfbot_status (id, last_beat) VALUES (1, ?) "
-                "ON CONFLICT(id) DO UPDATE SET last_beat = excluded.last_beat",
-                (int(time.time()),),
-            )
+            try:
+                c.execute("ALTER TABLE selfbot_status ADD COLUMN connected INTEGER DEFAULT 0")
+            except Exception:
+                pass
+            if connected is None:
+                c.execute(
+                    "INSERT INTO selfbot_status (id, last_beat) VALUES (1, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET last_beat = excluded.last_beat",
+                    (int(time.time()),),
+                )
+            else:
+                c.execute(
+                    "INSERT INTO selfbot_status (id, last_beat, connected) VALUES (1, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET last_beat = excluded.last_beat, "
+                    "connected = excluded.connected",
+                    (int(time.time()), 1 if connected else 0),
+                )
     except Exception as e:
         log("heartbeat failed:", e)
 
@@ -342,6 +366,16 @@ def clock_is_on(path=None):
 
 def font_clock_is_on(path=None):
     return get_state("font_clock_on", "0", path) == "1"
+
+
+def bio_clock_is_on(path=None):
+    """Edit 37 — the bio clock (ساعت بیو) is on."""
+    return get_state("bio_clock_on", "0", path) == "1"
+
+
+def font_bio_clock_is_on(path=None):
+    """Edit 37 — the bio clock font is on."""
+    return get_state("font_bio_clock_on", "0", path) == "1"
 
 
 def recent_is_on(path=None):
@@ -616,6 +650,98 @@ def get_account_row(user_id, path=None):
         return None
 
 
+def _pidfile_path(uid):
+    """Edit 37 — one pidfile per subscriber process, next to the DB:
+    <db-dir>/selfbot_<uid>.pid. The supervisor uses it to notice a
+    child that is already running (e.g. after Ali's own process
+    restarted — the child survives the restart, and without this
+    the supervisor spawned a SECOND process for the same user with
+    the same session, which made the self terribly slow)."""
+    return os.path.join(
+        os.path.dirname(os.path.abspath(MAIN_DB_PATH)),
+        "selfbot_%d.pid" % int(uid),
+    )
+
+
+def _read_pid(uid):
+    """The pid of the already-running process for uid, or None.
+    A stale pidfile (dead pid, or a recycled pid whose cmdline has
+    nothing to do with this self-bot) does not count."""
+    try:
+        with open(_pidfile_path(uid), "r") as f:
+            pid = int((f.read() or "").strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except (OSError, ProcessLookupError):
+        return None
+    except PermissionError:
+        return pid
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            cmdline = f.read().decode("utf-8", "replace")
+        if "selfbot" not in cmdline:
+            return None
+    except OSError:
+        pass
+    return pid
+
+
+def _write_pidfile(uid):
+    try:
+        with open(_pidfile_path(uid), "w") as f:
+            f.write(str(os.getpid()))
+    except OSError as e:
+        log("pidfile write failed:", e)
+
+
+def _remove_pidfile(uid):
+    try:
+        os.remove(_pidfile_path(uid))
+    except OSError:
+        pass
+
+
+def _kill_pid(pid):
+    """SIGTERM, then SIGKILL if it is still alive a moment later."""
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        return
+    for _ in range(10):
+        time.sleep(0.2)
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        pass
+
+
+class _AdoptedProc:
+    """A child process the supervisor did not spawn itself (it
+    outlived a restart) — tracked by pid so the supervisor can
+    still poll it and terminate it, just like a Popen object."""
+
+    def __init__(self, pid):
+        self.pid = int(pid)
+
+    def poll(self):
+        try:
+            os.kill(self.pid, 0)
+        except OSError:
+            return 0
+        return None
+
+    def terminate(self):
+        _kill_pid(self.pid)
+
+
 def ensure_selfbot_schema(path=None):
     """Create every table a self-bot process needs in its own db."""
     with db(path) as c:
@@ -680,12 +806,13 @@ def _download_tiktok_via_tikwm(url, out_path):
 
 
 def fetch_railway_trial():
-    """Railway trial status (Edit 34, command 15 — مشخصات): POST
+    """Railway trial status (Edit 34, command 16 — مشخصات): POST
     the workspace query to Railway's GraphQL API with the
     RAILWAY_API_TOKEN env var. Ali creates the token himself in
     Railway (Account Settings -> Tokens) and adds it as a service
     variable; it is never sent to Muse. Returns the customer dict
-    (creditBalance = remaining $, currentUsage = used $,
+    (creditBalance = the TOTAL trial credit $, currentUsage = used $,
+    remainingUsageCreditBalance = the REMAINING $,
     trialDaysRemaining, isTrialing) or None when the token is
     missing or the call fails.
 
@@ -806,27 +933,68 @@ def _log_http_error(host, e):
         log("railway trial fetch failed (%s): HTTP %s" % (host, e.code))
 
 
+def trial_remaining(trial):
+    """Edit 37 — the REMAINING trial credit in $ (or None).
+    `remainingUsageCreditBalance` IS the remaining amount; when the
+    API does not send it, fall back to total - used. The old code
+    showed `creditBalance` (the TOTAL credit) as the remaining,
+    which was wrong whenever anything had been used."""
+    if not trial:
+        return None
+    left = trial.get("remainingUsageCreditBalance")
+    if left is not None:
+        try:
+            return float(left)
+        except (TypeError, ValueError):
+            return None
+    total = trial.get("creditBalance")
+    used = trial.get("currentUsage")
+    if total is not None and used is not None:
+        try:
+            return float(total) - float(used)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def download_media_link(url, out_path):
-    """Download an Instagram/TikTok video with yt-dlp. For TikTok,
-    when yt-dlp fails (datacenter IP blocked/throttled), fall back
-    to the tikwm API. Returns True when a non-empty file was
-    produced. (Module-level so tests can monkeypatch it; the real
-    call is a subprocess with a timeout.)"""
+    """Download an Instagram/TikTok/YouTube-Shorts video with yt-dlp.
+    For TikTok, when yt-dlp fails (datacenter IP blocked/throttled),
+    fall back to the tikwm API. Returns True when a non-empty file
+    was produced. (Module-level so tests can monkeypatch it; the real
+    call is a subprocess with a timeout.)
+
+    Edit 37 — YouTube often serves VP9/WebM, so without a forced
+    output format yt-dlp merges to out_path.webm while this function
+    only checks out_path (.mp4) — a successful download looked like
+    a failure. --merge-output-format mp4 --remux-video mp4 forces a
+    real .mp4, and if the file still lands under another extension
+    it is renamed to out_path as a safety net."""
     try:
         r = subprocess.run(
             [
                 "yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
-                "--no-playlist", "-o", out_path, "--", url,
+                "--no-playlist", "--merge-output-format", "mp4",
+                "--remux-video", "mp4", "-o", out_path, "--", url,
             ],
             capture_output=True, text=True, timeout=90,
         )
-        if (
-            r.returncode == 0
-            and os.path.exists(out_path)
-            and os.path.getsize(out_path) > 0
-        ):
-            return True
-        log("yt-dlp download failed for %s: %s" % (url, (r.stderr or "")[-200:]))
+        if r.returncode == 0:
+            if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                return True
+            # The merge/remux still landed under another extension
+            # (e.g. out_path.webm) — adopt it as the output.
+            for cand in (out_path + ".webm", out_path + ".mkv",
+                         out_path + ".mov"):
+                if cand != out_path and os.path.exists(cand) and os.path.getsize(cand) > 0:
+                    try:
+                        os.replace(cand, out_path)
+                        return True
+                    except OSError as e:
+                        log("yt-dlp rename failed:", e)
+            log("yt-dlp download failed for %s: %s" % (url, (r.stderr or "")[-200:]))
+        else:
+            log("yt-dlp download failed for %s: %s" % (url, (r.stderr or "")[-200:]))
     except Exception as e:
         log("yt-dlp download failed:", e)
     if _is_tiktok_url(url):
@@ -850,11 +1018,17 @@ MAIN_RIGHTS = ChatAdminRights(
 # Relay attackers: admin, but only the message right — no management.
 RELAY_RIGHTS = ChatAdminRights(post_messages=True)
 
-SEP = "----------------------------------"
+SEP = "--------------------"
 # Edit 29 — Ali's own panel format: only the part after '=' is
 # copyable (inline <code>, one tap copies it); everything else is
 # bold. پنل and راهنما both show this same list; every command
 # added here must also be added to the mini app's commands box.
+# Edit 37 — 20 commands (ساعت بیو is 6, everything after it
+# shifted +1, ست هلپر is 20). SEP is exactly 20 dashes, every
+# command line ends with \n so the separator sits on its own line
+# under the previous command (the old 17-19 lines had no trailing
+# \n, so the next SEP glued to the command text), and the list
+# closes with a trailing SEP after the last command.
 COMMANDS_TEXT = (
     "<b>دستورات سلف اتکر:</b>\n\n"
     + SEP + "\n<b>دستور اول =</b> <code>پنل</code>\n"
@@ -863,25 +1037,31 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور چهارم =</b> <code>نصب اتکرها</code> <b>[N]</b>\n"
     + SEP + "\n<b>دستور پنجم =</b> <code>ساعت روشن</code> <b>/</b> <code>ساعت خاموش</code>\n"
     + "<b>بخش دوم =</b> <code>فونت ساعت روشن</code> <b>/</b> <code>فونت ساعت خاموش</code>\n"
-    + SEP + "\n<b>دستور ششم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
-    + SEP + "\n<b>دستور هفتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
-    + SEP + "\n<b>دستور هشتم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>\n"
-    + SEP + "\n<b>دستور نهم =</b> <code>تنظیم دشمن</code> <b>/</b> <code>حذف دشمن</code>\n"
+    + SEP + "\n<b>دستور ششم =</b> <code>ساعت بیو روشن</code> <b>/</b> <code>ساعت بیو خاموش</code>\n"
+    + "<b>بخش دوم =</b> <code>فونت ساعت بیو روشن</code> <b>/</b> <code>فونت ساعت بیو خاموش</code>\n"
+    + SEP + "\n<b>دستور هفتم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
+    + SEP + "\n<b>دستور هشتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
+    + SEP + "\n<b>دستور نهم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>\n"
+    + SEP + "\n<b>دستور دهم =</b> <code>تنظیم دشمن</code> <b>/</b> <code>حذف دشمن</code>\n"
     + "<b>بخش دوم =</b> <code>لیست دشمنان</code> <b>/</b> <code>پاکسازی دشمنان</code>\n"
-    + SEP + "\n<b>دستور دهم =</b> <code>آپدیت</code> <b>[@یوزرنیم]</b>\n"
-    + SEP + "\n<b>دستور یازدهم =</b> <code>ساخت استیکر</code>\n"
-    + SEP + "\n<b>دستور دوازدهم =</b> <code>تبدیل به گیف</code>\n"
-    + SEP + "\n<b>دستور سیزدهم =</b> <code>تنظیم مدیر</code> <b>/</b> <code>حذف مدیر</code>\n"
+    + SEP + "\n<b>دستور یازدهم =</b> <code>آپدیت</code> <b>[@یوزرنیم]</b>\n"
+    + SEP + "\n<b>دستور دوازدهم =</b> <code>ساخت استیکر</code>\n"
+    + SEP + "\n<b>دستور سیزدهم =</b> <code>تبدیل به گیف</code>\n"
+    + SEP + "\n<b>دستور چهاردهم =</b> <code>تنظیم مدیر</code> <b>/</b> <code>حذف مدیر</code>\n"
     + "<b>بخش دوم =</b> <code>لیست مدیران</code> <b>/</b> <code>پاکسازی مدیران</code>\n"
-    + SEP + "\n<b>دستور چهاردهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>\n"
-    + SEP + "\n<b>دستور پانزدهم =</b> <code>مشخصات</code>\n"
-    + SEP + "\n<b>دستور شانزدهم =</b> <code>آیدی</code>\n"
-    + SEP + "\n<b>دستور هفدهم =</b> <code>تبدیل به ویدیو مسیج</code>"
-    + SEP + "\n<b>دستور هجدهم =</b> <code>سیو</code>"
-    + SEP + "\n<b>دستور نوزدهم =</b> <code>ست هلپر</code>"
+    + SEP + "\n<b>دستور پانزدهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>\n"
+    + SEP + "\n<b>دستور شانزدهم =</b> <code>مشخصات</code>\n"
+    + SEP + "\n<b>دستور هفدهم =</b> <code>آیدی</code>\n"
+    + SEP + "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
+    + SEP + "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
+    + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code>\n"
+    + SEP
 )
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
+# Edit 37 — renumbered 1-20 to match the panel exactly (ساعت بیو
+# is 6, ست هلپر is 20 in both), دانلودر mentions YouTube Shorts,
+# سیو documents the [آیدی] form.
 GUIDE_TEXT = (
     "<b>راهنمای سلف اتکر:</b>\n\n"
     "<b>۱. پنل</b>\n"
@@ -895,33 +1075,36 @@ GUIDE_TEXT = (
     "<b>۵. ساعت</b>\n"
     "<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n"
     "<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
-    "<b>۶. ریسنت</b>\n"
-    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، عکس تایم‌دار، ویس) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فقط پیام‌های تایم‌دار موقع رسیدن هم جدا سیو می‌شن (چون زود ناپدید می‌شن)؛ عکس و ویس و گیف و استیکر عادی فقط وقتی حذف بشن سیو می‌شن. اگه ویدیو مسیج سیو شد، مشخصاتش زیرش ریپلای می‌شه.\n\n"
-    "<b>۷. دانلود</b>\n"
+    "<b>۶. ساعت بیو</b>\n"
+    "<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n"
+    "<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
+    "<b>۷. ریسنت</b>\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فقط پیام‌های تایم‌دار موقع رسیدن هم جدا سیو می‌شن (چون زود ناپدید می‌شن)؛ بقیه فقط وقتی حذف بشن سیو می‌شن. اگه ویدیو مسیج سیو شد، مشخصاتش زیرش ریپلای می‌شه. فایل‌های بزرگ‌تر از ۵۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.\n\n"
+    "<b>۸. دانلود</b>\n"
     "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). اگه آهنگ بود، اسم و اسم خواننده و کاورش مثل اصل حفظ می‌شه. مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
-    "<b>۸. اسپم</b>\n"
+    "<b>۹. اسپم</b>\n"
     "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. دستور پاک می‌شه و پیام موفقیت نمیاد — خود اسپم معلومه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.\n\n"
-    "<b>۹. دشمن</b>\n"
+    "<b>۱۰. دشمن</b>\n"
     "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ دشمن وارد لیست دشمنای سلف می‌شه (نه دشمنان اتکر) و سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.\n\n"
-    "<b>۱۰. آپدیت</b>\n"
+    "<b>۱۱. آپدیت</b>\n"
     "<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.\n\n"
-    "<b>۱۱. ساخت استیکر</b>\n"
+    "<b>۱۲. ساخت استیکر</b>\n"
     "<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.\n\n"
-    "<b>۱۲. تبدیل به گیف</b>\n"
+    "<b>۱۳. تبدیل به گیف</b>\n"
     "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.\n\n"
-    "<b>۱۳. مدیر</b>\n"
-    "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.\n\n"
-    "<b>۱۴. دانلودر</b>\n"
-    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — فقط اینستا و تیکتاک. وقتی روشنه، هرجا لینک این دوتا فرستاده بشه (توی هر چت یا پیوی)، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.\n\n"
-    "<b>۱۵. مشخصات</b>\n"
+    "<b>۱۴. مدیر</b>\n"
+    "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۸ تا ۱۰، ۱۲ و ۱۳ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.\n\n"
+    "<b>۱۵. دانلودر</b>\n"
+    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — اینستا و تیکتاک و شورت ویدیوهای یوتیوب (فقط شورت، نه ویدیوهای معمولی یوتیوب). وقتی روشنه، هرجا لینک این سه‌تا فرستاده بشه (توی هر چت یا پیوی)، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.\n\n"
+    "<b>۱۶. مشخصات</b>\n"
     "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).\n\n"
-    "<b>۱۶. آیدی</b>\n"
+    "<b>۱۷. آیدی</b>\n"
     "<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.\n\n"
-    "<b>۱۷. تبدیل به ویدیو مسیج</b>\n"
+    "<b>۱۸. تبدیل به ویدیو مسیج</b>\n"
     "<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.\n\n"
-    "<b>۱۸. سیو</b>\n"
-    "<code>سیو</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). بدون ریپلای هیچی نمی‌شه.\n\n"
-    "<b>۱۹. ست هلپر</b>\n"
+    "<b>۱۹. سیو</b>\n"
+    "<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.\n\n"
+    "<b>۲۰. ست هلپر</b>\n"
     "<code>ست هلپر</code> — به‌زودی میاد."
 )
 
@@ -1014,8 +1197,24 @@ class SelfBot:
         # deletion can be recovered by the recent feature.
         self.client.add_event_handler(self.on_incoming_message, events.NewMessage(incoming=True))
         self.client.add_event_handler(self.on_deleted, events.MessageDeleted)
+        # Edit 37 — an edited own message can gain a media link
+        # (e.g. Ali sends a message, then edits a link into it):
+        # the NewMessage watcher never fires for edits, so the link
+        # used to stay in the chat undeleted.
+        self.client.add_event_handler(self.on_edited_message, events.MessageEdited(outgoing=True))
         self.handler_registered = True
         log("watching all chats for commands + PVs for recent")
+
+    async def on_edited_message(self, event):
+        """An own message was edited: only the downloader cares
+        (a link added by edit). Commands are never re-run from an
+        edit, and the message must not be one the self sent itself."""
+        msg = event.message
+        if msg is None or int(getattr(msg, "id", 0) or 0) in self._own_ids:
+            return
+        if not (getattr(msg, "text", None) or "").strip():
+            return
+        await self.handle_media_link(event, own=True)
 
     async def _reply(self, event, text, parse_mode="html"):
         """Reply to the command message (and remember it as our own)."""
@@ -1083,7 +1282,12 @@ class SelfBot:
     async def enemy_command(self, action, event, is_manager=False):
         """تنظیم دشمن / حذف دشمن / لیست دشمنان / پاکسازی دشمنان.
         Edit 35 — confirmations are written into the command message
-        (plain, no emoji); the list is plain text too."""
+        (plain, no emoji); the list is plain text too.
+        Edit 37 — set/remove must NOT leave anything in the group
+        chat: the command message is DELETED and the short bold
+        confirmation goes to Saved Messages instead (the guide
+        already said so — the code just didn't do it). List/clear
+        keep the edit-the-command behaviour."""
         if action == "list":
             rows = get_self_enemies()
             if not rows:
@@ -1112,7 +1316,21 @@ class SelfBot:
         else:
             remove_self_enemy(target_id)
             note = "دشمن حذف شد: %s" % who
-        await self._notify(event, note, is_manager)
+        # Delete the command message (nothing stays in the group
+        # chat) and note it in Saved Messages. A manager's message
+        # cannot always be deleted (no rights in this chat) — the
+        # delete failure is only logged, the note still goes to
+        # Saved Messages.
+        try:
+            await event.message.delete()
+        except Exception as e:
+            log("enemy: could not delete the command message:", e)
+        try:
+            sent = await self.client.send_message(
+                "me", "<b>%s</b>" % html.escape(note), parse_mode="html")
+            self._mark_own(sent)
+        except Exception as e:
+            log("enemy: note to Saved Messages failed:", e)
 
     async def enemy_auto_reply(self, event):
         """An enemy sent a message: reply to it with a saved attacker
@@ -1135,7 +1353,7 @@ class SelfBot:
             log("enemy auto-reply failed:", e)
         return True
 
-    # ----- manager: تنظیم مدیر / حذف مدیر (command 13) -----
+    # ----- manager: تنظیم مدیر / حذف مدیر (command 14) -----
 
     async def manager_command(self, action, event, is_manager=False):
         """تنظیم مدیر / حذف مدیر / لیست مدیران / پاکسازی مدیران.
@@ -1175,7 +1393,7 @@ class SelfBot:
     # ----- specs / id / video_note (commands 15-17, Edit 34) -----
 
     async def specs_command(self, event):
-        """مشخصات (command 15): the self's specs — the account, the
+        """مشخصات (command 16): the self's specs — the account, the
         command states, and the Railway trial status (used / left)."""
         me = self.me
         name = ""
@@ -1202,6 +1420,10 @@ class SelfBot:
             % ("روشن" if get_state("clock_on", "0") == "1" else "خاموش"),
             "\U0001f524 فونت ساعت: %s"
             % ("روشن" if get_state("font_clock_on", "0") == "1" else "خاموش"),
+            "\U0001f4dd ساعت بیو: %s"
+            % ("روشن" if get_state("bio_clock_on", "0") == "1" else "خاموش"),
+            "\U0001f58b فونت ساعت بیو: %s"
+            % ("روشن" if get_state("font_bio_clock_on", "0") == "1" else "خاموش"),
             "\U0001f441 ریسنت: %s"
             % ("روشن" if get_state("recent_on", "0") == "1" else "خاموش"),
             "\u2b07\ufe0f دانلودر: %s"
@@ -1229,7 +1451,7 @@ class SelfBot:
                 )
         else:
             used = trial.get("currentUsage")
-            left = trial.get("creditBalance")
+            left = trial_remaining(trial)
             days = trial.get("trialDaysRemaining")
             is_trial = trial.get("isTrialing")
             if used is not None:
@@ -1243,7 +1465,7 @@ class SelfBot:
         await self._reply(event, "\n".join(lines))
 
     async def id_command(self, event):
-        """آیدی (command 16): reply to someone (or a PV peer) ->
+        """آیدی (command 17): reply to someone (or a PV peer) ->
         their profile photo (best effort) with their username,
         numeric id and other specs."""
         target_id, _username, _first = await self._resolve_target(event)
@@ -1302,7 +1524,7 @@ class SelfBot:
                     pass
 
     async def video_note_command(self, event):
-        """تبدیل به ویدیو مسیج (command 17): reply to a video ->
+        """تبدیل به ویدیو مسیج (command 18): reply to a video ->
         convert it to a round video message (square crop, max 60s)
         and send it."""
         msg = event.message
@@ -1366,7 +1588,7 @@ class SelfBot:
                 except OSError:
                     pass
 
-    # ----- downloader: دانلودر روشن / خاموش (command 14) -----
+    # ----- downloader: دانلودر روشن / خاموش (command 15) -----
 
     async def set_downloader(self, on, event, is_manager=False):
         set_state("downloader_on", "1" if on else "0")
@@ -1375,12 +1597,16 @@ class SelfBot:
         )
 
     async def handle_media_link(self, event, own=False):
-        """An Instagram/TikTok link in the self owner's OWN outgoing
-        message (Edit 35 — other people's links are never handled):
-        delete the link message IMMEDIATELY (Edit 34 — Ali: it must
-        go in place, not after the download), then download the video
-        and send it with NO caption. Returns True when a link was
-        handled."""
+        """An Instagram/TikTok/YouTube-Shorts link in the self owner's
+        OWN outgoing message (Edit 35 — other people's links are never
+        handled): delete the link message IMMEDIATELY (Edit 34 — Ali:
+        it must go in place, not after the download), then download
+        the video and send it with NO caption. Returns True when a
+        link was handled.
+        Edit 37 — the delete is retried once: a transient failure
+        (a hiccup, a FloodWait) used to leave the link sitting in the
+        chat, which is exactly the rare bug Ali reported. Both
+        failures are logged."""
         msg = event.message
         text = (getattr(msg, "text", None) or "").strip()
         link = find_media_link(text)
@@ -1397,10 +1623,18 @@ class SelfBot:
         )
         # Delete first, download after — the link is gone the moment
         # the downloader sees it, even if the video takes a while.
-        try:
-            await msg.delete()
-        except Exception as e:
-            log("downloader: could not delete the link message:", e)
+        deleted = False
+        for attempt in range(2):
+            try:
+                await msg.delete()
+                deleted = True
+                break
+            except Exception as e:
+                log("downloader: could not delete the link message (attempt %d):" % (attempt + 1), e)
+                if attempt == 0:
+                    await asyncio.sleep(1)
+        if not deleted:
+            log("downloader: link message could not be deleted, downloading anyway")
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
             ok = download_media_link(link, out_path)
@@ -1683,8 +1917,12 @@ class SelfBot:
             asyncio.create_task(self.install_attackers(payload, event))
         elif key == "clock":
             await self.set_clock(payload, event, is_manager)
+        elif key == "bio_clock":
+            await self.set_bio_clock(payload, event, is_manager)
         elif key == "font_clock":
             await self.set_font_clock(payload, event, is_manager)
+        elif key == "font_bio_clock":
+            await self.set_font_bio_clock(payload, event, is_manager)
         elif key == "recent":
             await self.set_recent(payload, event, is_manager)
         elif key == "download":
@@ -1715,7 +1953,7 @@ class SelfBot:
         elif key == "video_note":
             asyncio.create_task(self.video_note_command(event))
         elif key == "save":
-            asyncio.create_task(self.save_command(event))
+            asyncio.create_task(self.save_command(event, payload))
         elif key == "set_helper":
             # Edit 36 — stub: registered so Ali sees it exists, does
             # nothing yet. Ali will explain what it should do later.
@@ -1756,7 +1994,7 @@ class SelfBot:
         # "اسپم درست نیست" reply fired on ordinary text starting
         # with "اسپم" (e.g. "اسپم کردی؟" to a friend).
         # Not a command: an Instagram/TikTok link of Ali's own is
-        # handled by the downloader (command 14) when it is on.
+        # handled by the downloader (command 15) when it is on.
         await self.handle_media_link(event, own=True)
 
     async def reply_ping(self, event, is_manager=False):
@@ -2038,6 +2276,7 @@ class SelfBot:
             try:
                 await asyncio.sleep(seconds_until_next_minute())
                 await self.clock_tick()
+                await self.bio_tick()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -2046,8 +2285,24 @@ class SelfBot:
 
     async def clock_tick(self):
         """Once a minute: first_name = base + ' ' + Tehran HH:MM
-        (styled with a new font each minute while the font clock is on)."""
-        if not clock_is_on() or not self.client or not self.me:
+        (styled with a new font each minute while the font clock is on).
+        Edit 37 — when the clock is OFF but the name still carries a
+        clock suffix (e.g. it was turned off from the mini app's
+        control page, which only flips the DB flag), restore the base
+        name here so the profile follows the DB state."""
+        if not self.client or not self.me:
+            return
+        if not clock_is_on():
+            cur = self.me.first_name or ""
+            base = get_state("clock_base_name", "") or strip_clock_suffix(cur)
+            if cur != base and strip_clock_suffix(cur) != cur:
+                try:
+                    await self.client(UpdateProfileRequest(first_name=base or cur))
+                    self.me.first_name = base or cur
+                except FloodWaitError as e:
+                    log("clock restore flood-wait:", e.seconds)
+                except Exception as e:
+                    log("clock restore failed:", e)
             return
         base = get_state("clock_base_name", "") or strip_clock_suffix(self.me.first_name or "")
         hhmm = tehran_hhmm()
@@ -2065,6 +2320,141 @@ class SelfBot:
             log("clock tick flood-wait:", e.seconds)
         except Exception as e:
             log("clock tick failed:", e)
+
+    # ----- bio clock (ساعت بیو, command 6, Edit 37) -----
+    # The Tehran time goes IN FRONT of the user's bio (about),
+    # updating every minute, WITHOUT deleting the existing bio:
+    # the original bio is stored when the clock is turned on, and
+    # restored exactly when it is turned off. The font variant
+    # styles the digits with the same 10 fonts as the font clock.
+
+    async def _get_current_about(self):
+        """The account's current bio (about), or '' on failure."""
+        try:
+            res = await self.client(GetFullUserRequest(self.me if self.me else "me"))
+            full = getattr(res, "full_user", None)
+            return getattr(full, "about", "") or ""
+        except Exception as e:
+            log("bio: could not read the current bio:", e)
+            return ""
+
+    async def set_bio_clock(self, on, event, is_manager=False):
+        if not self.me:
+            self.me = await self.client.get_me()
+        if on:
+            # The current bio IS the base — store it before writing
+            # the time in front of it.
+            base = strip_bio_clock_prefix(await self._get_current_about())
+            set_state("bio_clock_base", base)
+            set_state("bio_clock_on", "1")
+            await self.bio_tick()
+            await self._notify(event, "ساعت بیو روشن شد", is_manager)
+        else:
+            set_state("bio_clock_on", "0")
+            base = get_state("bio_clock_base", "")
+            if not base:
+                base = strip_bio_clock_prefix(await self._get_current_about())
+            try:
+                await self.client(UpdateProfileRequest(about=base))
+                set_state("bio_clock_last", "")
+            except FloodWaitError as e:
+                log("bio clock off flood-wait:", e.seconds)
+            except Exception as e:
+                log("bio clock off failed:", e)
+            await self._notify(event, "ساعت بیو خاموش شد", is_manager)
+
+    async def set_font_bio_clock(self, on, event, is_manager=False):
+        """Font bio clock: a new digit font every minute. Only works
+        while the bio clock itself is on; turning it off restores
+        plain digits."""
+        if on and not bio_clock_is_on():
+            await self._notify(event, "اول ساعت بیو رو روشن کن", is_manager)
+            return
+        set_state("font_bio_clock_on", "1" if on else "0")
+        await self.bio_tick()
+        await self._notify(
+            event,
+            "فونت ساعت بیو روشن شد" if on else "فونت ساعت بیو خاموش شد",
+            is_manager,
+        )
+
+    async def bio_tick(self):
+        """Once a minute: about = Tehran HH:MM + ' ' + base bio
+        (styled with a new font each minute while the font bio clock
+        is on). When the bio clock is OFF but a bio-clock bio is
+        still set (e.g. turned off from the mini app's control page,
+        which only flips the DB flag), restore the base bio here."""
+        if not self.client or not self.me:
+            return
+        if not bio_clock_is_on():
+            last = get_state("bio_clock_last", "")
+            if last:
+                base = get_state("bio_clock_base", "")
+                try:
+                    await self.client(UpdateProfileRequest(about=base))
+                    set_state("bio_clock_last", "")
+                except FloodWaitError as e:
+                    log("bio restore flood-wait:", e.seconds)
+                except Exception as e:
+                    log("bio restore failed:", e)
+            return
+        base = get_state("bio_clock_base", "")
+        if not base:
+            # Turned on from the mini app (which only flips the flag):
+            # capture the current bio as the base now.
+            base = strip_bio_clock_prefix(await self._get_current_about())
+            set_state("bio_clock_base", base)
+        hhmm = tehran_hhmm()
+        if font_bio_clock_is_on():
+            tz = datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+            minute = datetime.datetime.now(tz).minute
+            hhmm = style_clock_digits(hhmm, minute % len(CLOCK_FONTS))
+        want = (hhmm + " " + base).strip()
+        if get_state("bio_clock_last", "") == want:
+            return
+        try:
+            await self.client(UpdateProfileRequest(about=want))
+            set_state("bio_clock_last", want)
+        except FloodWaitError as e:
+            log("bio tick flood-wait:", e.seconds)
+        except Exception as e:
+            log("bio tick failed:", e)
+
+    async def turn_off_all_features(self):
+        """Edit 37 — turn off everything that is on (clock + bio
+        clock + both fonts) and restore the name and bio, BEFORE a
+        logout or on subscription expiry. One UpdateProfileRequest
+        carries every field that needs restoring."""
+        if not self.client or not self.me:
+            set_state("clock_on", "0")
+            set_state("font_clock_on", "0")
+            set_state("bio_clock_on", "0")
+            set_state("font_bio_clock_on", "0")
+            return
+        kwargs = {}
+        if clock_is_on() or font_clock_is_on():
+            base = get_state("clock_base_name", "") or strip_clock_suffix(self.me.first_name or "")
+            if (self.me.first_name or "") != base:
+                kwargs["first_name"] = base or self.me.first_name
+        if bio_clock_is_on() or font_bio_clock_is_on():
+            base = get_state("bio_clock_base", "")
+            if not base:
+                base = strip_bio_clock_prefix(await self._get_current_about())
+            kwargs["about"] = base
+        set_state("clock_on", "0")
+        set_state("font_clock_on", "0")
+        set_state("bio_clock_on", "0")
+        set_state("font_bio_clock_on", "0")
+        set_state("bio_clock_last", "")
+        if kwargs:
+            try:
+                await self.client(UpdateProfileRequest(**kwargs))
+                if "first_name" in kwargs:
+                    self.me.first_name = kwargs["first_name"]
+            except FloodWaitError as e:
+                log("turn off features flood-wait:", e.seconds)
+            except Exception as e:
+                log("turn off features failed:", e)
 
     async def save_media_to_saved_messages(self, path, kind, header, text):
         """Send a media file to Saved Messages. Video messages
@@ -2148,7 +2538,7 @@ class SelfBot:
                     # so the refusal stays a reply, but short/plain.
                     await self._reply(
                         event,
-                        "این دستور برای مدیرها نیست — فقط ۱ تا ۴، ۷ تا ۹، ۱۱ و ۱۲",
+                        "این دستور برای مدیرها نیست — فقط ۱ تا ۴، ۸ تا ۱۰، ۱۲ و ۱۳",
                         parse_mode=None,
                     )
                     return
@@ -2171,32 +2561,47 @@ class SelfBot:
         kind = self._media_kind(msg)
         is_ttl = getattr(getattr(msg, "media", None), "ttl_seconds", None) is not None
         path = ""
-        if kind:
+        # Edit 37 — download ALL incoming PV media at arrival while
+        # recent is on (every kind: photo, video, document/file,
+        # audio, voice, sticker, gif, video_note) and store the path,
+        # so a later deletion can send the file — a deleted message
+        # cannot be fetched afterwards. The 50 MB skip and the
+        # 500 rows / 7 days prune stay. A failed download is retried
+        # once: a transient failure on a big video used to lose it
+        # forever, and the deletion notice could only say the media
+        # was unrecoverable.
+        if kind and recent_is_on():
             size = 0
             try:
                 size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
             except Exception:
                 pass
             if size <= MEDIA_MAX_BYTES:
+                ext = ""
                 try:
-                    os.makedirs(CACHE_DIR, exist_ok=True)
-                    ext = ""
+                    ext = getattr(getattr(msg, "file", None), "ext", "") or ""
+                except Exception:
+                    pass
+                cand = os.path.join(CACHE_DIR, "%s_%s%s" % (chat_id, msg.id, ext))
+                for attempt in range(2):
                     try:
-                        ext = getattr(getattr(msg, "file", None), "ext", "") or ""
-                    except Exception:
-                        pass
-                    path = os.path.join(CACHE_DIR, "%s_%s%s" % (chat_id, msg.id, ext))
-                    # Timed photos/videos are downloaded on arrival —
-                    # that is the only moment they still exist.
-                    got = await msg.download_media(file=path)
-                    # download_media returns None for media that cannot
-                    # be downloaded (e.g. a link preview): do not store
-                    # a path to a file that was never created.
-                    if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                        os.makedirs(CACHE_DIR, exist_ok=True)
+                        # Timed photos/videos are downloaded on arrival —
+                        # that is the only moment they still exist.
+                        got = await msg.download_media(file=cand)
+                        # download_media returns None for media that cannot
+                        # be downloaded (e.g. a link preview): do not store
+                        # a path to a file that was never created, and do
+                        # not retry that.
+                        if not got or not os.path.exists(cand) or os.path.getsize(cand) == 0:
+                            cand = ""
+                        path = cand
+                        break
+                    except Exception as e:
+                        log("recent media download failed (attempt %d):" % (attempt + 1), e)
                         path = ""
-                except Exception as e:
-                    log("recent media download failed:", e)
-                    path = ""
+                        if attempt == 0:
+                            await asyncio.sleep(1)
         cache_message(
             chat_id, msg.id,
             getattr(sender, "id", None) or getattr(event, "sender_id", None),
@@ -2355,29 +2760,31 @@ class SelfBot:
             return
         await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
 
-    async def save_command(self, event):
-        """Command 18 — سیو (Edit 36): reply to any message with
-        exactly "سیو" and it goes to Saved Messages. The "سیو"
-        message itself is deleted so NOTHING shows in the friend's
-        chat (the anti-embarrassment requirement — a stray "سیو"
-        must never speak in the middle of a conversation). No reply
-        means silent: no error, no hint. A forward failure is
-        reported to Saved Messages only, never to the chat. A failed
-        delete is only logged."""
+    async def save_command(self, event, target=None):
+        """Command 19 — سیو (Edit 36, Edit 37 adds [آیدی]): reply to
+        any message with exactly "سیو" and it goes to Saved Messages;
+        "سیو <id>" forwards it to THAT id instead (a numeric Telegram
+        id or a @username). The "سیو" message itself is deleted so
+        NOTHING shows in the friend's chat (the anti-embarrassment
+        requirement — a stray "سیو" must never speak in the middle of
+        a conversation). No reply means silent: no error, no hint.
+        A forward failure is reported to Saved Messages only, never
+        to the chat. A failed delete is only logged."""
         reply_to = getattr(
             getattr(event.message, "reply_to", None), "reply_to_msg_id", None
         )
         if not reply_to:
             return
         try:
-            target = await self.client.get_messages(event.chat_id, ids=reply_to)
+            target_msg = await self.client.get_messages(event.chat_id, ids=reply_to)
         except Exception as e:
             log("save: could not fetch the replied message:", e)
-            target = None
-        if target is None:
+            target_msg = None
+        if target_msg is None:
             return
+        dest = target if target is not None else "me"
         try:
-            sent = await self.client.forward_messages("me", target)
+            sent = await self.client.forward_messages(dest, target_msg)
             self._mark_own(sent)
         except Exception as e:
             log("save: forward failed:", e)
@@ -2450,6 +2857,14 @@ class SelfBot:
         state = row.get("state") or "idle"
         if state == "logged_out":
             if self.client:
+                # Edit 37 — first turn off everything that is on
+                # (clock + bio clock + fonts) and restore the name
+                # and bio, THEN log out. A logged-out account must
+                # not keep a stale clock in its name or bio.
+                try:
+                    await self.turn_off_all_features()
+                except Exception as e:
+                    log("logout turn-off failed:", e)
                 # Edit 33 — Ali: on logout, first write in Saved
                 # Messages that the self is logging out, then log out.
                 try:
@@ -2580,7 +2995,17 @@ class SelfBot:
         """Keep one subprocess per active subscriber account. Runs
         only in Ali's own instance; a subscriber's process never
         supervises. A crashed child is respawned; a removed account's
-        child is terminated."""
+        child is terminated.
+        Edit 37 — exactly ONE process per user: the child writes a
+        pidfile at startup, and the supervisor ADOPTS a pidfile
+        process that is already running instead of spawning a second
+        one. Before this fix, every restart of Ali's own process
+        (deploy, crash, the start.sh loop) left the old children
+        running and the fresh supervisor spawned DUPLICATES for the
+        same user with the same session — both answering commands,
+        both polling the same login row — which is why a subscriber's
+        self went terribly slow after a re-login even with a great
+        ping, and why logins raced."""
         try:
             with db(MAIN_DB_PATH) as c:
                 rows = c.execute(
@@ -2598,7 +3023,17 @@ class SelfBot:
                 except Exception:
                     pass
                 del self._child_procs[uid]
+                _remove_pidfile(uid)
                 log("supervisor: stopped the process for", uid)
+        # A child that outlived this supervisor (restart/deploy) is
+        # adopted from its pidfile — never duplicated.
+        for uid in list(active):
+            if uid == OWNER_ID or uid in self._child_procs:
+                continue
+            alive_pid = _read_pid(uid)
+            if alive_pid:
+                self._child_procs[uid] = _AdoptedProc(alive_pid)
+                log("supervisor: adopted the running process for", uid, "(pid %d)" % alive_pid)
         for uid in active:
             if uid == OWNER_ID or uid in self._child_procs:
                 continue
@@ -2617,8 +3052,22 @@ class SelfBot:
         """Subscriber instances only: when the subscription expires,
         send the expiry note to Saved Messages, disconnect, and wait
         for a renewal (the session is KEPT, so a renewal reconnects
-        with it — 'با سشن وارد شه'). A removed account exits."""
-        if self.is_owner or not self.me:
+        with it — 'با سشن وارد شه'). A removed account exits.
+        Edit 37 — (a) THE renewal bug: the old guard `if not
+        self.me: return` ran BEFORE the renewal branch, so after an
+        expiry (which sets me=None) the reconnect code was
+        unreachable — a renewal could never reconnect, and the only
+        way back was a fresh phone+code login. The guard is gone:
+        the expiry/renewal logic runs whether or not me is set.
+        (b) The clock/bio clock are turned off and the name and bio
+        restored BEFORE disconnecting, like a logout. (c) A failed
+        renewal reconnect is RETRIED on the next poll instead of
+        giving up after one attempt (the old code cleared the expired
+        flag before connecting, so one transient failure left the
+        self dead until a restart). (d) No auto-reconnect while a
+        manual login (phone/code/2FA) is in progress — the two must
+        not fight over the client."""
+        if self.is_owner:
             return
         row = get_account_row(self.owner_id)
         if row is None:
@@ -2627,8 +3076,12 @@ class SelfBot:
         expires_at = int(row.get("expires_at") or 0)
         status = row.get("status") or ""
         if status != "active" or expires_at <= int(time.time()):
-            if not self.expired:
+            if self.me and not self.expired:
                 self.expired = True
+                try:
+                    await self.turn_off_all_features()
+                except Exception as e:
+                    log("expiry turn-off failed:", e)
                 try:
                     await self.client.send_message(
                         "me",
@@ -2645,15 +3098,37 @@ class SelfBot:
                 self.me = None
                 self.handler_registered = False
                 log("subscription expired; waiting for a renewal")
+            else:
+                # Already disconnected (or never connected): stay
+                # expired so the renewal branch below can reconnect.
+                self.expired = True
             return
         if self.expired:
-            # Renewed — reconnect with the kept session.
-            self.expired = False
+            if self.me:
+                # Connected again already (e.g. a manual login) —
+                # just clear the flag.
+                self.expired = False
+                return
+            # Renewed — reconnect with the kept session. A manual
+            # login in progress wins: do not fight it.
+            login_row = get_login_row()
+            login_state = (login_row or {}).get("state") or "idle"
+            if login_state in ("code_requested", "code_sent", "verifying",
+                               "needs_password", "verifying_password"):
+                return
             log("subscription renewed; reconnecting")
-            await self.connect_with_session()
+            if await self.connect_with_session():
+                self.expired = False
+                log("subscription renewed; reconnected with the kept session")
+            # else: stay expired and retry on the next poll.
 
     async def run(self):
         ensure_selfbot_schema()
+        # Edit 37 — a subscriber's process records its pid so the
+        # supervisor can adopt it (not duplicate it) after a restart.
+        # Ali's own process is managed by start.sh and needs none.
+        if not self.is_owner:
+            _write_pidfile(self.owner_id)
         if not get_api_creds()[0]:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
         await self.connect_with_session()
@@ -2665,7 +3140,10 @@ class SelfBot:
         while True:
             now = time.time()
             if now - last_beat >= HEARTBEAT_SECONDS:
-                heartbeat()
+                # Edit 37 — the beat carries the real connection
+                # state, so the mini app can tell a live self from
+                # a logged-out/disconnected one.
+                heartbeat(connected=bool(self.client and self.me))
                 last_beat = now
             # The ping box asks for a fresh measurement (a request must
             # be answered within ~5s, not at the next 30s heartbeat).
@@ -2703,6 +3181,13 @@ def main():
         pass
     except SystemExit:
         pass
+    finally:
+        # Edit 37 — a clean exit removes the pidfile so the
+        # supervisor spawns a fresh child instead of adopting a
+        # dead pid (a stale pidfile is harmless anyway: _read_pid
+        # rejects dead pids).
+        if not bot.is_owner:
+            _remove_pidfile(bot.owner_id)
 
 
 if __name__ == "__main__":

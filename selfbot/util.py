@@ -178,6 +178,18 @@ def strip_clock_suffix(name):
     return re.sub(pat, "", name.strip())
 
 
+def strip_bio_clock_prefix(about):
+    """Edit 37 — '14:30 my bio' -> 'my bio'; styled digits too
+    ('𝟏𝟒:𝟑𝟎 my bio'). A bio with no leading time is unchanged.
+    The bio clock writes '<time> <original bio>', so stripping the
+    leading '<time> ' recovers the original bio."""
+    if not isinstance(about, str):
+        return ""
+    digits = "".join(CLOCK_FONTS)
+    pat = r"^[" + re.escape(digits) + r"]{1,2}:[" + re.escape(digits) + r"]{2}\s+"
+    return re.sub(pat, "", about.strip())
+
+
 SPAM_MAX = 1000  # the most messages one self-spam may send.
 
 
@@ -248,6 +260,58 @@ def parse_font_clock_command(text):
     return (False, None)
 
 
+def parse_bio_clock_command(text):
+    """Edit 37 — 'ساعت بیو روشن' -> (True, True);
+    'ساعت بیو خاموش' -> (True, False). Exact match only."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "ساعت بیو روشن":
+        return (True, True)
+    if t == "ساعت بیو خاموش":
+        return (True, False)
+    return (False, None)
+
+
+def parse_font_bio_clock_command(text):
+    """Edit 37 — 'فونت ساعت بیو روشن' -> (True, True);
+    'فونت ساعت بیو خاموش' -> (True, False). Exact match only."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "فونت ساعت بیو روشن":
+        return (True, True)
+    if t == "فونت ساعت بیو خاموش":
+        return (True, False)
+    return (False, None)
+
+
+def parse_save_command(text):
+    """Edit 37 — 'سیو' -> (True, None); 'سیو <id>' -> (True, id).
+    The id is a numeric Telegram id (5+ digits, a leading '-' is
+    allowed for groups) or a username (with or without @). Anything
+    else after سیو (e.g. 'سیو کردی؟') is not the command at all —
+    the self stays silent. The id is returned as an int for numeric
+    ids, or the bare username (no @) for username form."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "سیو":
+        return (True, None)
+    if not t.startswith("سیو "):
+        return (False, None)
+    rest = t[len("سیو"):].strip()
+    if not rest or " " in rest:
+        return (False, None)
+    m = re.match(r"^-?\d{5,}$", rest)
+    if m:
+        return (True, int(rest))
+    m = re.match(r"^@?([\w]{3,32})$", rest)
+    if m:
+        return (True, m.group(1))
+    return (False, None)
+
+
 def parse_enemy_command(text):
     """'تنظیم دشمن' -> (True, 'set'); 'حذف دشمن' -> (True, 'remove');
     'لیست دشمنان' -> (True, 'list'); 'پاکسازی دشمنان' -> (True, 'clear')."""
@@ -294,22 +358,42 @@ def parse_downloader_command(text):
     return (False, None)
 
 
-# Instagram + TikTok links (the downloader, command 14, only these two).
-# Edit 35 — vt.tiktok.com (the short share link, e.g. the one the
-# TikTok app copies) was missing, so those links were never detected
-# at all while Instagram worked fine.
+# Instagram + TikTok + YouTube Shorts links (the downloader,
+# command 15 — only these). Edit 35 — vt.tiktok.com (the short
+# share link, e.g. the one the TikTok app copies) was missing, so
+# those links were never detected at all while Instagram worked
+# fine. Edit 37 — the scheme is optional now (a pasted bare
+# instagram.com/... link was missed) and the m. subdomain is
+# allowed (m.instagram.com / m.tiktok.com were missed too); the
+# path after the host is still required, so a bare mention of a
+# host name is not a link. YouTube Shorts are matched separately:
+# ONLY youtube.com/shorts/<id> — a regular watch/channel/live
+# link must never trigger the downloader.
 _MEDIA_LINK_RE = re.compile(
-    r"https?://(?:www\.)?(?:instagram\.com|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)/\S+",
+    r"(?<![\w.])(?:https?://)?(?:www\.|m\.)?(?:instagram\.com|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)/\S+",
+    re.IGNORECASE,
+)
+_SHORTS_LINK_RE = re.compile(
+    r"(?<![\w.])(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/[\w-]+",
     re.IGNORECASE,
 )
 
 
 def find_media_link(text):
-    """First Instagram/TikTok link in a message, or None."""
+    """First Instagram/TikTok/YouTube-Shorts link in a message, or None."""
     if not isinstance(text, str):
         return None
     m = _MEDIA_LINK_RE.search(text)
+    if m:
+        return m.group(0).rstrip(").,")
+    m = _SHORTS_LINK_RE.search(text)
     return m.group(0).rstrip(").,") if m else None
+
+
+def is_shorts_url(url):
+    """True for a YouTube Shorts link (youtube.com/shorts/<id>)."""
+    u = (url or "").lower()
+    return bool(_SHORTS_LINK_RE.search(u))
 
 
 # TikTok short links (vt/vm.tiktok.com) redirect to the canonical
@@ -347,11 +431,11 @@ def resolve_short_media_link(url, urlopen=None):
 
 # ---- Edit 33: one parser for every command, shared by the owner
 # dispatch and the manager dispatch (managers use a dot prefix). ----
-# Keys: panel, guide, ping, install, clock, font_clock, recent,
-# download, spam, enemy, update, sticker, gif, manager, downloader,
-# specs, id, video_note, save, set_helper.
+# Keys: panel, guide, ping, install, clock, font_clock, bio_clock,
+# font_bio_clock, recent, download, spam, enemy, update, sticker,
+# gif, manager, downloader, specs, id, video_note, save, set_helper.
 # The payload is whatever the handler needs (n / on / link / action /
-# (fast, n, body) / username).
+# (fast, n, body) / username / target id).
 def parse_command(text):
     """Parse a command text (no dot — strip it before calling).
     Returns (key, payload) or (None, None).
@@ -375,6 +459,9 @@ def parse_command(text):
     ok, on = parse_clock_command(t)
     if ok:
         return ("clock", on)
+    ok, on = parse_bio_clock_command(t)
+    if ok:
+        return ("bio_clock", on)
     ok, on = parse_recent_command(t)
     if ok:
         return ("recent", on)
@@ -384,6 +471,9 @@ def parse_command(text):
     ok, on = parse_font_clock_command(t)
     if ok:
         return ("font_clock", on)
+    ok, on = parse_font_bio_clock_command(t)
+    if ok:
+        return ("font_bio_clock", on)
     ok, action = parse_enemy_command(t)
     if ok:
         return ("enemy", action)
@@ -411,17 +501,21 @@ def parse_command(text):
         return ("video_note", None)
     # Edit 36 — exact match only: "سیو کردی؟" / "سیو کن" are not
     # the save command, and neither is "ست هلپر" with extra words.
-    if t == "سیو":
-        return ("save", None)
+    # Edit 37 — "سیو <id>" forwards to that id instead of Saved
+    # Messages (parse_save_command validates the id).
+    ok, target = parse_save_command(t)
+    if ok:
+        return ("save", target)
     if t == "ست هلپر":
         return ("set_helper", None)
     return (None, None)
 
 
 # Commands a self-bot manager (مدیر) may use (dot-prefixed):
-# 1-4 (پنل، راهنما، پینگ، نصب اتکرها), 7-9 (دانلود، اسپم، دشمن),
-# 11-12 (ساخت استیکر، تبدیل به گیف). NOT clock, font clock, recent,
-# update, manager, downloader, specs, id, video_note.
+# 1-4 (پنل، راهنما، پینگ، نصب اتکرها), 8-10 (دانلود، اسپم، دشمن),
+# 12-13 (ساخت استیکر، تبدیل به گیف). NOT clock, font clock,
+# bio clock, font bio clock, recent, update, manager, downloader,
+# specs, id, video_note, save, set_helper.
 MANAGER_COMMANDS = {
     "panel", "guide", "ping", "install",
     "download", "spam", "enemy",
