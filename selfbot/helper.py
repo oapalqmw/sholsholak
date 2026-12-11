@@ -41,6 +41,20 @@ How it works:
   is recorded in helper_seen_updates — a redelivered update is
   skipped, so a duplicated callback can never flip a toggle
   twice or double-start spam.
+- Edit 46 — the PHOTO panel home: پنل summons Ali's TERROR image
+  (composed fresh by the self: profile circle + green online dot
+  + name + «آنلاین» + Tehran time/weekday) with three glass
+  buttons — گزینه ها (the options menu), مینی اپ (callback +
+  subscription check, then the t.me deep link; the Railway
+  domain never appears), بستن پنل (deleteMessage). The self
+  hands the composed photo to this bot's chat; the poller (now
+  also listening for "message", silently) stores the Bot API
+  file_id in helper_panel_state and the inline answer becomes a
+  cached photo. No file_id -> the Edit 44/45 text article, so
+  the panel always appears. Page edits dispatch on panel_kind:
+  editMessageCaption for photo panels (1024-char caption, the
+  guide/specs overflow as follow-up messages), editMessageText
+  for text panels.
 - The token is never logged. Bot API calls go through bot_api()
   (requests first, urllib fallback — the same style as the
   self's _helper_bot_api); the token — and the URL carrying it —
@@ -97,7 +111,7 @@ _AWAITING_PAGES = {
     "save": "save_link",
 }
 _KNOWN_PAGES = (
-    "menu", "profile", "recent", "downloader", "spam", "enemy",
+    "home", "menu", "profile", "recent", "downloader", "spam", "enemy",
     "manager", "ping", "install", "download", "update", "sticker",
     "gif", "videonote", "save", "videolink", "specs", "id", "sethelper",
 )
@@ -109,8 +123,16 @@ _TOGGLE_PAGES = {
 }
 
 # The panel text: the message says «پنل باز شد» and the menu IS
-# the buttons (same as PHP HELPER_MENU_TEXT).
+# the buttons (same as PHP HELPER_MENU_TEXT). Edit 46 — it is also
+# the photo home's caption.
 MENU_TEXT = "<b>⚡ پنل باز شد</b>"
+
+# Edit 46 — the Mini App deep link (the مینی اپ home button). The
+# t.me link ONLY: the Railway domain must never appear anywhere.
+MINIAPP_URL = "https://t.me/teror6449bot?startapp"
+# Telegram's caption limit for photo messages (the guide/specs
+# overflow past it as follow-up text messages).
+CAPTION_LIMIT = 1024
 
 
 def log(*a):
@@ -367,22 +389,37 @@ def btn(text, data, style=None):
 
 
 def main_menu_keyboard():
-    """The MAIN MENU (exact layout — Edit 44): پروفایل FIRST,
-    راهنما LAST. Styles — Ali's exact mapping (Bot API 9.4
-    only): پروفایل primary; ریسنت/دانلودر + مشخصات success;
-    دشمن/اسپم/آیدی/مدیر/نصب اتکرها/پینگ danger; everything else
-    primary."""
+    """The OPTIONS MENU (exact layout — Edit 44 order, Edit 46
+    colors + بازگشت row): پروفایل FIRST, راهنما second-to-last,
+    بازگشت (to the photo home) LAST. Styles — Ali's exact mapping
+    (Bot API 9.4 only): پروفایل primary; دانلودر/ریسنت + مشخصات +
+    دانلود/آپدیت success; اسپم/دشمن/پینگ/آیدی/نصب اتکرها/مدیر +
+    تبدیل به ویدیو مسیج/سیو + ست هلپر/تبدیل ویدیو به لینک + بازگشت
+    danger; ساخت استیکر/تبدیل به گیف + راهنما primary."""
     return [
         [btn("پروفایل", "hm:profile", "primary")],
         [btn("دانلودر", "hm:downloader", "success"), btn("ریسنت", "hm:recent", "success")],
         [btn("اسپم", "hm:spam", "danger"), btn("دشمن", "hm:enemy", "danger")],
         [btn("پینگ", "hm:ping", "danger"), btn("مشخصات", "hm:specs", "success"), btn("آیدی", "hm:id", "danger")],
         [btn("نصب اتکرها", "hm:install", "danger"), btn("مدیر", "hm:manager", "danger")],
-        [btn("دانلود", "hm:download", "primary"), btn("آپدیت", "hm:update", "primary")],
+        [btn("دانلود", "hm:download", "success"), btn("آپدیت", "hm:update", "success")],
         [btn("ساخت استیکر", "hm:sticker", "primary"), btn("تبدیل به گیف", "hm:gif", "primary")],
-        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "primary"), btn("سیو", "hm:save", "primary")],
-        [btn("ست هلپر", "hm:sethelper", "primary"), btn("تبدیل ویدیو به لینک", "hm:videolink", "primary")],
+        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("سیو", "hm:save", "danger")],
+        [btn("ست هلپر", "hm:sethelper", "danger"), btn("تبدیل ویدیو به لینک", "hm:videolink", "danger")],
         [btn("راهنما", "hm:guide", "primary")],
+        [btn("بازگشت", "hm:home", "danger")],
+    ]
+
+
+def home_keyboard():
+    """Edit 46 — the PHOTO panel home: three glass buttons, one per
+    row. گزینه ها opens the options menu, مینی اپ opens the Mini
+    App (a CALLBACK, not a URL button — the subscription check runs
+    first), بستن پنل deletes the panel message."""
+    return [
+        [btn("گزینه ها", "hm:menu", "success")],
+        [btn("مینی اپ", "ha:miniapp", "primary")],
+        [btn("بستن پنل", "ha:close", "danger")],
     ]
 
 
@@ -482,6 +519,9 @@ def render_page(uid, page, state, extra=None, db_path=None):
     panel_running_keyboard (different back targets), untouched."""
     toggles = get_toggles(uid, path=db_path)
     back = back_keyboard()
+    if page == "home":
+        # Edit 46 — the photo home (caption + the 3 glass buttons).
+        return MENU_TEXT, home_keyboard()
     if page == "menu":
         return MENU_TEXT, main_menu_keyboard()
     if page == "profile":
@@ -689,14 +729,19 @@ def render_page(uid, page, state, extra=None, db_path=None):
 
 # ---------- Bot API wrappers (all through the helper token) ----------
 
-def answer(token, cb_id, text=None, alert=False):
+def answer(token, cb_id, text=None, alert=False, url=None):
     """answerCallbackQuery (empty on success, a visible alert on
-    failure — never a silent exit)."""
+    failure — never a silent exit). Edit 46 — `url` opens a link in
+    the tapper's client (the مینی اپ button: the Bot API docs allow
+    t.me/your_bot?start=XXXX links here; ?startapp is the Mini App
+    form of the same deep link)."""
     d = {"callback_query_id": cb_id}
     if text is not None:
         d["text"] = text
     if alert:
         d["show_alert"] = True
+    if url is not None:
+        d["url"] = url
     return bot_api(token, "answerCallbackQuery", d)
 
 
@@ -713,27 +758,50 @@ def edit_panel(token, uid, text, kb, db_path=None, chat_id=None, message_id=None
     the inline path when the recorded state carries an
     inline_message_id (panel summoned via inline mode), else the
     chat_id/message_id form (the callback's ids, else the recorded
-    ones). Returns the parsed Bot API result (or None)."""
+    ones). Edit 46 — a PHOTO panel (panel_kind='photo') is edited
+    with editMessageCaption, a text panel with editMessageText;
+    content past the caption limit (1024) / text limit (4096) is
+    split on line boundaries, the first chunk edits the panel and
+    the rest follow as new messages in the recorded panel chat
+    (skipped + logged when no chat is recorded). Returns the
+    parsed Bot API result of the panel edit (or None)."""
     state = M.get_panel_state(uid, path=db_path)
     inline_id = str(state.get("inline_message_id") or "")
+    cid = int(chat_id or 0) or int(state.get("panel_chat_id") or 0)
+    mid = int(message_id or 0) or int(state.get("panel_message_id") or 0)
+    if inline_id == "" and (not cid or not mid):
+        return None
+    is_photo = (state.get("panel_kind") or "text") == "photo"
+    chunks = split_text(text, CAPTION_LIMIT if is_photo else 4000)
     # The PHP helper sends reply_markup as a JSON-encoded STRING
     # (helperEdit/helperEditInline both json_encode the keyboard)
     # and Telegram accepts it — the Python helper sends the same
     # wire shape, so the panel edits are byte-identical.
     kb_json = json.dumps({"inline_keyboard": kb}, ensure_ascii=False)
+    method = "editMessageCaption" if is_photo else "editMessageText"
+    field = "caption" if is_photo else "text"
     if inline_id != "":
-        return bot_api(token, "editMessageText", {
+        res = bot_api(token, method, {
             "inline_message_id": inline_id, "parse_mode": "HTML",
-            "text": text, "reply_markup": kb_json,
+            field: chunks[0], "reply_markup": kb_json,
         })
-    cid = int(chat_id or 0) or int(state.get("panel_chat_id") or 0)
-    mid = int(message_id or 0) or int(state.get("panel_message_id") or 0)
-    if not cid or not mid:
-        return None
-    return bot_api(token, "editMessageText", {
-        "chat_id": cid, "message_id": mid, "parse_mode": "HTML",
-        "text": text, "reply_markup": kb_json,
-    })
+    else:
+        res = bot_api(token, method, {
+            "chat_id": cid, "message_id": mid, "parse_mode": "HTML",
+            field: chunks[0], "reply_markup": kb_json,
+        })
+    if isinstance(res, dict) and res.get("ok"):
+        overflow_chat = int(state.get("panel_chat_id") or 0) or cid
+        for chunk in chunks[1:]:
+            if not overflow_chat:
+                log("helper panel edit: overflow chunk skipped, "
+                    "no panel_chat_id")
+                break
+            sres = send_message(token, overflow_chat, chunk)
+            if not isinstance(sres, dict) or not sres.get("ok"):
+                log("helper panel edit: overflow send failed")
+                break
+    return res
 
 
 def show_page(token, uid, page, db_path=None, chat_id=None, message_id=None, extra=None):
@@ -748,24 +816,15 @@ def show_page(token, uid, page, db_path=None, chat_id=None, message_id=None, ext
 
 
 def _show_guide(token, uid, data, db_path=None, chat_id=None, message_id=None):
-    """The guide page: set page=guide, edit the first chunk into
-    the panel (back button only), send the overflow chunks as
-    plain messages to the recorded panel chat."""
+    """The guide page: set page=guide and edit it into the panel
+    (back button only). Edit 46 — edit_panel splits by panel kind:
+    a photo panel's caption takes the first <=1024 chars and the
+    rest follows as text messages; a text panel takes it whole
+    (Edit 43: 2768 chars, one chunk)."""
     M.set_panel_state(uid, path=db_path, page="guide")
-    chunks = split_text(guide_text())
-    res = edit_panel(token, uid, chunks[0], back_keyboard(),
-                     db_path=db_path, chat_id=chat_id, message_id=message_id)
-    state = M.get_panel_state(uid, path=db_path)
-    guide_chat = int(state.get("panel_chat_id") or 0)
-    for chunk in chunks[1:]:
-        if not guide_chat:
-            log("helper panel callback: guide overflow chunk skipped, "
-                "no panel_chat_id data=" + data)
-            break
-        sres = send_message(token, guide_chat, chunk)
-        if not isinstance(sres, dict) or not sres.get("ok"):
-            log("helper panel callback: guide overflow send failed data=" + data)
-    return res
+    return edit_panel(token, uid, guide_text(), back_keyboard(),
+                      db_path=db_path, chat_id=chat_id,
+                      message_id=message_id)
 
 
 def _action_target(uid, chat_id, message_id, is_inline, db_path=None):
@@ -786,34 +845,114 @@ def _action_target(uid, chat_id, message_id, is_inline, db_path=None):
 # ---------- inline_query ----------
 
 def handle_inline_query(uid, token, query, db_path=None):
-    """The panel as a single article — owner only. Anyone else
-    gets an EMPTY results answer (still an answer, so the query
-    does not spin) — never the panel. The PHP helper sends
-    `results` as a JSON-encoded STRING (botWithToken json-encodes
-    the whole payload, so Telegram receives results as a string)
-    — and the panel demonstrably arrives on Ali's phone, so the
-    Python helper sends the same wire shape instead of a bare
-    array: identical bytes, zero behavioural delta."""
+    """The panel as a single result — owner only. Anyone else gets
+    an EMPTY results answer (still an answer, so the query does
+    not spin) — never the panel. Edit 46 — when the self handed
+    over a freshly composed panel photo (panel_photo_file_id set
+    at summon), the result is that cached PHOTO with the home
+    caption + the three glass buttons; without a file_id (handoff
+    failed / timed out) it falls back to the Edit 44/45 text
+    article with the options menu, so the panel still appears.
+    The PHP helper sends `results` as a JSON-encoded STRING
+    (botWithToken json-encodes the whole payload, so Telegram
+    receives results as a string) — and the panel demonstrably
+    arrives on Ali's phone, so the Python helper sends the same
+    wire shape instead of a bare array: identical bytes, zero
+    behavioural delta."""
     qid = str(query.get("id") or "")
     from_id = int((query.get("from") or {}).get("id") or 0)
     if from_id != int(uid):
         return bot_api(token, "answerInlineQuery", {
             "inline_query_id": qid, "cache_time": 0, "results": "[]",
         })
-    article = {
-        "type": "article",
-        "id": "panel",
-        "title": "پنل سلف اتکر",
-        "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
-        "input_message_content": {
-            "message_text": MENU_TEXT, "parse_mode": "HTML",
-        },
-        "reply_markup": {"inline_keyboard": main_menu_keyboard()},
-    }
+    state = M.get_panel_state(uid, path=db_path)
+    file_id = str(state.get("panel_photo_file_id") or "")
+    if file_id:
+        result = {
+            "type": "photo",
+            "id": "panel",
+            "photo_file_id": file_id,
+            "title": "پنل سلف اتکر",
+            "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
+            "caption": MENU_TEXT,
+            "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": home_keyboard()},
+        }
+    else:
+        result = {
+            "type": "article",
+            "id": "panel",
+            "title": "پنل سلف اتکر",
+            "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
+            "input_message_content": {
+                "message_text": MENU_TEXT, "parse_mode": "HTML",
+            },
+            "reply_markup": {"inline_keyboard": main_menu_keyboard()},
+        }
     return bot_api(token, "answerInlineQuery", {
         "inline_query_id": qid, "cache_time": 0,
-        "results": json.dumps([article], ensure_ascii=False),
+        "results": json.dumps([result], ensure_ascii=False),
     })
+
+
+# ---------- message (the Edit 46 photo handoff) ----------
+
+def handle_message(uid, token, message, db_path=None):
+    """A plain message to the helper bot. SILENT by design — the
+    helper never replies to messages. The one thing it acts on
+    (Edit 46): a PHOTO from this token's owner while the panel
+    photo handoff is pending (the self composing پنل): the largest
+    size's Bot API file_id is stored in helper_panel_state and the
+    pending flag cleared, so the self's inline query answers with
+    the cached photo. A stranger's photo, a photo with no handoff
+    pending, a stale pending flag (older than the TTL), and every
+    other message are ignored. Returns True when a file_id was
+    stored."""
+    try:
+        from_id = int((message.get("from") or {}).get("id") or 0)
+        photos = message.get("photo")
+        if from_id != int(uid) or not isinstance(photos, list) or not photos:
+            return False
+        state = M.get_panel_state(uid, path=db_path)
+        pending = int(state.get("panel_photo_pending") or 0)
+        if not pending or int(time.time()) - pending > M.PANEL_PHOTO_PENDING_TTL:
+            return False
+        sizes = [p for p in photos if isinstance(p, dict) and p.get("file_id")]
+        if not sizes:
+            return False
+        largest = max(
+            sizes,
+            key=lambda p: (int(p.get("width") or 0)
+                           * int(p.get("height") or 0),
+                           int(p.get("file_size") or 0)))
+        M.set_panel_state(uid, path=db_path,
+                          panel_photo_file_id=str(largest["file_id"]),
+                          panel_photo_pending=0)
+        log("helper %d: panel photo file_id stored" % int(uid))
+        return True
+    except Exception as e:
+        log("helper message handling failed:", e)
+        return False
+
+
+def is_active_subscriber(user_id):
+    """Edit 46 — the مینی اپ access check: Ali always has access;
+    anyone else needs an ACTIVE, unexpired selfbot_accounts row
+    (the self-maker registry, main db)."""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    if uid == M.OWNER_ID:
+        return True
+    row = M.get_account_row(uid)
+    if not row or (row.get("status") or "") != "active":
+        return False
+    try:
+        expires = int(row.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        expires = 0
+    return not expires or expires > int(time.time())
 
 
 # ---------- callback_query ----------
@@ -858,15 +997,30 @@ def handle_callback(uid, token, cb, db_path=None):
     def finish_edit(res):
         if isinstance(res, dict) and res.get("ok"):
             answer_ok()
+        elif isinstance(res, dict) \
+                and "not modified" in str(res.get("description") or ""):
+            # A double-tap on the page already shown: Telegram
+            # refuses the identical edit — that is not a failure.
+            answer_ok()
         else:
             answer_fail("پنل به‌روز نشد — دوباره تلاش کن",
-                        "data=" + data + " editMessageText failed: "
+                        "data=" + data + " panel edit failed: "
                         + json.dumps(res, ensure_ascii=False))
         return True
 
     if from_id != int(uid):
-        # Non-owner: an alert, and NO edit (and no panel-identity
-        # record — their tap must not hijack the owner's panel).
+        # Edit 46 — the ONE button a non-owner may use: مینی اپ,
+        # and only with an active subscription (Ali's rule). Every
+        # other non-owner tap: an alert, and NO edit (and no
+        # panel-identity record — their tap must not hijack the
+        # owner's panel).
+        if data == "ha:miniapp":
+            if is_active_subscriber(from_id):
+                answer(token, cb_id, url=MINIAPP_URL)
+            else:
+                answer(token, cb_id, "شما دسترسی ندارید", alert=True)
+            answered[0] = True
+            return True
         answer(token, cb_id, "این پنل فقط برای صاحب سلفه", alert=True)
         answered[0] = True
         return True
@@ -998,6 +1152,40 @@ def handle_callback(uid, token, cb, db_path=None):
             answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hs: action")
             return True
 
+        # Edit 46 — the photo-home buttons. مینی اپ: the owner
+        # always has access (a non-owner is handled above, with
+        # the subscription check); answer with the t.me deep link.
+        if data == "ha:miniapp":
+            answered[0] = True
+            answer(token, cb_id, url=MINIAPP_URL)
+            return True
+        # بستن پنل: delete the panel message. deleteMessage needs
+        # chat_id+message_id (there is no inline_message_id form),
+        # so use the callback's ids, else the summon-recorded ones;
+        # with neither (or a refused delete) blank the panel
+        # instead — «پنل بسته شد», no buttons.
+        if data == "ha:close":
+            state = M.get_panel_state(uid, path=db_path)
+            del_chat = chat_id or int(state.get("panel_chat_id") or 0)
+            del_msg = msg_id or int(state.get("panel_message_id") or 0)
+            M.set_panel_state(uid, path=db_path, awaiting="")
+            closed = False
+            if del_chat and del_msg:
+                res = bot_api(token, "deleteMessage",
+                              {"chat_id": del_chat, "message_id": del_msg})
+                closed = isinstance(res, dict) and bool(res.get("ok"))
+            if not closed:
+                res = edit_panel(token, uid, "<b>پنل بسته شد</b>", [],
+                                 db_path=db_path, chat_id=chat_id,
+                                 message_id=msg_id)
+                closed = isinstance(res, dict) and bool(res.get("ok"))
+            if closed:
+                answer_ok()
+            else:
+                answer_fail("پنل بسته نشد — دوباره تلاش کن",
+                            "data=" + data + " close failed")
+            return True
+
         # Fire-and-forget actions (the self runs them and edits the
         # final result into the panel itself).
         if data.startswith("ha:"):
@@ -1089,15 +1277,19 @@ def handle_callback(uid, token, cb, db_path=None):
 
 
 def handle_update(uid, token, update, db_path=None):
-    """Route one getUpdates item: inline_query, callback_query, or
-    anything else (ignored — replies to the panel are captured by
-    the SELF, not here). Returns the Bot API result, or None."""
+    """Route one getUpdates item: inline_query, callback_query,
+    message (Edit 46 — only the silent panel-photo handoff acts on
+    it), or anything else (ignored — replies to the panel are
+    captured by the SELF, not here). Returns the Bot API result,
+    or None."""
     if isinstance(update.get("inline_query"), dict):
         return handle_inline_query(uid, token, update["inline_query"],
                                    db_path=db_path)
     if isinstance(update.get("callback_query"), dict):
         return handle_callback(uid, token, update["callback_query"],
                                db_path=db_path)
+    if isinstance(update.get("message"), dict):
+        handle_message(uid, token, update["message"], db_path=db_path)
     return None
 
 
@@ -1125,8 +1317,12 @@ async def poll_once(key, uid, token, db_path):
     failure (retry soon), -2 when Telegram rejects the token
     (401/403 — revoked or bad token, back off)."""
     offset = get_offset(key)
+    # Edit 46 — "message" joins the poll for the silent panel-photo
+    # handoff (handle_message); everything else about messages is
+    # ignored, exactly as before.
     params = {"timeout": LONG_POLL_TIMEOUT,
-              "allowed_updates": ["inline_query", "callback_query"]}
+              "allowed_updates": ["inline_query", "callback_query",
+                                  "message"]}
     if offset:
         params["offset"] = offset
     res = await asyncio.to_thread(bot_api, token, "getUpdates", params,

@@ -168,6 +168,38 @@ def tehran_stamp(ts=None):
     return "%04d-%02d-%02d %02d:%02d" % (dt.year, dt.month, dt.day, dt.hour, dt.minute)
 
 
+_PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
+
+
+def to_persian_digits(text):
+    """'3:11' -> '۳:۱۱' (Edit 46 — the photo panel clock). Only
+    ASCII digits are converted; everything else passes through."""
+    return "".join(
+        _PERSIAN_DIGITS[int(ch)] if ch.isascii() and ch.isdigit() else ch
+        for ch in str(text)
+    )
+
+
+# Python weekday(): Monday=0 .. Sunday=6. Persian week starts شنبه.
+_TEHRAN_WEEKDAYS_FA = {
+    5: "شنبه", 6: "یکشنبه", 0: "دوشنبه", 1: "سه‌شنبه",
+    2: "چهارشنبه", 3: "پنجشنبه", 4: "جمعه",
+}
+
+
+def tehran_weekday_fa(ts=None):
+    """The Persian weekday name in Tehran time (شنبه … جمعه) —
+    Edit 46, drawn under the clock on the photo panel."""
+    import datetime
+
+    if ts is None:
+        ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    dt = datetime.datetime.fromtimestamp(
+        ts, datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+    )
+    return _TEHRAN_WEEKDAYS_FA[dt.weekday()]
+
+
 def strip_clock_suffix(name):
     """'Rudi 6:50' -> 'Rudi'; 'Rudi 𝟔:𝟓𝟎' -> 'Rudi' too (a styled
     clock suffix from the font clock). A plain name stays as-is.

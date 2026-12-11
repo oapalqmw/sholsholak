@@ -115,6 +115,8 @@ from util import (  # noqa: E402
     style_clock_digits,
     tehran_hhmm,
     tehran_stamp,
+    tehran_weekday_fa,
+    to_persian_digits,
     VIDEO_LINK_MAX_BYTES,
 )
 
@@ -905,7 +907,13 @@ def delete_helper_row(user_id=None, path=None):
 # inline_message_id: the panel is sent via inline mode, so its
 # taps carry inline_message_id (no message) and edits must use it;
 # the helper records it on the first callback, the self clears it
-# on re-summon.
+# on re-summon. Edit 46 — the PHOTO panel: panel_kind is 'photo'
+# when the summon clicked the composed TERROR image (caption
+# edits) and 'text' for the article fallback (text edits);
+# panel_photo_file_id is the Bot API file_id of the freshly
+# composed image (handed over self -> helper at summon time),
+# panel_photo_pending is the unix time the self started waiting
+# for that handoff (0 = not waiting).
 # (via PHP) and the self polls (helper_action_loop, every ~2s).
 # `awaiting` values: '' | spam_text | spam_count | download_link |
 # update_user | enemy_set | enemy_del | manager_set | manager_del |
@@ -916,6 +924,7 @@ _PANEL_STATE_FIELDS = (
     "spam_mode",
     "spam_text_kind", "spam_text", "spam_media_path", "spam_count",
     "awaiting", "spam_running", "spam_job_id", "updated_at",
+    "panel_photo_file_id", "panel_photo_pending", "panel_kind",
 )
 _PANEL_STATE_DEFAULTS = {
     "panel_chat_id": 0, "panel_message_id": 0, "inline_message_id": "",
@@ -923,10 +932,12 @@ _PANEL_STATE_DEFAULTS = {
     "spam_mode": "", "spam_text_kind": "", "spam_text": "",
     "spam_media_path": "", "spam_count": 0, "awaiting": "",
     "spam_running": 0, "spam_job_id": 0, "updated_at": 0,
+    "panel_photo_file_id": "", "panel_photo_pending": 0,
+    "panel_kind": "text",
 }
 _PANEL_STATE_INT_FIELDS = (
     "panel_chat_id", "panel_message_id", "spam_count",
-    "spam_running", "spam_job_id",
+    "spam_running", "spam_job_id", "panel_photo_pending",
 )
 
 
@@ -936,10 +947,13 @@ def _ensure_panel_tables(path=None):
     and setup_database.php). Edit 44 — inline_message_id: the panel
     is sent via inline mode, so its taps carry inline_message_id
     (no message) and edits must use it; the helper records it on
-    the first callback. The ALTER below migrates live DBs whose
-    table was created in Edit 42 without the column (CREATE TABLE
-    IF NOT EXISTS alone never adds it); it is a no-op once the
-    column exists, the same pattern as heartbeat/ensure_recent_table."""
+    the first callback. Edit 46 — panel_photo_file_id /
+    panel_photo_pending / panel_kind for the photo panel. The
+    ALTERs below migrate live DBs whose table was created before
+    those edits (CREATE TABLE IF NOT EXISTS alone never adds a
+    column); each is a no-op once the column exists, the same
+    pattern as heartbeat/ensure_recent_table. ALTER order matters:
+    they run AFTER the CREATE, never before."""
     with db(path) as c:
         c.execute(
             "CREATE TABLE IF NOT EXISTS helper_panel_state"
@@ -950,13 +964,25 @@ def _ensure_panel_tables(path=None):
             "spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', "
             "spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', "
             "spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, "
-            "updated_at INTEGER DEFAULT 0)"
+            "updated_at INTEGER DEFAULT 0, "
+            "panel_photo_file_id TEXT DEFAULT '', "
+            "panel_photo_pending INTEGER DEFAULT 0, "
+            "panel_kind TEXT DEFAULT 'text')"
         )
-        try:
-            c.execute("ALTER TABLE helper_panel_state "
-                      "ADD COLUMN inline_message_id TEXT DEFAULT ''")
-        except Exception:
-            pass
+        for _ddl in (
+            "ALTER TABLE helper_panel_state "
+            "ADD COLUMN inline_message_id TEXT DEFAULT ''",
+            "ALTER TABLE helper_panel_state "
+            "ADD COLUMN panel_photo_file_id TEXT DEFAULT ''",
+            "ALTER TABLE helper_panel_state "
+            "ADD COLUMN panel_photo_pending INTEGER DEFAULT 0",
+            "ALTER TABLE helper_panel_state "
+            "ADD COLUMN panel_kind TEXT DEFAULT 'text'",
+        ):
+            try:
+                c.execute(_ddl)
+            except Exception:
+                pass
         c.execute(
             "CREATE TABLE IF NOT EXISTS helper_actions"
             "(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
@@ -1169,6 +1195,171 @@ def _split_panel_text(text, limit=4096):
     if cur.strip():
         chunks.append(cur.rstrip("\n"))
     return chunks or [text]
+
+
+# ---- Edit 46: the PHOTO panel home (Ali's TERROR image) ----
+# پنل now summons a PHOTO: Ali's horizontal TERROR image with the
+# account's profile photo circular-cropped in the middle (over the
+# eclipse), a green online dot on its corner, the display name and
+# a green «آنلاین» under it, and the Tehran time + Persian weekday
+# top-right — composed FRESH on every summon, so the profile, name
+# and clock are always current. The composed file is handed to the
+# helper bot (the self sends it to the helper's chat, the helper's
+# poller stores the Bot API file_id in helper_panel_state), and the
+# inline result becomes a cached photo with three glass buttons
+# (گزینه ها / مینی اپ / بستن پنل). Any failure in the chain falls
+# back to the Edit 44/45 text article — the panel always appears.
+PANEL_ASSETS_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "assets")
+PANEL_BG_PATH = os.path.join(PANEL_ASSETS_DIR, "panel_bg.png")
+# Vazirmatn (the mini app's font), arabic+latin subsets merged into
+# one TTF so Persian AND Latin names both render. Persian shaping
+# needs libraqm, which the official Pillow wheels bundle.
+PANEL_FONT_700 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-700.ttf")
+PANEL_FONT_900 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-900.ttf")
+# How long the self waits for the helper to store the file_id.
+PANEL_PHOTO_WAIT_SECONDS = 6.0
+# The pending flag is honoured by the helper only this long (a
+# photo arriving later is just a photo, never a panel image).
+PANEL_PHOTO_PENDING_TTL = 30
+
+
+def _panel_name_clean(name):
+    """The display name as the panel font can actually draw it:
+    Vazirmatn covers Latin + Arabic script, so emoji/symbols in a
+    Telegram name (very common) would render as tofu boxes — drop
+    characters outside the covered ranges, collapse the gaps."""
+    kept = []
+    for ch in str(name or ""):
+        o = ord(ch)
+        if o < 0x250 or 0x600 <= o <= 0x6FF or 0xFB50 <= o <= 0xFDFF \
+                or 0xFE70 <= o <= 0xFEFF or o == 0x200C:
+            kept.append(ch)
+    return " ".join("".join(kept).split()) or "سلف اتکر"
+
+
+def compose_panel_image(photo_path, name, out_path, ts=None):
+    """Compose the Edit 46 panel photo (1672x941 JPEG) from
+    panel_bg.png: profile circle + green online dot in the middle,
+    name + green «آنلاین» under it, Tehran time (Persian digits) +
+    Persian weekday top-right. photo_path may be None/missing (a
+    purple placeholder circle with the name's first letter is drawn
+    instead). Returns out_path on success, None on any failure —
+    the caller then summons the text article as before. Persian
+    text is shaped by libraqm (direction="rtl"); without raqm the
+    letters would render disconnected, so that case fails cleanly
+    to the fallback instead of shipping a broken image."""
+    try:
+        import math
+
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
+        if not features.check("raqm"):
+            log("panel photo: libraqm missing, text fallback")
+            return None
+        bg = Image.open(PANEL_BG_PATH).convert("RGB")
+        width, height = bg.size
+        name = _panel_name_clean(name)
+        img = bg.convert("RGBA")
+        cx = width // 2
+        # Profile circle over the eclipse (the glow becomes its halo).
+        diameter = 300
+        cy = 462
+        glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        ImageDraw.Draw(glow).ellipse(
+            [cx - diameter // 2 - 14, cy - diameter // 2 - 14,
+             cx + diameter // 2 + 14, cy + diameter // 2 + 14],
+            fill=(150, 60, 255, 140))
+        img = Image.alpha_composite(
+            img, glow.filter(ImageFilter.GaussianBlur(18)))
+        draw = ImageDraw.Draw(img, "RGBA")
+        draw.ellipse(
+            [cx - diameter // 2 - 7, cy - diameter // 2 - 7,
+             cx + diameter // 2 + 7, cy + diameter // 2 + 7],
+            fill=(10, 6, 20, 255))
+        photo = None
+        if photo_path and os.path.exists(photo_path) \
+                and os.path.getsize(photo_path) > 0:
+            try:
+                photo = Image.open(photo_path).convert("RGB")
+            except Exception:
+                photo = None
+        if photo is not None:
+            side = min(photo.size)
+            photo = photo.crop(
+                ((photo.width - side) // 2, (photo.height - side) // 2,
+                 (photo.width + side) // 2, (photo.height + side) // 2)
+            ).resize((diameter, diameter), Image.LANCZOS)
+            mask = Image.new("L", (diameter, diameter), 0)
+            ImageDraw.Draw(mask).ellipse([0, 0, diameter, diameter], fill=255)
+            img.paste(photo, (cx - diameter // 2, cy - diameter // 2), mask)
+            draw = ImageDraw.Draw(img, "RGBA")
+        else:
+            draw.ellipse(
+                [cx - diameter // 2, cy - diameter // 2,
+                 cx + diameter // 2, cy + diameter // 2],
+                fill=(96, 44, 180, 255))
+            letter = ((name or "").strip()[:1] or "?").upper()
+            draw.text(
+                (cx, cy), letter,
+                font=ImageFont.truetype(PANEL_FONT_900, 150),
+                fill=(255, 255, 255), anchor="mm",
+                direction="rtl", language="fa")
+        # Purple neon ring (the mini-app avatar style).
+        draw.ellipse(
+            [cx - diameter // 2 - 7, cy - diameter // 2 - 7,
+             cx + diameter // 2 + 7, cy + diameter // 2 + 7],
+            outline=(168, 85, 247, 255), width=5)
+        # Green online dot on the circle's bottom-right edge, with a
+        # dark border so it reads on the dark image.
+        gx = cx + (diameter // 2) * math.cos(math.radians(45))
+        gy = cy + (diameter // 2) * math.sin(math.radians(45))
+        r = 30
+        draw.ellipse([gx - r - 6, gy - r - 6, gx + r + 6, gy + r + 6],
+                     fill=(8, 10, 14, 255))
+        draw.ellipse([gx - r, gy - r, gx + r, gy + r],
+                     fill=(34, 230, 110, 255))
+        # Name + green «آنلاین» under the profile (the name was
+        # cleaned to what the font covers — no emoji tofu — and
+        # the font shrinks until a long name fits the image).
+        name_y = cy + diameter // 2 + 52
+        name_size = 58
+        while name_size > 30:
+            name_font = ImageFont.truetype(PANEL_FONT_700, name_size)
+            if draw.textlength(name, font=name_font,
+                               direction="rtl", language="fa") <= 1100:
+                break
+            name_size -= 4
+        draw.text(
+            (cx, name_y), name,
+            font=name_font,
+            fill=(255, 255, 255), anchor="mm",
+            direction="rtl", language="fa",
+            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        draw.text(
+            (cx, name_y + 68), "آنلاین",
+            font=ImageFont.truetype(PANEL_FONT_700, 42),
+            fill=(52, 240, 130), anchor="mm",
+            direction="rtl", language="fa",
+            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        # Tehran time + Persian weekday, top-right corner.
+        rx = width - 52
+        draw.text(
+            (rx, 44), to_persian_digits(tehran_hhmm(ts)),
+            font=ImageFont.truetype(PANEL_FONT_900, 72),
+            fill=(255, 255, 255), anchor="ra",
+            direction="rtl", language="fa",
+            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        draw.text(
+            (rx, 132), tehran_weekday_fa(ts),
+            font=ImageFont.truetype(PANEL_FONT_700, 44),
+            fill=(216, 180, 254), anchor="ra",
+            direction="rtl", language="fa",
+            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        img.convert("RGB").save(out_path, "JPEG", quality=90)
+        return out_path
+    except Exception as e:
+        log("panel photo compose failed:", e)
+        return None
 
 
 def _helper_bot_api(token, method, data):
@@ -2564,6 +2755,85 @@ class SelfBot:
         self._mark_own(sent)
         return sent
 
+    def _panel_display_name(self):
+        """The account display name drawn on the photo panel — the
+        same source as the clock: the stored base name, else the
+        current first name with any clock suffix stripped."""
+        base = get_state("clock_base_name", "")
+        if base:
+            return base
+        first = ""
+        if self.me is not None:
+            first = getattr(self.me, "first_name", "") or ""
+        return strip_clock_suffix(first) or first or "سلف اتکر"
+
+    async def _panel_photo_handoff(self, username):
+        """Edit 46 — compose the panel photo FRESH and hand it to
+        the helper bot, so the inline result can be a cached photo.
+        The inline result needs a Bot API file_id (a Telethon file
+        id is NOT one), so: set the pending flag, send the composed
+        photo to the helper bot's chat via Telethon, wait for the
+        helper's poller to store the file_id in helper_panel_state,
+        then delete the photo message (the file_id stays valid).
+        Returns True when a fresh file_id is stored. ANY failure
+        returns False and the summon falls back to the text article
+        — the panel always appears."""
+        profile_path = None
+        composed_path = None
+        sent = None
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            profile_path = os.path.join(
+                CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
+            try:
+                got = await self.client.download_profile_photo(
+                    self.owner_id, file=profile_path)
+                if not got or not os.path.exists(profile_path) \
+                        or os.path.getsize(profile_path) == 0:
+                    profile_path = None
+            except Exception as e:
+                log("panel photo: profile download failed:", e)
+                profile_path = None
+            composed_path = os.path.join(
+                CACHE_DIR, "panel_home_%d.jpg" % self.owner_id)
+            if not compose_panel_image(
+                    profile_path, self._panel_display_name(),
+                    composed_path):
+                return False
+            # Clear any stale file_id first: only the file_id of
+            # THIS summon's image may answer the inline query.
+            set_panel_state(self.owner_id, panel_photo_file_id="",
+                            panel_photo_pending=int(time.time()))
+            sent = await self.client.send_file(username, composed_path)
+            self._mark_own(sent)
+            deadline = time.time() + PANEL_PHOTO_WAIT_SECONDS
+            while time.time() < deadline:
+                state = get_panel_state(self.owner_id)
+                if state.get("panel_photo_file_id"):
+                    return True
+                await asyncio.sleep(0.2)
+            log("panel photo: helper did not store a file_id in time, "
+                "text fallback")
+            return False
+        except Exception as e:
+            log("panel photo handoff failed:", e)
+            return False
+        finally:
+            # Cleanup: the photo message in the helper chat and the
+            # temp files go away; the stored file_id stays valid.
+            set_panel_state(self.owner_id, panel_photo_pending=0)
+            if sent is not None:
+                try:
+                    await sent.delete()
+                except Exception:
+                    pass
+            for path in (profile_path, composed_path):
+                if path:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+
     async def summon_helper_panel(self, event):
         """Edit 41 — summon the helper bot's panel into THIS chat
         via inline mode: inline_query the helper, click the panel
@@ -2573,13 +2843,20 @@ class SelfBot:
         do NOT need /start: the click is user-initiated, so the
         panel lands even when the helper was never /started (inline
         mode itself must be enabled in BotFather — /setinline).
-        Returns True when the panel was clicked into the chat;
-        False (with a log line naming the failure) on any failure,
-        so the caller can fall back to the text panel."""
+        Edit 46 — before the query, the composed PHOTO is handed to
+        the helper (_panel_photo_handoff); with a fresh file_id the
+        helper answers with the cached photo + the three home
+        buttons, without one it answers with the text article.
+        panel_kind records which one was clicked, so every later
+        edit uses editMessageCaption (photo) or editMessageText
+        (text). Returns True when the panel was clicked into the
+        chat; False (with a log line naming the failure) on any
+        failure, so the caller can fall back to the text panel."""
         helper = get_helper(self.owner_id)
         username = (helper or {}).get("username") or ""
         if not username:
             return False
+        photo_ready = await self._panel_photo_handoff(username)
         try:
             results = await self.client.inline_query(
                 username, "پنل", entity=event.chat_id)
@@ -2605,32 +2882,39 @@ class SelfBot:
         # reply capture and the action executors edit THIS message
         # via the helper Bot API. click() returns the inserted
         # Message (or None when the server does not echo it); the
-        # PHP side records it on the first callback either way.
+        # helper records it on the first callback either way.
+        # Edit 46 — panel_kind + page are recorded even when the
+        # click returns no message: the caption/text dispatch and
+        # the home page depend on them.
         try:
             msg_id = getattr(clicked, "id", None)
             chat_id = getattr(clicked, "chat_id", None) or event.chat_id
+            running = (
+                self._panel_spam_task is not None
+                and not self._panel_spam_task.done()
+            )
+            fields = {
+                "page": "home" if photo_ready else "menu",
+                "panel_kind": "photo" if photo_ready else "text",
+                # Edit 44 — a re-summon is a NEW panel with a new
+                # inline id: clear the stale one (the helper
+                # records the real one on the first callback). The
+                # chat/message ids stay: the reply capture keys on
+                # that pair, and the panel message DOES have a
+                # normal message id in its chat.
+                "inline_message_id": "",
+            }
             if msg_id:
-                running = (
-                    self._panel_spam_task is not None
-                    and not self._panel_spam_task.done()
-                )
-                set_panel_state(
-                    self.owner_id, panel_chat_id=int(chat_id),
-                    panel_message_id=int(msg_id), page="menu",
-                    # Edit 44 — a re-summon is a NEW panel with a
-                    # new inline id: clear the stale one (the PHP
-                    # side records the real one on the first
-                    # callback). The chat/message ids stay: the
-                    # reply capture keys on that pair, and the
-                    # panel message DOES have a normal message id
-                    # in its chat.
-                    inline_message_id="")
-                if not running:
-                    clear_panel_spam(self.owner_id)
+                fields["panel_chat_id"] = int(chat_id)
+                fields["panel_message_id"] = int(msg_id)
+            set_panel_state(self.owner_id, **fields)
+            if not running:
+                clear_panel_spam(self.owner_id)
         except Exception as e:
             log("helper summon: panel record failed:", e)
-        log("helper summon: panel clicked into chat %s via @%s"
-            % (event.chat_id, username))
+        log("helper summon: panel clicked into chat %s via @%s (%s)"
+            % (event.chat_id, username,
+               "photo" if photo_ready else "text"))
         return True
 
     def helper_api(self, method, data):
@@ -2652,31 +2936,45 @@ class SelfBot:
         keyboard is None the message keeps its current buttons.
         Edit 44 — the panel was sent via inline mode, so its taps
         carry inline_message_id (no message) and the message must
-        be edited BY that id: when the state has one, the call is
-        editMessageText with inline_message_id and NO chat_id /
-        message_id keys; otherwise the old chat_id+message_id form."""
+        be edited BY that id: when the state has one, the call
+        carries inline_message_id and NO chat_id / message_id keys;
+        otherwise the old chat_id+message_id form.
+        Edit 46 — a PHOTO panel (panel_kind='photo') is edited with
+        editMessageCaption, a text panel with editMessageText. A
+        caption holds at most 1024 chars (4096 for text): longer
+        content is split on line boundaries — the first chunk edits
+        the panel, the rest follow as new messages in the panel
+        chat (the guide/specs overflow pattern)."""
         state = get_panel_state(self.owner_id)
         inline_id = state.get("inline_message_id") or ""
         chat_id = int(state.get("panel_chat_id") or 0)
         message_id = int(state.get("panel_message_id") or 0)
-        if inline_id:
-            data = {"inline_message_id": inline_id,
-                    "text": text, "parse_mode": "HTML"}
-        elif chat_id and message_id:
-            data = {"chat_id": chat_id, "message_id": message_id,
-                    "text": text, "parse_mode": "HTML"}
-        else:
+        if not inline_id and not (chat_id and message_id):
             return False
+        is_photo = (state.get("panel_kind") or "text") == "photo"
+        limit = 1024 if is_photo else 4096
+        chunks = _split_panel_text(text, limit)
+        if inline_id:
+            data = {"inline_message_id": inline_id, "parse_mode": "HTML"}
+        else:
+            data = {"chat_id": chat_id, "message_id": message_id,
+                    "parse_mode": "HTML"}
+        data["caption" if is_photo else "text"] = chunks[0]
         if keyboard is not None:
             data["reply_markup"] = {"inline_keyboard": keyboard}
         try:
-            res = self.helper_api("editMessageText", data)
+            res = self.helper_api(
+                "editMessageCaption" if is_photo else "editMessageText",
+                data)
         except Exception as e:
             log("panel edit failed:", e)
             return False
         if not res or not res.get("ok"):
             log("panel edit rejected")
             return False
+        for chunk in chunks[1:]:
+            if not self.send_panel_message(chunk):
+                break
         return True
 
     def send_panel_message(self, text):
@@ -5360,15 +5658,11 @@ class SelfBot:
 
     async def _exec_action_specs(self, payload):
         """specs: build the specs text and edit the panel with it
-        (+ back). Over 4096 chars it is split like the guide: the
-        first chunk edits the panel, the rest go as new messages
-        via the helper Bot API."""
+        (+ back). edit_panel splits overlong content itself (1024
+        for a photo caption, 4096 for text) and sends the overflow
+        as follow-up messages."""
         text = await self.build_specs_text()
-        chunks = _split_panel_text(text)
-        self.edit_panel(chunks[0], keyboard=panel_back_keyboard())
-        for chunk in chunks[1:]:
-            if not self.send_panel_message(chunk):
-                break
+        self.edit_panel(text, keyboard=panel_back_keyboard())
 
     async def _exec_action_helper_delete(self, payload):
         """helper_delete: edit the panel FIRST (while the token is
