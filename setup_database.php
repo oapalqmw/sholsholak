@@ -540,17 +540,64 @@ $db->exec("CREATE TABLE IF NOT EXISTS selfbot_accounts (user_id INTEGER PRIMARY 
 
 // (Edit 38) Helper bot for the self-bot panel (command 20, ست هلپر):
 // the Python side validates the token via getMe and stores it here
-// (one row, id 1); helper.php reads it to answer inline queries
-// and panel callbacks as the helper bot. Never sent to any client.
+// (one row per Telegram user id); helper.php reads it to answer
+// inline queries and panel callbacks as the helper bot. Never sent
+// to any client.
+// (Edit 39) PER-USER now: the old global shape (one row, id=1) is
+// migrated below — the main DB's row becomes Ali's row, and every
+// per-user selfbot_<uid>.db's row becomes that subscriber's row.
 $db->exec("
 CREATE TABLE IF NOT EXISTS self_helper(
-    id INTEGER PRIMARY KEY CHECK(id=1),
+    user_id INTEGER PRIMARY KEY,
     token TEXT NOT NULL,
     bot_id INTEGER,
     username TEXT,
     set_at INTEGER
 )
 ");
+
+// (Edit 39) Migrate the old global self_helper (id=1) to the
+// per-user shape. SQLite cannot alter a primary key, so the old
+// table is rebuilt: its one row (id=1) becomes the row of the
+// account that owns the db file. Idempotent — a fresh DB (or an
+// already-migrated one) is untouched.
+function migrateSelfHelperTable($pdo, $uid)
+{
+    try {
+        $cols = $pdo->query("PRAGMA table_info(self_helper)")->fetchAll(PDO::FETCH_COLUMN, 1);
+    } catch (Exception $e) {
+        return;
+    }
+    if (!$cols) {
+        return; // no table at all — the CREATE above made the new shape
+    }
+    if (in_array("user_id", $cols, true)) {
+        return; // already the new shape
+    }
+    try {
+        $pdo->exec("CREATE TABLE self_helper_new(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
+        $stmt = $pdo->prepare("INSERT OR IGNORE INTO self_helper_new(user_id, token, bot_id, username, set_at) SELECT ?, token, bot_id, username, set_at FROM self_helper WHERE id = 1");
+        $stmt->execute([(int)$uid]);
+        $pdo->exec("DROP TABLE self_helper");
+        $pdo->exec("ALTER TABLE self_helper_new RENAME TO self_helper");
+    } catch (Exception $e) {
+    }
+}
+migrateSelfHelperTable($db, 8966326173); // OWNER_ID (Ali) — config.php is not loaded here
+// Every per-user db on disk gets the same migration (its id=1 row,
+// if any, becomes that subscriber's row).
+$dbDir = dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db"));
+foreach (glob($dbDir . "/selfbot_*.db") ?: [] as $userDbFile) {
+    if (!preg_match("/selfbot_(\d+)\.db$/", $userDbFile, $m)) {
+        continue;
+    }
+    try {
+        $updo = new PDO("sqlite:" . $userDbFile);
+        $updo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        migrateSelfHelperTable($updo, (int)$m[1]);
+    } catch (Exception $e) {
+    }
+}
 
 /*
 ====================

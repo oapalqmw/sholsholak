@@ -7,4 +7,4 @@ php setup_database.php
 # TELETHON_API_ID / TELETHON_API_HASH are set, and restarts itself
 # if it ever crashes (10s between restarts).
 (while true; do python3 selfbot/main.py; echo "selfbot exited ($?), restarting in 10s"; sleep 10; done) &
-exec php -d opcache.enable_cli=1 -S 0.0.0.0:${PORT:-8080}
+exec php -d opcache.enable_cli=1 -S 0.0.0.0:${PORT:-8080} router.php

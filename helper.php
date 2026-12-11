@@ -6,8 +6,14 @@ TEROR HELPER BOT WEBHOOK (Edit 38)
 
 Standalone webhook endpoint for the HELPER bot (command 20,
 ست هلپر [توکن]). The Python side validates the token via getMe,
-stores it in self_helper (id 1) and points the helper bot's
-webhook here (RAILWAY_PUBLIC_DOMAIN + "/helper.php").
+stores it per-user in self_helper (one row per Telegram user id)
+and points the helper bot's webhook here (RAILWAY_PUBLIC_DOMAIN
++ "/helper.php?uid=<user_id>").
+
+The uid comes from the webhook URL's query string: this endpoint
+answers ONLY through that user's own helper token. An unknown uid,
+a missing uid or a user with no helper set exits silently — it
+never falls back to Ali's helper for another user.
 
 Authentication is the webhook itself: only Telegram delivers
 updates to this URL, and every Bot API call below uses the stored
@@ -60,9 +66,15 @@ if (function_exists("fastcgi_finish_request")) {
     @flush();
 }
 
-$helperToken = selfHelperToken();
+$helperUid = 0;
+if (isset($_GET["uid"]) && preg_match("/^\d+$/", (string)$_GET["uid"])) {
+    $helperUid = (int)$_GET["uid"];
+}
+$helperToken = $helperUid > 0 ? selfHelperToken($helperUid) : null;
 if ($helperToken === null) {
-    // No helper set yet — nothing to answer with.
+    // Unknown uid, no uid, or no helper set for this user —
+    // nothing to answer with (and never Ali's helper for
+    // another user).
     exit;
 }
 
@@ -92,7 +104,7 @@ define("HELPER_PANEL_TEXT",
     . HELPER_SEP . "\n<b>دستور هفدهم =</b> <code>آیدی</code>\n"
     . HELPER_SEP . "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
     . HELPER_SEP . "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
-    . HELPER_SEP . "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b>\n"
+    . HELPER_SEP . "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
     . HELPER_SEP . "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
     . HELPER_SEP
 );
@@ -107,7 +119,7 @@ function helperGuideMap()
         4 => "<b>۴. نصب اتکرها</b>\n<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.",
         5 => "<b>۵. ساعت</b>\n<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
         6 => "<b>۶. ساعت بیو</b>\n<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
-        7 => "<b>۷. ریسنت</b>\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فایل‌های بزرگ‌تر از ۵۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.",
+        7 => "<b>۷. ریسنت</b>\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فایل‌های بزرگ‌تر از ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.",
         8 => "<b>۸. دانلود</b>\n<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). مثال: <code>دانلود https://t.me/chan/123</code>",
         9 => "<b>۹. اسپم</b>\n<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.",
         10 => "<b>۱۰. دشمن</b>\n<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.",
@@ -120,7 +132,7 @@ function helperGuideMap()
         17 => "<b>۱۷. آیدی</b>\n<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.",
         18 => "<b>۱۸. تبدیل به ویدیو مسیج</b>\n<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.",
         19 => "<b>۱۹. سیو</b>\n<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه. اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.",
-        20 => "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو بزن تا پنل از طریق ربات بیاد.",
+        20 => "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو بزن تا پنل از طریق ربات بیاد. اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن (/setinline). برای حذف هلپر (و وب‌هوکش): <code>ست هلپر حذف</code> — پنل دوباره متنی میاد.",
         21 => "<b>۲۱. تبدیل ویدیو به لینک</b>\n<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ لینکش رو می‌گیری. تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر.",
     ];
 }

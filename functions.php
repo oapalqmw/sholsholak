@@ -3641,8 +3641,13 @@ function selfSaveApi($apiId, $apiHash)
     selfLoginSet("idle", ["api_id" => $apiId, "api_hash" => $apiHash]);
     return ["ok" => true];
 }
-function selfbotAlive()
+function selfbotProcessUp()
 {
+    // Edit 39 — the PROCESS check: a fresh heartbeat (< 120s)
+    // means the child process is up, REGARDLESS of the connected
+    // column. A logged-out/expired self keeps heartbeating with
+    // connected=0 — that is exactly the state a fresh login must
+    // be allowed in. Only a stale beat means "really down".
     $db = selfDb();
     try {
         $beat = (int)$db->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetchColumn();
@@ -3651,21 +3656,35 @@ function selfbotAlive()
         return false;
     }
 }
-function selfSendCode($rawPhone, $prefix = "+98")
+function selfbotAlive()
 {
-    try {
-        $db = selfDb();
-        $n = (int)$db->query("SELECT COUNT(*) FROM self_accounts WHERE session_string != '' AND session_string IS NOT NULL")->fetchColumn();
-        if ($n > 0) {
-            return ["ok" => false, "error" => "اکانت همین الان وارد شده — اول خروج از حساب رو بزن."];
-        }
-    } catch (Exception $e) {
+    // The process check (see selfbotProcessUp). The name stays so
+    // older callers keep working.
+    return selfbotProcessUp();
+}
+function selfSendCode($rawPhone, $prefix = "+98", $uid = null)
+{
+    $uid = $uid === null ? (int)($GLOBALS["selfUid"] ?? OWNER_ID) : (int)$uid;
+    // Edit 39 — the session guard used to fire on the MERE
+    // existence of a session row. After an EXPIRY the session is
+    // deliberately KEPT, so an expired subscriber asking for a
+    // fresh phone+code login was told "already logged in" and could
+    // never get back in. Only a session that is actually LIVE
+    // (session row + connected=1 + fresh beat) blocks a new login;
+    // a successful login overwrites a kept session anyway.
+    if (selfIsActive($uid)) {
+        return ["ok" => false, "error" => "اکانت همین الان وارد شده — اول خروج از حساب رو بزن."];
     }
     if (!selfbotConfigured()) {
         return ["ok" => false, "error" => "سلف‌بات هنوز تنظیم نشده — API ID و API Hash رو وارد کن.", "need_api" => true];
     }
-    if (!selfbotAlive()) {
-        return ["ok" => false, "error" => "سلف‌بات فعلاً خاموشه — چند ثانیه دیگه دوباره تلاش کن."];
+    // Edit 39 — a fresh beat means the process is UP even when
+    // connected=0 (logged out / expired, waiting for a login):
+    // re-login is instant then. Only a stale beat means the
+    // process is really down — and the message says so (restarting,
+    // retry in ~30s), not "چند ثانیه" with no bound.
+    if (!selfbotProcessUp()) {
+        return ["ok" => false, "error" => "سلف‌بات در حال راه‌اندازیه — حدود ۳۰ ثانیه دیگه دوباره تلاش کن."];
     }
     $phone = normalizePhone($rawPhone, $prefix);
     if ($phone === "") {
@@ -3711,6 +3730,8 @@ function selfSummary($uid)
         "timed" => ["count" => 0, "latest" => ""],
         "ping" => ["ms" => null, "at" => 0],
         "subscription" => ["type" => "unlimited", "days" => null, "expires_at" => null],
+        // Edit 39 — the per-user helper ("" when none is set).
+        "helper" => "",
     ];
     try {
         $rows = $db->query("SELECT first_name, username FROM selfbot_enemies ORDER BY added_at ASC")->fetchAll(PDO::FETCH_ASSOC);
@@ -3752,6 +3773,11 @@ function selfSummary($uid)
                 "expires_at" => (int)($row["expires_at"] ?? 0),
             ];
         }
+    }
+    // Edit 39 — the per-user helper @username for this account.
+    $helperRow = selfHelperRow($uid);
+    if ($helperRow && ($helperRow["username"] ?? "") !== "") {
+        $out["helper"] = "@" . $helperRow["username"];
     }
     return $out;
 }
@@ -4008,7 +4034,7 @@ function selfBackupTableDDL()
         "saved_media" => "CREATE TABLE IF NOT EXISTS saved_media(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, file_id TEXT, file_unique_id TEXT, emoji TEXT, added_by INTEGER, created_at INTEGER)",
         "scheduler" => "CREATE TABLE IF NOT EXISTS scheduler(id INTEGER PRIMARY KEY, enabled INTEGER DEFAULT 0, chat_id INTEGER, username TEXT, text TEXT, delay INTEGER DEFAULT 60, last_send INTEGER DEFAULT 0, user_id INTEGER, last_tick INTEGER DEFAULT 0, last_attempt TEXT DEFAULT '', loop_error TEXT DEFAULT '', send_count INTEGER DEFAULT 0)",
         "self_accounts" => "CREATE TABLE IF NOT EXISTS self_accounts(user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, activated_at INTEGER, session_string TEXT DEFAULT '')",
-        "self_helper" => "CREATE TABLE IF NOT EXISTS self_helper(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)",
+        "self_helper" => "CREATE TABLE IF NOT EXISTS self_helper(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)",
         "self_login" => "CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')",
         "selfbot_accounts" => "CREATE TABLE IF NOT EXISTS selfbot_accounts(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, duration_days INTEGER, expires_at INTEGER, status TEXT DEFAULT 'active', created_at INTEGER)",
         "selfbot_enemies" => "CREATE TABLE IF NOT EXISTS selfbot_enemies(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)",
@@ -4147,7 +4173,7 @@ function selfBackupExport()
 // merges instead of duplicating). Row keys are filtered to the
 // live columns, so an old backup never breaks on a newer schema.
 // Returns the row count, or false when the table cannot be written.
-function selfBackupRestoreRows($pdo, $table, $rows)
+function selfBackupRestoreRows($pdo, $table, $rows, $helperOwnerId = null)
 {
     if (!is_array($rows) || !$rows) {
         return 0;
@@ -4169,6 +4195,18 @@ function selfBackupRestoreRows($pdo, $table, $rows)
         foreach ($row as $k => $v) {
             if (in_array($k, $cols, true)) {
                 $r[$k] = $v;
+            }
+        }
+        // Edit 39 — an OLD backup's self_helper rows carry the
+        // global shape (id=1, no user_id): map them to the per-user
+        // shape instead of dropping them (or worse, inserting a
+        // NULL user_id). The owner id is the main DB's owner for
+        // main tables, the file's uid for a per-user db.
+        if ($table === "self_helper" && $helperOwnerId !== null && !isset($r["user_id"])) {
+            if (isset($row["id"]) && (int)$row["id"] === 1) {
+                $r["user_id"] = (int)$helperOwnerId;
+            } else {
+                continue;
             }
         }
         if ($r) {
@@ -4235,7 +4273,7 @@ function selfBackupRestore(array $data, $progress = null)
             $skipped[] = $table;
             continue;
         }
-        $n = selfBackupRestoreRows($db, $table, $rows);
+        $n = selfBackupRestoreRows($db, $table, $rows, (int)OWNER_ID);
         if ($n === false) {
             $skipped[] = $table;
             continue;
@@ -4257,7 +4295,7 @@ function selfBackupRestore(array $data, $progress = null)
             ensureSelfbotSchema($pdo);
             // The helper token lives in the main db, but a per-user
             // file restored from a backup that has the table keeps it.
-            $pdo->exec("CREATE TABLE IF NOT EXISTS self_helper(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
+            $pdo->exec("CREATE TABLE IF NOT EXISTS self_helper(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
         } catch (Exception $e) {
             $skipped[] = "selfbot_" . $uid . ".db";
             continue;
@@ -4280,7 +4318,7 @@ function selfBackupRestore(array $data, $progress = null)
                     continue;
                 }
             }
-            $n = selfBackupRestoreRows($pdo, $table, $rows);
+            $n = selfBackupRestoreRows($pdo, $table, $rows, $uid);
             if ($n === false) {
                 $skipped[] = "selfbot_" . $uid . ":" . $table;
                 continue;
@@ -4380,8 +4418,12 @@ function backupDownloadFile($fileId, $timeout = 120)
 }
 // ---- Edit 38 — helper bot (ست هلپر) ----
 // The helper token is stored by the Python side (command 20) in
-// self_helper, one row (id 1). The PHP side only READS it here —
-// never returns it to any client, never logs it.
+// self_helper, one row PER USER (Edit 39 — the old global id=1
+// shape is migrated by setup_database.php). The PHP side only
+// READS it here — never returns it to any client, never logs it.
+// $uid is REQUIRED: a helper is looked up only in THAT user's own
+// db (main db for Ali, selfbot_<uid>.db for a subscriber) — NEVER
+// fall back to Ali's row for another uid.
 function ensureSelfHelperTable($pdo = null)
 {
     $pdo = $pdo ?: ($GLOBALS["db"] ?? null);
@@ -4389,26 +4431,35 @@ function ensureSelfHelperTable($pdo = null)
         return false;
     }
     try {
-        $pdo->exec("CREATE TABLE IF NOT EXISTS self_helper(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS self_helper(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
         return true;
     } catch (Exception $e) {
         return false;
     }
 }
-function selfHelperRow()
+function selfHelperRow($uid)
 {
-    global $db;
+    $uid = (int)$uid;
+    if ($uid <= 0) {
+        return null;
+    }
+    $pdo = selfDbFor($uid);
+    if (!$pdo) {
+        return null;
+    }
     try {
-        ensureSelfHelperTable($db);
-        $row = $db->query("SELECT * FROM self_helper WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+        ensureSelfHelperTable($pdo);
+        $stmt = $pdo->prepare("SELECT * FROM self_helper WHERE user_id = ?");
+        $stmt->execute([$uid]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
     } catch (Exception $e) {
         return null;
     }
 }
-function selfHelperToken()
+function selfHelperToken($uid)
 {
-    $row = selfHelperRow();
+    $row = selfHelperRow($uid);
     $t = trim((string)($row["token"] ?? ""));
     return $t !== "" ? $t : null;
 }
