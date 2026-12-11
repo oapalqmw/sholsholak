@@ -590,8 +590,19 @@ migrateSelfHelperTable($db, 8966326173); // OWNER_ID (Ali) — config.php is not
 // subscriber. Same DDL as ensureSelfbotSchema() in functions.php
 // (and the Python ensure_selfbot_schema); created here so a fresh
 // setup_database run puts them in every db on disk at once.
-$db->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+$db->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
 $db->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+// (Edit 44) The panel is summoned via inline mode, so taps carry
+// inline_message_id (no message object). CREATE TABLE IF NOT
+// EXISTS never adds the column to the live db created in Edit 42,
+// so migrate it the same try/catch way as the other columns above
+// (a duplicate-column error is swallowed; fresh dbs get it from
+// the CREATE TABLE). Same migration in ensureSelfbotSchema() and
+// the Python ensure_selfbot_schema.
+try {
+    $db->exec("ALTER TABLE helper_panel_state ADD COLUMN inline_message_id TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
 foreach (glob(dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db")) . "/selfbot_*.db") ?: [] as $userDbFile42) {
     if (!preg_match("/selfbot_(\d+)\.db$/", $userDbFile42, $m42)) {
         continue;
@@ -599,8 +610,14 @@ foreach (glob(dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db")) . "/selfbot
     try {
         $updo42 = new PDO("sqlite:" . $userDbFile42);
         $updo42->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $updo42->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+        $updo42->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
         $updo42->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+        // (Edit 44) Same inline_message_id migration as the main db
+        // above, for per-user dbs created before Edit 44.
+        try {
+            $updo42->exec("ALTER TABLE helper_panel_state ADD COLUMN inline_message_id TEXT DEFAULT ''");
+        } catch (Exception $e) {
+        }
     } catch (Exception $e) {
     }
 }

@@ -3428,7 +3428,14 @@ function ensureSelfbotSchema($pdo)
     // selfBackupTableDDL() and the Python ensure_selfbot_schema).
     // Lives in the SELF's own db: main db for Ali, selfbot_<uid>.db
     // for a subscriber (PHP reaches it via selfDbFor($uid)).
-    $pdo->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+    // Edit 44 — inline_message_id migration for dbs created before
+    // Edit 44 (CREATE TABLE IF NOT EXISTS is a no-op on them, same
+    // try/catch pattern as setup_database.php and the Python side).
+    try {
+        $pdo->exec("ALTER TABLE helper_panel_state ADD COLUMN inline_message_id TEXT DEFAULT ''");
+    } catch (Exception $e) {
+    }
     $pdo->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
 }
 function selfDbFor($uid)
@@ -4077,7 +4084,7 @@ function selfBackupTableDDL()
         "enemy_texts" => "CREATE TABLE IF NOT EXISTS enemy_texts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)",
         "group_attackers" => "CREATE TABLE IF NOT EXISTS group_attackers(chat_id INTEGER, bot_id INTEGER, active INTEGER DEFAULT 1, joined INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, bot_id))",
         "helper_actions" => "CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)",
-        "helper_panel_state" => "CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)",
+        "helper_panel_state" => "CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)",
         "hidden_groups" => "CREATE TABLE IF NOT EXISTS hidden_groups(chat_id INTEGER PRIMARY KEY, hidden_by INTEGER, hidden_at INTEGER)",
         "known_chats" => "CREATE TABLE IF NOT EXISTS known_chats(chat_id INTEGER PRIMARY KEY, title TEXT, type TEXT, username TEXT, member_count INTEGER DEFAULT 0, updated_at INTEGER)",
         "known_users" => "CREATE TABLE IF NOT EXISTS known_users(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)",
@@ -4539,12 +4546,13 @@ function selfHelperToken($uid)
 // plus the action data; status: pending | done | failed.
 function helperPanelStateColumns()
 {
-    return ["panel_chat_id", "panel_message_id", "page", "spam_mode", "spam_text_kind", "spam_text", "spam_media_path", "spam_count", "awaiting", "spam_running", "spam_job_id", "updated_at"];
+    return ["panel_chat_id", "panel_message_id", "inline_message_id", "page", "spam_mode", "spam_text_kind", "spam_text", "spam_media_path", "spam_count", "awaiting", "spam_running", "spam_job_id", "updated_at"];
 }
 function helperPanelState($uid)
 {
     $defaults = [
         "user_id" => (int)$uid, "panel_chat_id" => 0, "panel_message_id" => 0,
+        "inline_message_id" => "",
         "page" => "menu", "spam_mode" => "", "spam_text_kind" => "",
         "spam_text" => "", "spam_media_path" => "", "spam_count" => 0,
         "awaiting" => "", "spam_running" => 0, "spam_job_id" => 0,
@@ -4570,6 +4578,9 @@ function helperPanelState($uid)
         $row["user_id"] = (int)$row["user_id"];
         $row["panel_chat_id"] = (int)$row["panel_chat_id"];
         $row["panel_message_id"] = (int)$row["panel_message_id"];
+        // inline_message_id is an opaque Telegram string id — never
+        // int-cast (Edit 44).
+        $row["inline_message_id"] = (string)($row["inline_message_id"] ?? "");
         $row["spam_count"] = (int)$row["spam_count"];
         $row["spam_running"] = (int)$row["spam_running"];
         $row["spam_job_id"] = (int)$row["spam_job_id"];

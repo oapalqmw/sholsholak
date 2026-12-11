@@ -20,22 +20,35 @@ updates to this URL, and every Bot API call below uses the stored
 helper token via botWithToken() — the main bot's TOKEN is never
 used here. The token is never echoed, logged or returned.
 
-Edit 42 — the FULL glass-menu panel. Edit 41 summoned the panel
-with ONE button only (راهنما); now the inline article carries
-the full main menu (10 rows, every option) and every option
-leads to its own page. The panel state lives in
-helper_panel_state and the self's work queue in helper_actions
-(both in the self's own db — main db for Ali, selfbot_<uid>.db
-for a subscriber — see functions.php; the Python side polls the
-same two tables). This endpoint answers:
+Edit 44 — the panel ignored EVERY tap: it is sent via inline
+mode, so every callback carries inline_message_id and NO
+message object, and the old handler read only $cb["message"]
+and exited silently. Fixed with the inline target + edit path
+(helperEditInline / helperEditPanel), the inline_message_id
+column + migration in helper_panel_state, answer-exactly-once
+with visible alerts on failure, راهنما moved to the last menu
+row, and per-button menu colors (primary/success/danger only).
+No chosen_inline_result handling: every Python-side edit happens
+only after a callback navigated the panel, so recording the
+inline id on the first callback is sufficient. The panel state
+lives in helper_panel_state and the self's work queue in
+helper_actions (both in the self's own db — main db for Ali,
+selfbot_<uid>.db for a subscriber — see functions.php; the
+Python side polls the same two tables). This endpoint answers:
   (a) inline_query  -> answerInlineQuery with ONE article:
       text «پنل باز شد» + the MAIN MENU keyboard. Owner-only:
       anyone else gets an EMPTY results answer (still answered,
       so the query does not spin).
-  (b) callback_query -> access control first (a non-owner gets
-      an alert «این پنل فقط برای صاحب سلفه» and NO edit), then
-      the panel identity (chat + message id) is recorded, the
-      callback is answered, and the data is routed:
+  (b) callback_query -> the TARGET first (inline_message_id
+      when the panel was sent via inline mode, else the
+      message's chat + message ids), access control (a non-owner
+      gets an alert «این پنل فقط برای صاحب سلفه» and NO edit),
+      then the panel identity is recorded (inline form: ONLY
+      inline_message_id — the summon-recorded chat/message ids
+      are left alone for the Python reply-capture), and the data
+      is routed — answered EXACTLY ONCE per callback (empty on
+      success, a VISIBLE alert + error_log on every failure
+      path, whole routing in try/catch):
         hm:<page>   pages (menu, profile, guide, recent,
                     downloader, spam, enemy, manager, ping,
                     install, download, update, sticker, gif,
@@ -64,9 +77,10 @@ same two tables). This endpoint answers:
 
 Button styles (Bot API 9.4 inline-button "style"): primary
 (blue) = navigation + main actions; success (green) = an ON
-toggle; danger (red) = an OFF toggle, بازگشت, سرعتی, delete /
-clear buttons, استپ اسپم. Suggested count numbers: primary.
-شروع اسپم: primary.
+toggle, info/toggle/media pages on the main menu; danger (red)
+= an OFF toggle, بازگشت, سرعتی, delete / clear buttons, استپ
+اسپم, دشمن on the main menu. Suggested count numbers: primary.
+شروع اسپم: primary. No other colors exist.
 
 Spam flow: hs:mode:normal|fast -> awaiting='spam_text' (the
 Python side captures the reply: text, sticker or gif, and
@@ -223,26 +237,29 @@ function helperBtn($text, $data, $style = null)
     }
     return $b;
 }
-// The MAIN MENU (exact layout — Edit 42 contract):
-//  1 [پروفایل]  2 [راهنما]  3 [دانلودر | ریسنت]
-//  4 [اسپم | دشمن]  5 [پینگ | مشخصات | آیدی]
-//  6 [نصب اتکرها | مدیر]  7 [دانلود | آپدیت]
-//  8 [ساخت استیکر | تبدیل به گیف]
-//  9 [تبدیل به ویدیو مسیج | سیو]
-// 10 [ست هلپر | تبدیل ویدیو به لینک]
+// The MAIN MENU (exact layout — Edit 44 contract):
+//  1 [پروفایل]  2 [دانلودر | ریسنت]  3 [اسپم | دشمن]
+//  4 [پینگ | مشخصات | آیدی]  5 [نصب اتکرها | مدیر]
+//  6 [دانلود | آپدیت]  7 [ساخت استیکر | تبدیل به گیف]
+//  8 [تبدیل به ویدیو مسیج | سیو]
+//  9 [ست هلپر | تبدیل ویدیو به لینک]  10 [راهنما]
+// راهنما is LAST (Edit 44 — Ali, 2026-12-12); پروفایل stays
+// FIRST. Styles (Bot API 9.4 only: primary=blue, success=green,
+// danger=red): primary = main actions/navigation, success =
+// info/toggle/media pages, danger = enemy/destructive.
 function helperMainMenuKeyboard()
 {
     return ["inline_keyboard" => [
         [helperBtn("پروفایل", "hm:profile", "primary")],
-        [helperBtn("راهنما", "hm:guide", "primary")],
-        [helperBtn("دانلودر", "hm:downloader", "primary"), helperBtn("ریسنت", "hm:recent", "primary")],
-        [helperBtn("اسپم", "hm:spam", "primary"), helperBtn("دشمن", "hm:enemy", "primary")],
-        [helperBtn("پینگ", "hm:ping", "primary"), helperBtn("مشخصات", "hm:specs", "primary"), helperBtn("آیدی", "hm:id", "primary")],
+        [helperBtn("دانلودر", "hm:downloader", "success"), helperBtn("ریسنت", "hm:recent", "success")],
+        [helperBtn("اسپم", "hm:spam", "primary"), helperBtn("دشمن", "hm:enemy", "danger")],
+        [helperBtn("پینگ", "hm:ping", "success"), helperBtn("مشخصات", "hm:specs", "success"), helperBtn("آیدی", "hm:id", "success")],
         [helperBtn("نصب اتکرها", "hm:install", "primary"), helperBtn("مدیر", "hm:manager", "primary")],
-        [helperBtn("دانلود", "hm:download", "primary"), helperBtn("آپدیت", "hm:update", "primary")],
-        [helperBtn("ساخت استیکر", "hm:sticker", "primary"), helperBtn("تبدیل به گیف", "hm:gif", "primary")],
-        [helperBtn("تبدیل به ویدیو مسیج", "hm:videonote", "primary"), helperBtn("سیو", "hm:save", "primary")],
-        [helperBtn("ست هلپر", "hm:sethelper", "primary"), helperBtn("تبدیل ویدیو به لینک", "hm:videolink", "primary")],
+        [helperBtn("دانلود", "hm:download", "success"), helperBtn("آپدیت", "hm:update", "primary")],
+        [helperBtn("ساخت استیکر", "hm:sticker", "success"), helperBtn("تبدیل به گیف", "hm:gif", "success")],
+        [helperBtn("تبدیل به ویدیو مسیج", "hm:videonote", "success"), helperBtn("سیو", "hm:save", "primary")],
+        [helperBtn("ست هلپر", "hm:sethelper", "primary"), helperBtn("تبدیل ویدیو به لینک", "hm:videolink", "success")],
+        [helperBtn("راهنما", "hm:guide", "primary")],
     ]];
 }
 // بازگشت — back to the main menu (every page's last row, unless
@@ -293,6 +310,45 @@ function helperAnswer($token, $cbId, $text = null, $alert = false)
         $d["show_alert"] = true;
     }
     return botWithToken($token, "answerCallbackQuery", $d);
+}
+// Edit a message sent via INLINE mode: editMessageText with
+// inline_message_id and NO chat_id/message_id (Edit 44 — the
+// panel is summoned via inline mode, so every tap's callback
+// carries inline_message_id and no message object).
+function helperEditInline($token, $inlineMessageId, $text, $kb)
+{
+    return botWithToken($token, "editMessageText", [
+        "inline_message_id" => $inlineMessageId,
+        "parse_mode" => "HTML",
+        "text" => $text,
+        "reply_markup" => json_encode($kb, JSON_UNESCAPED_UNICODE),
+    ]);
+}
+// Edit the panel message using the RECORDED identity: the inline
+// path when the panel was summoned via inline mode, else the
+// recorded chat+message ids.
+function helperEditPanel($token, $uid, $text, $kb)
+{
+    $state = helperPanelState($uid);
+    $inlineId = (string)($state["inline_message_id"] ?? "");
+    if ($inlineId !== "") {
+        return helperEditInline($token, $inlineId, $text, $kb);
+    }
+    return helperEdit($token, (int)($state["panel_chat_id"] ?? 0), (int)($state["panel_message_id"] ?? 0), $text, $kb);
+}
+// Target for a helper_actions payload: the callback's own
+// chat/message ids in message form, the recorded panel identity
+// in inline form (an inline callback carries no chat id at all),
+// plus the recorded inline_message_id either way ("" in message
+// form — it is cleared on every message-form callback).
+function helperActionTarget($uid, $chatId, $msgId, $isInline)
+{
+    $state = helperPanelState($uid);
+    return [
+        "chat_id" => $isInline ? (int)($state["panel_chat_id"] ?? 0) : (int)$chatId,
+        "message_id" => $isInline ? (int)($state["panel_message_id"] ?? 0) : (int)$msgId,
+        "inline_message_id" => (string)($state["inline_message_id"] ?? ""),
+    ];
 }
 
 // ---------- page rendering ----------
@@ -521,11 +577,18 @@ function helperSpamSummary($state)
 }
 // Render $page into the panel message (records the page in the
 // state first, so the Python reply-capture knows where it is).
+// Dispatch: the inline path when the recorded state carries an
+// inline_message_id (panel summoned via inline mode), else the
+// callback's own chat/message ids.
 function helperShowPage($token, $uid, $chatId, $msgId, $page, $extra = null)
 {
     helperPanelSetState($uid, ["page" => $page]);
     $state = helperPanelState($uid);
     list($text, $kb) = helperPage($uid, $page, $state, $extra);
+    $inlineId = (string)($state["inline_message_id"] ?? "");
+    if ($inlineId !== "") {
+        return helperEditInline($token, $inlineId, $text, $kb);
+    }
     return helperEdit($token, $chatId, $msgId, $text, $kb);
 }
 // The owner's display name/username for the آیدی page: the
@@ -586,45 +649,120 @@ if (is_array($update["inline_query"] ?? null)) {
     exit;
 }
 
-// (b) callback_query -> access control, then routing.
+// (b) callback_query -> target first, access control, then
+// routing. Edit 44: the panel is sent via INLINE mode, so EVERY
+// tap's callback_query carries `inline_message_id` and NO
+// `message` object (Bot API: "If the button was attached to a
+// message sent via the bot (in inline mode), the field
+// `inline_message_id` will be present"). The Edit 42 code read
+// only $cb["message"] and exited silently — the spinner stopped
+// (empty answer) and nothing ever happened. The target is
+// determined BEFORE any answer, and each callback is answered
+// EXACTLY ONCE (a second answerCallbackQuery is rejected, so an
+// alert after an empty answer would never show): owner success
+// paths get an empty answer, every failure path gets a VISIBLE
+// alert answer + an error_log line (never any token).
 if (is_array($update["callback_query"] ?? null)) {
     $cb = $update["callback_query"];
     $data = (string)($cb["data"] ?? "");
+    $cbId = (string)($cb["id"] ?? "");
     $fromId = (int)($cb["from"]["id"] ?? 0);
-    if ($fromId !== $helperUid) {
-        // Non-owner: an alert, and NO edit (and no panel-identity
-        // record — their tap must not hijack the owner's panel).
-        helperAnswer($helperToken, (string)($cb["id"] ?? ""), "این پنل فقط برای صاحب سلفه", true);
-        exit;
-    }
-    helperAnswer($helperToken, (string)($cb["id"] ?? ""));
+    // Target: inline form (inline_message_id) or message form
+    // (message.chat.id + message.message_id) — else no target.
+    $inlineId = (string)($cb["inline_message_id"] ?? "");
+    $isInline = $inlineId !== "";
     $msg = $cb["message"] ?? [];
     $chatId = (int)($msg["chat"]["id"] ?? 0);
     $msgId = (int)($msg["message_id"] ?? 0);
-    if (!$chatId || !$msgId) {
+    $answered = false;
+    $answerOk = function () use (&$answered, $helperToken, $cbId) {
+        if ($answered) {
+            return;
+        }
+        $answered = true;
+        helperAnswer($helperToken, $cbId);
+    };
+    $answerFail = function ($alertText, $logDetail) use (&$answered, $helperToken, $cbId) {
+        error_log("helper panel callback failed: " . $logDetail);
+        if ($answered) {
+            return;
+        }
+        $answered = true;
+        helperAnswer($helperToken, $cbId, $alertText, true);
+    };
+    // Finish an edit: ok result -> empty answer, failed edit ->
+    // visible alert + log. botWithToken returns ["ok" => bool,
+    // ...] (false on cURL/stream failure or a bad JSON body).
+    $finishEdit = function ($res) use ($answerOk, $answerFail, $data) {
+        if (is_array($res) && !empty($res["ok"])) {
+            $answerOk();
+        } else {
+            $answerFail("پنل به‌روز نشد — دوباره تلاش کن", "data=" . $data . " editMessageText failed: " . json_encode($res, JSON_UNESCAPED_UNICODE));
+        }
+        exit;
+    };
+    if ($fromId !== $helperUid) {
+        // Non-owner: an alert, and NO edit (and no panel-identity
+        // record — their tap must not hijack the owner's panel).
+        helperAnswer($helperToken, $cbId, "این پنل فقط برای صاحب سلفه", true);
+        $answered = true;
+        exit;
+    }
+    if (!$isInline && (!$chatId || !$msgId)) {
+        // Owner tap with neither form: nothing to edit. Visible
+        // alert (not a silent exit) + the raw shape for the logs.
+        $answerFail("پنل در دسترس نیست — دوباره پنل رو باز کن",
+            "data=" . $data . " no target: id=" . $cbId . " has_message=" . (isset($cb["message"]) ? "1" : "0") . " has_inline_message_id=" . (isset($cb["inline_message_id"]) ? "1" : "0"));
         exit;
     }
     // Record the panel identity on EVERY owner callback, so the
-    // Python reply-capture knows which message to watch.
-    helperPanelSetState($helperUid, ["panel_chat_id" => $chatId, "panel_message_id" => $msgId]);
+    // Python reply-capture knows which message to watch. Inline
+    // form: set ONLY inline_message_id — panel_chat_id /
+    // panel_message_id hold the summon-recorded values the Python
+    // reply-capture needs, and an inline callback carries no chat
+    // id at all. Message form: set chat+message ids as before AND
+    // clear inline_message_id. A failed write is logged and the
+    // tap still proceeds with the callback's own target — a DB
+    // hiccup must not block the user.
+    if ($isInline) {
+        if (!helperPanelSetState($helperUid, ["inline_message_id" => $inlineId])) {
+            error_log("helper panel callback: identity write failed (inline_message_id) data=" . $data);
+        }
+    } else {
+        if (!helperPanelSetState($helperUid, ["panel_chat_id" => $chatId, "panel_message_id" => $msgId, "inline_message_id" => ""])) {
+            error_log("helper panel callback: identity write failed (panel_chat_id/panel_message_id) data=" . $data);
+        }
+    }
     // Point selfSetToggle at THIS user's db (linkage reused, not
     // duplicated) — helperPanelSetToggle does the same per call.
     $userDb = selfDbFor($helperUid);
     if ($userDb) {
         $GLOBALS["selfDb"] = $userDb;
     }
+    try {
 
     // Legacy (Edit 41) aliases.
     if ($data === "hp:guide" || $data === "hp:menu") {
         if ($data === "hp:menu") {
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "menu");
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "menu"));
         } else {
             helperPanelSetState($helperUid, ["page" => "guide"]);
             $chunks = helperSplitText(helperGuideText());
-            helperEdit($helperToken, $chatId, $msgId, $chunks[0], helperBackKeyboard());
+            $editRes = helperEditPanel($helperToken, $helperUid, $chunks[0], helperBackKeyboard());
+            // Overflow chunks go to the recorded panel chat; with
+            // no recorded chat there is nowhere to send them.
+            $guideChatId = (int)(helperPanelState($helperUid)["panel_chat_id"] ?? 0);
             for ($i = 1; $i < count($chunks); $i++) {
-                helperSend($helperToken, $chatId, $chunks[$i]);
+                if ($guideChatId === 0) {
+                    error_log("helper panel callback: guide overflow chunk skipped, no panel_chat_id data=" . $data);
+                    break;
+                }
+                $sendRes = helperSend($helperToken, $guideChatId, $chunks[$i]);
+                if (!is_array($sendRes) || empty($sendRes["ok"])) {
+                    error_log("helper panel callback: guide overflow send failed data=" . $data);
+                }
             }
+            $finishEdit($editRes);
         }
         exit;
     }
@@ -635,11 +773,19 @@ if (is_array($update["callback_query"] ?? null)) {
         if ($page === "guide") {
             helperPanelSetState($helperUid, ["page" => "guide"]);
             $chunks = helperSplitText(helperGuideText());
-            helperEdit($helperToken, $chatId, $msgId, $chunks[0], helperBackKeyboard());
+            $editRes = helperEditPanel($helperToken, $helperUid, $chunks[0], helperBackKeyboard());
+            $guideChatId = (int)(helperPanelState($helperUid)["panel_chat_id"] ?? 0);
             for ($i = 1; $i < count($chunks); $i++) {
-                helperSend($helperToken, $chatId, $chunks[$i]);
+                if ($guideChatId === 0) {
+                    error_log("helper panel callback: guide overflow chunk skipped, no panel_chat_id data=" . $data);
+                    break;
+                }
+                $sendRes = helperSend($helperToken, $guideChatId, $chunks[$i]);
+                if (!is_array($sendRes) || empty($sendRes["ok"])) {
+                    error_log("helper panel callback: guide overflow send failed data=" . $data);
+                }
             }
-            exit;
+            $finishEdit($editRes);
         }
         // Pages that open an "awaiting a reply" prompt: the Python
         // side captures the reply to the panel message.
@@ -651,6 +797,7 @@ if (is_array($update["callback_query"] ?? null)) {
         ];
         $knownPages = ["menu", "profile", "recent", "downloader", "spam", "enemy", "manager", "ping", "install", "download", "update", "sticker", "gif", "videonote", "save", "videolink", "specs", "id", "sethelper"];
         if (!in_array($page, $knownPages, true)) {
+            $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown hm: page");
             exit;
         }
         if (isset($awaiting[$page])) {
@@ -658,8 +805,7 @@ if (is_array($update["callback_query"] ?? null)) {
         } else {
             helperPanelSetState($helperUid, ["page" => $page, "awaiting" => ""]);
         }
-        helperShowPage($helperToken, $helperUid, $chatId, $msgId, $page);
-        exit;
+        $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, $page));
     }
 
     // Toggles: flip via the ONE selfSetToggle path, then re-render
@@ -667,6 +813,7 @@ if (is_array($update["callback_query"] ?? null)) {
     if (strpos($data, "ht:") === 0) {
         $key = substr($data, 3);
         if (!in_array($key, selfToggleKeys(), true)) {
+            $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown toggle key");
             exit;
         }
         $toggles = helperPanelToggles($helperUid);
@@ -677,8 +824,7 @@ if (is_array($update["callback_query"] ?? null)) {
             "recent_on" => "recent", "downloader_on" => "downloader",
             "video_link_on" => "videolink",
         ][$key] ?? "menu";
-        helperShowPage($helperToken, $helperUid, $chatId, $msgId, $owningPage);
-        exit;
+        $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, $owningPage));
     }
 
     // Spam flow.
@@ -688,18 +834,17 @@ if (is_array($update["callback_query"] ?? null)) {
         if ($rest === "back") {
             // Back to the spam mode page (clears the pending reply).
             helperPanelSetState($helperUid, ["page" => "spam", "awaiting" => ""]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam"));
         }
         if ($rest === "count") {
             // Back to the count page from the start page.
             helperPanelSetState($helperUid, ["page" => "spam_count"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_count");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_count"));
         }
         if (strpos($rest, "mode:") === 0) {
             $mode = substr($rest, 5);
             if ($mode !== "normal" && $mode !== "fast") {
+                $answerFail("حالت ناشناخته‌ست", "data=" . $data . " unknown spam mode");
                 exit;
             }
             // A fresh spam run: drop any stale text/count.
@@ -707,43 +852,40 @@ if (is_array($update["callback_query"] ?? null)) {
                 "spam_mode" => $mode, "awaiting" => "spam_text", "page" => "spam_text",
                 "spam_text" => "", "spam_text_kind" => "", "spam_media_path" => "", "spam_count" => 0,
             ]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_text");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_text"));
         }
         if (strpos($rest, "count:") === 0) {
             $n = (int)substr($rest, 6);
             if ($n < 5 || $n > 1000) {
-                // Invalid count: NO state change, NO edit.
+                // Invalid count: NO state change, NO edit — but a
+                // VISIBLE alert answer (an alert is not an edit).
+                $answerFail("تعداد باید بین ۵ تا ۱۰۰۰ باشه", "data=" . $data . " invalid spam count");
                 exit;
             }
             helperPanelSetState($helperUid, ["spam_count" => $n, "awaiting" => "", "page" => "spam_start"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_start");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_start"));
         }
         if ($rest === "start") {
             $jobId = (int)($state["spam_job_id"] ?? 0) + 1;
-            helperActionAdd($helperUid, "spam_start", [
-                "chat_id" => $chatId, "message_id" => $msgId,
+            helperActionAdd($helperUid, "spam_start", array_merge(helperActionTarget($helperUid, $chatId, $msgId, $isInline), [
                 "mode" => (string)($state["spam_mode"] ?? ""),
                 "count" => (int)($state["spam_count"] ?? 0),
                 "kind" => (string)($state["spam_text_kind"] ?? ""),
                 "text" => (string)($state["spam_text"] ?? ""),
                 "media_path" => (string)($state["spam_media_path"] ?? ""),
                 "job_id" => $jobId,
-            ]);
+            ]));
             helperPanelSetState($helperUid, ["spam_job_id" => $jobId, "spam_running" => 1, "awaiting" => "", "page" => "spam_running"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_running");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_running"));
         }
         if ($rest === "stop") {
-            helperActionAdd($helperUid, "spam_stop", [
-                "chat_id" => $chatId, "message_id" => $msgId,
+            helperActionAdd($helperUid, "spam_stop", array_merge(helperActionTarget($helperUid, $chatId, $msgId, $isInline), [
                 "job_id" => (int)($state["spam_job_id"] ?? 0),
-            ]);
+            ]));
             helperPanelSetState($helperUid, ["spam_running" => 0, "page" => "spam_start"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_start", "stopped");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "spam_start", "stopped"));
         }
+        $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown hs: action");
         exit;
     }
 
@@ -752,29 +894,26 @@ if (is_array($update["callback_query"] ?? null)) {
     if (strpos($data, "ha:") === 0) {
         $act = substr($data, 3);
         if ($act === "ping") {
-            helperActionAdd($helperUid, "ping", ["chat_id" => $chatId, "message_id" => $msgId]);
+            helperActionAdd($helperUid, "ping", helperActionTarget($helperUid, $chatId, $msgId, $isInline));
             helperPanelSetState($helperUid, ["page" => "ping_wait"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "ping_wait");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "ping_wait"));
         }
         if ($act === "install") {
-            helperActionAdd($helperUid, "install", ["chat_id" => $chatId, "message_id" => $msgId]);
+            helperActionAdd($helperUid, "install", helperActionTarget($helperUid, $chatId, $msgId, $isInline));
             helperPanelSetState($helperUid, ["page" => "install_wait"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "install_wait");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "install_wait"));
         }
         if ($act === "specs") {
-            helperActionAdd($helperUid, "specs", ["chat_id" => $chatId, "message_id" => $msgId]);
+            helperActionAdd($helperUid, "specs", helperActionTarget($helperUid, $chatId, $msgId, $isInline));
             helperPanelSetState($helperUid, ["page" => "specs_wait"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "specs_wait");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "specs_wait"));
         }
         if ($act === "helperdel") {
-            helperActionAdd($helperUid, "helper_delete", ["chat_id" => $chatId, "message_id" => $msgId]);
+            helperActionAdd($helperUid, "helper_delete", helperActionTarget($helperUid, $chatId, $msgId, $isInline));
             helperPanelSetState($helperUid, ["page" => "helperdel_wait"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "helperdel_wait");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "helperdel_wait"));
         }
+        $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown ha: action");
         exit;
     }
 
@@ -783,27 +922,24 @@ if (is_array($update["callback_query"] ?? null)) {
         $sub = substr($data, 3);
         if ($sub === "set") {
             helperPanelSetState($helperUid, ["page" => "enemy_set", "awaiting" => "enemy_set"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_set");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_set"));
         }
         if ($sub === "del") {
             helperPanelSetState($helperUid, ["page" => "enemy_del", "awaiting" => "enemy_del"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_del");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_del"));
         }
         if ($sub === "list") {
             helperPanelSetState($helperUid, ["page" => "enemy_list"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_list");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_list"));
         }
         if ($sub === "clear") {
             // No confirm step — the existing command clears
             // immediately (same as پاکسازی دشمنان).
             helperPanelClearEnemies($helperUid);
             helperPanelSetState($helperUid, ["page" => "enemy_cleared"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_cleared");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "enemy_cleared"));
         }
+        $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown he: action");
         exit;
     }
 
@@ -812,38 +948,42 @@ if (is_array($update["callback_query"] ?? null)) {
         $sub = substr($data, 3);
         if ($sub === "set") {
             helperPanelSetState($helperUid, ["page" => "manager_set", "awaiting" => "manager_set"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_set");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_set"));
         }
         if ($sub === "del") {
             helperPanelSetState($helperUid, ["page" => "manager_del", "awaiting" => "manager_del"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_del");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_del"));
         }
         if ($sub === "list") {
             helperPanelSetState($helperUid, ["page" => "manager_list"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_list");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_list"));
         }
         if ($sub === "clear") {
             // No confirm step — same as پاکسازی مدیران.
             helperPanelClearManagers($helperUid);
             helperPanelSetState($helperUid, ["page" => "manager_cleared"]);
-            helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_cleared");
-            exit;
+            $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "manager_cleared"));
         }
+        $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown hg: action");
         exit;
     }
 
     // آیدی من — render the owner's numeric id (+ name/username).
     if ($data === "hi:me") {
         helperPanelSetState($helperUid, ["page" => "id_me"]);
-        helperShowPage($helperToken, $helperUid, $chatId, $msgId, "id_me", helperOwnerIdentity($helperUid));
-        exit;
+        $finishEdit(helperShowPage($helperToken, $helperUid, $chatId, $msgId, "id_me", helperOwnerIdentity($helperUid)));
     }
 
-    // Unknown callback data: answered already, nothing edited.
+    // Unknown callback data: visible alert, no edit.
+    $answerFail("دستور ناشناخته‌ست", "data=" . $data . " unknown callback data");
     exit;
+    } catch (Throwable $e) {
+        // Any exception mid-routing: one visible alert (only if
+        // nothing was answered yet) + the log line. The callback
+        // id/data are safe to log; the token never is.
+        $answerFail("خطایی پیش اومد — دوباره تلاش کن", "data=" . $data . " exception: " . $e->getMessage());
+        exit;
+    }
 }
 
 // Any other update (message, my_chat_member, ...) is ignored.
