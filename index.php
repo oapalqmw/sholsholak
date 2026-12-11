@@ -89,18 +89,65 @@ foreach (["message", "edited_message", "callback_query"] as $updKey) {
 // Edit 17 — text-file import: an admin who tapped "load text
 // file" in the mini app is expected to send a .txt document in
 // the bot's private chat. Each non-empty line becomes a text.
+// Edit 38 — full-backup import: the MAIN OWNER who tapped "وارد
+// کردن بکاپ" sends the backup .json here instead. The pending row
+// kind ('text' vs 'backup') decides which branch runs; a backup
+// document from anyone but the main owner is ignored silently and
+// the pending state is kept.
 $docMsg = $update["message"] ?? null;
 if (is_array($docMsg) && !empty($docMsg["document"]) && empty($docMsg["from"]["is_bot"])
     && (($docMsg["chat"]["type"] ?? "") === "private")) {
     $docUser = (int)($docMsg["from"]["id"] ?? 0);
-    $pendingImport = false;
+    $pendingKind = null;
     try {
-        $stmt = $db->prepare("SELECT 1 FROM pending_imports WHERE user_id = ? LIMIT 1");
+        $stmt = $db->prepare("SELECT kind FROM pending_imports WHERE user_id = ? LIMIT 1");
         $stmt->execute([$docUser]);
-        $pendingImport = (bool)$stmt->fetchColumn();
+        $k = $stmt->fetchColumn();
+        $pendingKind = $k === false ? null : (string)$k;
     } catch (Exception $e) {
+        // Old DB without the kind column: fall back to the old
+        // existence check (a text import, never a backup).
+        try {
+            $stmt = $db->prepare("SELECT 1 FROM pending_imports WHERE user_id = ? LIMIT 1");
+            $stmt->execute([$docUser]);
+            $pendingKind = $stmt->fetchColumn() ? "text" : null;
+        } catch (Exception $e2) {
+        }
     }
-    if ($pendingImport && isAdmin($docUser)) {
+    if ($pendingKind === "backup") {
+        // Only the main owner may import a backup — from anyone
+        // else the document is ignored and the pending state stays
+        // (so the owner can still send the real file afterwards).
+        if ($docUser === (int)OWNER_ID) {
+            $fileName = (string)($docMsg["document"]["file_name"] ?? "");
+            if (strtolower(substr($fileName, -5)) !== ".json") {
+                bot("sendMessage", ["chat_id" => $docUser, "text" => "❌ فایل بکاپ باید .json باشه — همون فایل بکاپ کامل رو بفرست."]);
+            } else {
+                $tmpFile = backupDownloadFile((string)($docMsg["document"]["file_id"] ?? ""), 120);
+                try {
+                    $stmt = $db->prepare("DELETE FROM pending_imports WHERE user_id = ?");
+                    $stmt->execute([$docUser]);
+                } catch (Exception $e) {
+                }
+                if ($tmpFile === "") {
+                    bot("sendMessage", ["chat_id" => $docUser, "text" => "❌ فایل بکاپ خوانده نشد."]);
+                } else {
+                    // The loading message goes out first; the
+                    // detached job edits it (every 3s, then the
+                    // final summary) — the webhook never imports.
+                    $loading = bot("sendMessage", ["chat_id" => $docUser, "text" => "⏳ در حال وارد کردن بکاپ کامل..."]);
+                    $loadingId = (int)($loading["result"]["message_id"] ?? 0);
+                    $job = __DIR__ . "/import_job.php";
+                    $cmd = "nohup php " . escapeshellarg($job)
+                        . " " . escapeshellarg($tmpFile)
+                        . " " . escapeshellarg((string)$docUser)
+                        . " " . escapeshellarg((string)$loadingId)
+                        . " > /dev/null 2>&1 &";
+                    shell_exec($cmd);
+                }
+            }
+        }
+    } elseif ($pendingKind !== null && isAdmin($docUser)) {
         $fileId = $docMsg["document"]["file_id"] ?? "";
         $imported = 0;
         $importErr = "";

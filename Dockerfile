@@ -8,9 +8,11 @@ RUN apt-get update && apt-get install -y libsqlite3-dev libcurl4-openssl-dev lib
 RUN docker-php-ext-install pdo_sqlite mbstring curl
 
 # Telethon (MTProto user client for the self attacker) + Pillow (the
-# self attacker converts photos to stickers/GIFs, Edit 31). One
+# self attacker converts photos to stickers/GIFs, Edit 31). `requests`
+# is for the gfwdev Shorts API (Edit 38 — plain urllib truncates that
+# host's response behind some proxies; requests does not). One
 # purpose-built container, so --break-system-packages is fine here.
-RUN pip3 install --break-system-packages --no-cache-dir telethon pillow yt-dlp
+RUN pip3 install --break-system-packages --no-cache-dir telethon pillow yt-dlp requests
 
 WORKDIR /app
 

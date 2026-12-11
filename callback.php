@@ -99,6 +99,39 @@ if ($data == "cancel_import") {
 }
 
 
+/*
+====================
+CANCEL A FULL-BACKUP IMPORT (Edit 38)
+====================
+
+The red کنسل button under the "send the backup file" notice.
+Only the main owner can have a backup import pending, so only
+their tap clears it — anyone else's tap is answered and ignored.
+*/
+
+if ($data == "backup_cancel") {
+
+    $fromId = (int)($callback["from"]["id"] ?? 0);
+    bot("answerCallbackQuery",[
+        "callback_query_id"=>$callback["id"],
+        "text"=>"⛔ Cancelled"
+    ]);
+
+    if ($fromId !== (int)OWNER_ID) {
+        return;
+    }
+    selfBackupImportCancel($fromId);
+
+    bot("editMessageText",[
+        "chat_id"=>$chat_id,
+        "message_id"=>$message_id,
+        "text"=>"⛔ وارد کردن بکاپ لغو شد."
+    ]);
+
+    return;
+}
+
+
 /*  
 ====================  
 CLOSE PANEL  

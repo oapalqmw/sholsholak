@@ -1820,7 +1820,7 @@ function editOpNotices($commanderId, $opMsgId, $ownerMsgId, $text)
 
 // sendDocument needs a multipart upload (the JSON bot() helper
 // cannot carry a file). Uploads a local file to a chat.
-function botSendDocument($chatId, $filePath, $filename, $caption = "")
+function botSendDocument($chatId, $filePath, $filename, $caption = "", $mime = "text/plain")
 {
     if (!is_file($filePath)) {
         return ["ok" => false, "error_code" => 0, "description" => "file not found"];
@@ -1833,7 +1833,7 @@ function botSendDocument($chatId, $filePath, $filename, $caption = "")
     curl_setopt($ch, CURLOPT_POSTFIELDS, [
         "chat_id" => (int)$chatId,
         "caption" => $caption,
-        "document" => new CURLFile($filePath, "text/plain", $filename),
+        "document" => new CURLFile($filePath, $mime, $filename),
     ]);
     $raw = curl_exec($ch);
     $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -3948,6 +3948,469 @@ function selfAccountsRemove($userId)
         return ["ok" => false, "error" => "حذف نشد."];
     }
     return ["ok" => true];
+}
+
+// ---- Edit 38 — full backup (بکاپ کامل), main owner only ----
+// A backup is ONE portable JSON file:
+//   {"version":1,"created_at":<unix>,"owner_id":<id>,
+//    "tables":{table:[rows...]},
+//    "user_dbs":{uid:{"tables":{table:[rows...]}}}}
+// "tables" is every table of the main attack.db (the canonical
+// list below — never a hardcoded short list), "user_dbs" is every
+// per-user selfbot_<uid>.db found on disk (Ali's own self state
+// lives in the main db, so he has no user db). The on-disk recent
+// media cache (selfbot_cache / selfbot_cache_<uid>) is transient
+// and pruned by the Python process, so it is EXCLUDED on purpose.
+// The file holds sessions + bot tokens: it is generated on demand,
+// sent straight to the main owner, and NEVER logged.
+function selfBackupMainTables()
+{
+    return [
+        "admin_permissions", "admin_states", "admins", "bot_tokens",
+        "enemies", "enemy_texts", "group_attackers", "hidden_groups",
+        "known_chats", "known_users", "owners", "panel_sessions",
+        "pending_admins", "pending_enemies", "pending_imports",
+        "pending_owners", "pending_spam_targets", "processed_updates",
+        "saved_media", "scheduler", "self_accounts", "self_helper",
+        "self_login", "selfbot_accounts", "selfbot_enemies",
+        "selfbot_managers", "selfbot_recent", "selfbot_state",
+        "selfbot_status", "settings", "spam_settings", "spam_targets",
+        "user_attackers", "user_settings",
+    ];
+}
+// CREATE TABLE IF NOT EXISTS for every main table, copied from
+// setup_database.php INCLUDING the later migration columns, so a
+// restore onto a fresh/empty DB rebuilds the exact shape. Tables
+// a backup names that are NOT in this map (e.g. from a newer
+// version) are skipped at restore time and reported, never
+// created from guessed columns.
+function selfBackupTableDDL()
+{
+    return [
+        "admin_permissions" => "CREATE TABLE IF NOT EXISTS admin_permissions(admin_id INTEGER, perm_key TEXT, allowed INTEGER DEFAULT 1, PRIMARY KEY(admin_id, perm_key))",
+        "admin_states" => "CREATE TABLE IF NOT EXISTS admin_states(admin_id INTEGER, state TEXT, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0, PRIMARY KEY(admin_id))",
+        "admins" => "CREATE TABLE IF NOT EXISTS admins(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
+        "bot_tokens" => "CREATE TABLE IF NOT EXISTS bot_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, bot_id INTEGER, bot_username TEXT, added_by INTEGER, created_at INTEGER, enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, bot_first_name TEXT DEFAULT '')",
+        "enemies" => "CREATE TABLE IF NOT EXISTS enemies(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, first_name TEXT, delay INTEGER DEFAULT 1, last_reply INTEGER DEFAULT 0, reply_count INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, added_by INTEGER, created_at INTEGER)",
+        "enemy_texts" => "CREATE TABLE IF NOT EXISTS enemy_texts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)",
+        "group_attackers" => "CREATE TABLE IF NOT EXISTS group_attackers(chat_id INTEGER, bot_id INTEGER, active INTEGER DEFAULT 1, joined INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, bot_id))",
+        "hidden_groups" => "CREATE TABLE IF NOT EXISTS hidden_groups(chat_id INTEGER PRIMARY KEY, hidden_by INTEGER, hidden_at INTEGER)",
+        "known_chats" => "CREATE TABLE IF NOT EXISTS known_chats(chat_id INTEGER PRIMARY KEY, title TEXT, type TEXT, username TEXT, member_count INTEGER DEFAULT 0, updated_at INTEGER)",
+        "known_users" => "CREATE TABLE IF NOT EXISTS known_users(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)",
+        "owners" => "CREATE TABLE IF NOT EXISTS owners(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
+        "panel_sessions" => "CREATE TABLE IF NOT EXISTS panel_sessions(chat_id INTEGER, message_id INTEGER, created_at INTEGER, PRIMARY KEY(chat_id,message_id))",
+        "pending_admins" => "CREATE TABLE IF NOT EXISTS pending_admins(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
+        "pending_enemies" => "CREATE TABLE IF NOT EXISTS pending_enemies(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
+        "pending_imports" => "CREATE TABLE IF NOT EXISTS pending_imports(user_id INTEGER PRIMARY KEY, created_at INTEGER, kind TEXT DEFAULT 'text')",
+        "pending_owners" => "CREATE TABLE IF NOT EXISTS pending_owners(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
+        "pending_spam_targets" => "CREATE TABLE IF NOT EXISTS pending_spam_targets(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
+        "processed_updates" => "CREATE TABLE IF NOT EXISTS processed_updates(update_id INTEGER PRIMARY KEY, processed_at INTEGER NOT NULL)",
+        "saved_media" => "CREATE TABLE IF NOT EXISTS saved_media(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, file_id TEXT, file_unique_id TEXT, emoji TEXT, added_by INTEGER, created_at INTEGER)",
+        "scheduler" => "CREATE TABLE IF NOT EXISTS scheduler(id INTEGER PRIMARY KEY, enabled INTEGER DEFAULT 0, chat_id INTEGER, username TEXT, text TEXT, delay INTEGER DEFAULT 60, last_send INTEGER DEFAULT 0, user_id INTEGER, last_tick INTEGER DEFAULT 0, last_attempt TEXT DEFAULT '', loop_error TEXT DEFAULT '', send_count INTEGER DEFAULT 0)",
+        "self_accounts" => "CREATE TABLE IF NOT EXISTS self_accounts(user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, activated_at INTEGER, session_string TEXT DEFAULT '')",
+        "self_helper" => "CREATE TABLE IF NOT EXISTS self_helper(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)",
+        "self_login" => "CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')",
+        "selfbot_accounts" => "CREATE TABLE IF NOT EXISTS selfbot_accounts(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, duration_days INTEGER, expires_at INTEGER, status TEXT DEFAULT 'active', created_at INTEGER)",
+        "selfbot_enemies" => "CREATE TABLE IF NOT EXISTS selfbot_enemies(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)",
+        "selfbot_managers" => "CREATE TABLE IF NOT EXISTS selfbot_managers(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)",
+        "selfbot_recent" => "CREATE TABLE IF NOT EXISTS selfbot_recent(chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, sender_name TEXT, sender_username TEXT, date INTEGER, text TEXT, media_type TEXT, media_path TEXT, is_ttl INTEGER DEFAULT 0, PRIMARY KEY (chat_id, msg_id))",
+        "selfbot_state" => "CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)",
+        "selfbot_status" => "CREATE TABLE IF NOT EXISTS selfbot_status(id INTEGER PRIMARY KEY, last_beat INTEGER DEFAULT 0, connected INTEGER DEFAULT 0)",
+        "settings" => "CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, system INTEGER DEFAULT 1, enemy_system INTEGER DEFAULT 1, delay INTEGER DEFAULT 1)",
+        "spam_settings" => "CREATE TABLE IF NOT EXISTS spam_settings(id INTEGER PRIMARY KEY, enabled INTEGER DEFAULT 0, text TEXT DEFAULT '', delay INTEGER DEFAULT 60, last_send INTEGER DEFAULT 0, chat_id INTEGER DEFAULT NULL)",
+        "spam_targets" => "CREATE TABLE IF NOT EXISTS spam_targets(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, first_name TEXT, created_by INTEGER, created_at INTEGER)",
+        "user_attackers" => "CREATE TABLE IF NOT EXISTS user_attackers(user_id INTEGER, bot_id INTEGER, allowed INTEGER DEFAULT 1, PRIMARY KEY(user_id, bot_id))",
+        "user_settings" => "CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY, lang TEXT DEFAULT 'fa', theme TEXT DEFAULT 'purple', bg TEXT DEFAULT 'terror', updated_at INTEGER)",
+    ];
+}
+// Persian label for a table, used in the import progress/final
+// message ("توکن‌ها ✓ (3)"). Unknown tables fall back to the
+// raw table name.
+function selfBackupTableLabel($table)
+{
+    static $labels = [
+        "bot_tokens" => "توکن‌ها", "enemies" => "دشمنان",
+        "enemy_texts" => "متن‌ها", "owners" => "مالک‌ها",
+        "admins" => "مدیران", "spam_targets" => "تارگت‌های اسپم",
+        "spam_settings" => "تنظیمات اسپم",
+        "scheduler" => "اسپم زمان‌بندی‌شده", "settings" => "تنظیمات",
+        "selfbot_accounts" => "سابسکرایبرها",
+        "selfbot_enemies" => "دشمنان سلف",
+        "selfbot_managers" => "مدیران سلف",
+        "selfbot_recent" => "ریسنت", "selfbot_state" => "وضعیت سلف",
+        "selfbot_status" => "وضعیت اتصال سلف",
+        "self_accounts" => "اکانت‌های سلف",
+        "self_login" => "ورود سلف", "self_helper" => "هلپر",
+        "saved_media" => "مدیاهای ذخیره‌شده",
+        "known_users" => "کاربران شناخته‌شده",
+        "known_chats" => "گروه‌ها",
+        "admin_states" => "وضعیت ادمین‌ها",
+        "panel_sessions" => "پنل‌ها",
+        "admin_permissions" => "دسترسی‌ها",
+        "group_attackers" => "اتکرهای گروه‌ها",
+        "hidden_groups" => "گروه‌های مخفی",
+        "user_attackers" => "اتکرهای کاربران",
+        "user_settings" => "تنظیمات کاربران",
+        "processed_updates" => "آپدیت‌های پردازش‌شده",
+        "pending_admins" => "مدیران در انتظار",
+        "pending_owners" => "مالک‌های در انتظار",
+        "pending_enemies" => "دشمنان در انتظار",
+        "pending_spam_targets" => "تارگت‌های در انتظار",
+        "pending_imports" => "وارد کردن‌های در انتظار",
+    ];
+    return $labels[$table] ?? $table;
+}
+function selfBackupTableExists($pdo, $table)
+{
+    try {
+        $stmt = $pdo->prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1");
+        $stmt->execute([$table]);
+        return (bool)$stmt->fetchColumn();
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfBackupEnsureTable($pdo, $table)
+{
+    $ddl = selfBackupTableDDL();
+    if (!isset($ddl[$table])) {
+        // Unknown table: only restore into it if it already exists.
+        return selfBackupTableExists($pdo, $table);
+    }
+    try {
+        $pdo->exec($ddl[$table]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfBackupExport()
+{
+    global $db;
+    $tables = [];
+    foreach (selfBackupMainTables() as $t) {
+        if (!selfBackupTableExists($db, $t)) {
+            continue;
+        }
+        try {
+            $tables[$t] = $db->query("SELECT * FROM \"{$t}\"")->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Exception $e) {
+            $tables[$t] = [];
+        }
+    }
+    // Per-user DBs: every subscriber in selfbot_accounts PLUS every
+    // selfbot_<uid>.db file on disk (a removed subscriber's file
+    // is still backed up). Ali's own self state is in the main db.
+    $uids = [];
+    try {
+        $uids = $db->query("SELECT user_id FROM selfbot_accounts")->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Exception $e) {
+    }
+    $dir = dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db"));
+    foreach (glob($dir . "/selfbot_*.db") ?: [] as $f) {
+        if (preg_match("/selfbot_(\d+)\.db$/", $f, $m)) {
+            $uids[] = (int)$m[1];
+        }
+    }
+    $uids = array_values(array_unique(array_map("intval", (array)$uids)));
+    $userDbs = [];
+    foreach ($uids as $uid) {
+        if ($uid <= 0) {
+            continue;
+        }
+        $path = selfUserDbPath($uid);
+        if (!is_file($path)) {
+            continue;
+        }
+        try {
+            $pdo = new PDO("sqlite:" . $path);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $names = $pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")->fetchAll(PDO::FETCH_COLUMN);
+            $ut = [];
+            foreach ($names as $n) {
+                $ut[$n] = $pdo->query("SELECT * FROM \"{$n}\"")->fetchAll(PDO::FETCH_ASSOC);
+            }
+            $userDbs[(string)$uid] = ["tables" => $ut];
+        } catch (Exception $e) {
+            continue;
+        }
+    }
+    return [
+        "version" => 1,
+        "created_at" => time(),
+        "owner_id" => (int)OWNER_ID,
+        "tables" => $tables,
+        "user_dbs" => $userDbs,
+    ];
+}
+// Restore one table's rows (INSERT OR REPLACE, so a re-import
+// merges instead of duplicating). Row keys are filtered to the
+// live columns, so an old backup never breaks on a newer schema.
+// Returns the row count, or false when the table cannot be written.
+function selfBackupRestoreRows($pdo, $table, $rows)
+{
+    if (!is_array($rows) || !$rows) {
+        return 0;
+    }
+    try {
+        $cols = $pdo->query("PRAGMA table_info(\"{$table}\")")->fetchAll(PDO::FETCH_COLUMN, 1);
+    } catch (Exception $e) {
+        return false;
+    }
+    if (!$cols) {
+        return false;
+    }
+    $keep = [];
+    foreach ($rows as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $r = [];
+        foreach ($row as $k => $v) {
+            if (in_array($k, $cols, true)) {
+                $r[$k] = $v;
+            }
+        }
+        if ($r) {
+            $keep[] = $r;
+        }
+    }
+    if (!$keep) {
+        return 0;
+    }
+    $allCols = [];
+    foreach ($keep as $r) {
+        foreach (array_keys($r) as $k) {
+            if (!in_array($k, $allCols, true)) {
+                $allCols[] = $k;
+            }
+        }
+    }
+    try {
+        $pdo->beginTransaction();
+        $sql = "INSERT OR REPLACE INTO \"{$table}\" (\"" . implode("\", \"", $allCols) . "\") VALUES (" . implode(", ", array_fill(0, count($allCols), "?")) . ")";
+        $stmt = $pdo->prepare($sql);
+        $n = 0;
+        foreach ($keep as $r) {
+            $vals = [];
+            foreach ($allCols as $c) {
+                $vals[] = $r[$c] ?? null;
+            }
+            $stmt->execute($vals);
+            $n++;
+        }
+        $pdo->commit();
+        return $n;
+    } catch (Exception $e) {
+        try {
+            $pdo->rollBack();
+        } catch (Exception $e2) {
+        }
+        return false;
+    }
+}
+// Restore a decoded backup array. $progress, when given, is called
+// as $progress($label, $rows) after each table group so the import
+// job can edit its loading message. Returns
+// ["ok"=>bool, "restored"=>[label=>count], "skipped"=>[tables],
+//  "error"=>""]. After import the running self picks the restored
+// state up on its own: the Python processes re-read their DB rows
+// on every tick/poll, and the supervisor starts a process for each
+// restored active selfbot_accounts row on its next cycle — the
+// import only writes the DBs, it never touches the processes.
+function selfBackupRestore(array $data, $progress = null)
+{
+    if (($data["version"] ?? 0) !== 1 || !is_array($data["tables"] ?? null)) {
+        return ["ok" => false, "restored" => [], "skipped" => [], "error" => "فایل بکاپ معتبر نیست."];
+    }
+    global $db;
+    $restored = [];
+    $skipped = [];
+    foreach ($data["tables"] as $table => $rows) {
+        if (!is_string($table) || !preg_match("/^[A-Za-z_][A-Za-z0-9_]*$/", $table) || !is_array($rows)) {
+            $skipped[] = (string)$table;
+            continue;
+        }
+        if (!selfBackupEnsureTable($db, $table)) {
+            $skipped[] = $table;
+            continue;
+        }
+        $n = selfBackupRestoreRows($db, $table, $rows);
+        if ($n === false) {
+            $skipped[] = $table;
+            continue;
+        }
+        $label = selfBackupTableLabel($table);
+        $restored[$label] = ($restored[$label] ?? 0) + $n;
+        if (is_callable($progress)) {
+            $progress($label, $n);
+        }
+    }
+    foreach ($data["user_dbs"] ?? [] as $uid => $udb) {
+        $uid = (int)$uid;
+        if ($uid <= 0 || !is_array($udb) || !is_array($udb["tables"] ?? null)) {
+            continue;
+        }
+        try {
+            $pdo = new PDO("sqlite:" . selfUserDbPath($uid));
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            ensureSelfbotSchema($pdo);
+            // The helper token lives in the main db, but a per-user
+            // file restored from a backup that has the table keeps it.
+            $pdo->exec("CREATE TABLE IF NOT EXISTS self_helper(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
+        } catch (Exception $e) {
+            $skipped[] = "selfbot_" . $uid . ".db";
+            continue;
+        }
+        foreach ($udb["tables"] as $table => $rows) {
+            if (!is_string($table) || !preg_match("/^[A-Za-z_][A-Za-z0-9_]*$/", $table) || !is_array($rows)) {
+                $skipped[] = "selfbot_" . $uid . ":" . (string)$table;
+                continue;
+            }
+            if (!selfBackupTableExists($pdo, $table)) {
+                $ddl = selfBackupTableDDL();
+                if (!isset($ddl[$table])) {
+                    $skipped[] = "selfbot_" . $uid . ":" . $table;
+                    continue;
+                }
+                try {
+                    $pdo->exec($ddl[$table]);
+                } catch (Exception $e) {
+                    $skipped[] = "selfbot_" . $uid . ":" . $table;
+                    continue;
+                }
+            }
+            $n = selfBackupRestoreRows($pdo, $table, $rows);
+            if ($n === false) {
+                $skipped[] = "selfbot_" . $uid . ":" . $table;
+                continue;
+            }
+            $label = "سلف " . $uid . " — " . selfBackupTableLabel($table);
+            $restored[$label] = ($restored[$label] ?? 0) + $n;
+            if (is_callable($progress)) {
+                $progress($label, $n);
+            }
+        }
+    }
+    return ["ok" => true, "restored" => $restored, "skipped" => $skipped, "error" => ""];
+}
+// Pending-import state, shared by the text-file import (kind
+// 'text') and the full-backup import (kind 'backup'). The kind
+// column is added to old DBs by a no-op ALTER.
+function ensurePendingImportsKind()
+{
+    global $db;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS pending_imports(user_id INTEGER PRIMARY KEY, created_at INTEGER, kind TEXT DEFAULT 'text')");
+    } catch (Exception $e) {
+    }
+    try {
+        $db->exec("ALTER TABLE pending_imports ADD COLUMN kind TEXT DEFAULT 'text'");
+    } catch (Exception $e) {
+    }
+}
+function selfBackupPendingKind($uid)
+{
+    global $db;
+    ensurePendingImportsKind();
+    try {
+        $stmt = $db->prepare("SELECT kind FROM pending_imports WHERE user_id = ? LIMIT 1");
+        $stmt->execute([(int)$uid]);
+        $k = $stmt->fetchColumn();
+        return $k === false ? null : (string)$k;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+function selfBackupImportStart($uid)
+{
+    global $db;
+    ensurePendingImportsKind();
+    try {
+        $stmt = $db->prepare("INSERT OR REPLACE INTO pending_imports (user_id, created_at, kind) VALUES (?, ?, 'backup')");
+        $stmt->execute([(int)$uid, time()]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfBackupImportCancel($uid)
+{
+    global $db;
+    ensurePendingImportsKind();
+    try {
+        $stmt = $db->prepare("DELETE FROM pending_imports WHERE user_id = ? AND kind = 'backup'");
+        $stmt->execute([(int)$uid]);
+        return $stmt->rowCount() > 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+// Download a Telegram file (getFile + file download) into a temp
+// file and return its path ("" on failure). A backup can be MBs,
+// so the timeout is 120s, not the 30s the text import uses.
+// TEST ONLY: TELEGRAM_FILE_BASE overrides the download base so the
+// e2e suite can serve the file from localhost; unset in production.
+function backupDownloadFile($fileId, $timeout = 120)
+{
+    $fileId = (string)$fileId;
+    if ($fileId === "") {
+        return "";
+    }
+    $file = bot("getFile", ["file_id" => $fileId]);
+    $path = $file["result"]["file_path"] ?? "";
+    if ($path === "") {
+        return "";
+    }
+    $base = getenv("TELEGRAM_FILE_BASE") ?: ("https://api.telegram.org/file/bot" . TOKEN . "/");
+    $ch = curl_init(rtrim($base, "/") . "/" . $path);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, (int)$timeout);
+    $data = curl_exec($ch);
+    $dlCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if ($data === false || $data === "" || $dlCode !== 200) {
+        return "";
+    }
+    $tmp = tempnam(sys_get_temp_dir(), "teror_backup_");
+    if ($tmp === false || file_put_contents($tmp, $data) === false) {
+        return "";
+    }
+    return $tmp;
+}
+// ---- Edit 38 — helper bot (ست هلپر) ----
+// The helper token is stored by the Python side (command 20) in
+// self_helper, one row (id 1). The PHP side only READS it here —
+// never returns it to any client, never logs it.
+function ensureSelfHelperTable($pdo = null)
+{
+    $pdo = $pdo ?: ($GLOBALS["db"] ?? null);
+    if (!$pdo) {
+        return false;
+    }
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS self_helper(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)");
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function selfHelperRow()
+{
+    global $db;
+    try {
+        ensureSelfHelperTable($db);
+        $row = $db->query("SELECT * FROM self_helper WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+function selfHelperToken()
+{
+    $row = selfHelperRow();
+    $t = trim((string)($row["token"] ?? ""));
+    return $t !== "" ? $t : null;
 }
 
 function getAdminPermissions($adminId)

@@ -538,6 +538,20 @@ $db->exec("CREATE TABLE IF NOT EXISTS selfbot_managers (user_id INTEGER PRIMARY 
 // session, so a renewal reconnects with it.
 $db->exec("CREATE TABLE IF NOT EXISTS selfbot_accounts (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, duration_days INTEGER, expires_at INTEGER, status TEXT DEFAULT 'active', created_at INTEGER)");
 
+// (Edit 38) Helper bot for the self-bot panel (command 20, ست هلپر):
+// the Python side validates the token via getMe and stores it here
+// (one row, id 1); helper.php reads it to answer inline queries
+// and panel callbacks as the helper bot. Never sent to any client.
+$db->exec("
+CREATE TABLE IF NOT EXISTS self_helper(
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    token TEXT NOT NULL,
+    bot_id INTEGER,
+    username TEXT,
+    set_at INTEGER
+)
+");
+
 /*
 ====================
 SAVED MEDIA (stickers + gifs, added with .سیو استیکر / .سیو گیف)
@@ -778,9 +792,17 @@ expected to send a .txt document in the bot's private chat.
 $db->exec("
 CREATE TABLE IF NOT EXISTS pending_imports(
     user_id INTEGER PRIMARY KEY,
-    created_at INTEGER
+    created_at INTEGER,
+    kind TEXT DEFAULT 'text'
 )
 ");
+// (Edit 38) Old DBs: the text-file import used pending_imports
+// without a kind — 'text' is the default, 'backup' is the
+// full-backup import. No-op when the column already exists.
+try {
+    $db->exec("ALTER TABLE pending_imports ADD COLUMN kind TEXT DEFAULT 'text'");
+} catch (Exception $e) {
+}
 
 echo "Database schema is ready.\n";
 ?>
