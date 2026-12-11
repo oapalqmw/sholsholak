@@ -540,9 +540,9 @@ $db->exec("CREATE TABLE IF NOT EXISTS selfbot_accounts (user_id INTEGER PRIMARY 
 
 // (Edit 38) Helper bot for the self-bot panel (command 20, ست هلپر):
 // the Python side validates the token via getMe and stores it here
-// (one row per Telegram user id); helper.php reads it to answer
-// inline queries and panel callbacks as the helper bot. Never sent
-// to any client.
+// (one row per Telegram user id); the Python helper (selfbot/
+// helper.py, Edit 45) long-polls it to answer inline queries and
+// panel callbacks as the helper bot. Never sent to any client.
 // (Edit 39) PER-USER now: the old global shape (one row, id=1) is
 // migrated below — the main DB's row becomes Ali's row, and every
 // per-user selfbot_<uid>.db's row becomes that subscriber's row.

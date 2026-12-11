@@ -7,4 +7,8 @@ php setup_database.php
 # TELETHON_API_ID / TELETHON_API_HASH are set, and restarts itself
 # if it ever crashes (10s between restarts).
 (while true; do python3 selfbot/main.py; echo "selfbot exited ($?), restarting in 10s"; sleep 10; done) &
+# Python helper bot (Edit 45): long-polls every set helper token
+# (self_helper rows) and answers the panel inline queries +
+# callbacks — same restart loop as the self-bot, no public port.
+(while true; do python3 selfbot/helper.py; echo "helper exited ($?), restarting in 10s"; sleep 10; done) &
 exec php -d opcache.enable_cli=1 -S 0.0.0.0:${PORT:-8080} router.php

@@ -13,7 +13,7 @@ never start. This router adds Range support for /dl/ files only
 
 - Any path NOT starting with /dl/ -> `return false`, so php -S
   does its normal handling (static files, index.php webhook,
-  helper.php, the mini app).
+  the mini app).
 - /dl/<name>: the name is basenamed (traversal guard) and
   realpath-checked to stay inside the dl/ dir; 404 when missing.
 - The dl/ dir is the same one the self-bot writes to: next to the
