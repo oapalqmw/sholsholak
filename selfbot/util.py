@@ -170,24 +170,46 @@ def tehran_stamp(ts=None):
 
 def strip_clock_suffix(name):
     """'Rudi 6:50' -> 'Rudi'; 'Rudi 𝟔:𝟓𝟎' -> 'Rudi' too (a styled
-    clock suffix from the font clock). A plain name stays as-is."""
+    clock suffix from the font clock). A plain name stays as-is.
+    Edit 41 — strips REPEATED suffixes in a loop ('Rudi 6:50 6:49'
+    -> 'Rudi'): a name that already carries two times is cleaned
+    in full, not left with one stale time."""
     if not isinstance(name, str):
         return ""
     digits = "".join(CLOCK_FONTS)
     pat = r"\s+[" + re.escape(digits) + r"]{1,2}:[" + re.escape(digits) + r"]{2}$"
-    return re.sub(pat, "", name.strip())
+    out = name.strip()
+    while True:
+        new = re.sub(pat, "", out)
+        if new == out:
+            return new
+        out = new
 
 
 def strip_bio_clock_prefix(about):
     """Edit 37 — '14:30 my bio' -> 'my bio'; styled digits too
     ('𝟏𝟒:𝟑𝟎 my bio'). A bio with no leading time is unchanged.
     The bio clock writes '<time> <original bio>', so stripping the
-    leading '<time> ' recovers the original bio."""
+    leading '<time> ' recovers the original bio.
+    Edit 41 — two fixes. (1) A bio that IS only the time ('19:57'
+    — exactly what an empty bio becomes while the clock is on) was
+    never stripped: the old pattern demanded whitespace AFTER the
+    time, so the bare time survived as the 'base' and the next tick
+    prepended a second time ('19:58 19:57'). A time at the end of
+    the string (no following space) is now stripped too. (2)
+    Repeated leading times are stripped in a loop ('19:57 19:56 my
+    bio' -> 'my bio'), so a bio that is already doubled is cleaned
+    in full instead of keeping one stale time forever."""
     if not isinstance(about, str):
         return ""
     digits = "".join(CLOCK_FONTS)
-    pat = r"^[" + re.escape(digits) + r"]{1,2}:[" + re.escape(digits) + r"]{2}\s+"
-    return re.sub(pat, "", about.strip())
+    pat = r"^[" + re.escape(digits) + r"]{1,2}:[" + re.escape(digits) + r"]{2}(?:\s+|$)"
+    out = about.strip()
+    while True:
+        new = re.sub(pat, "", out, count=1)
+        if new == out:
+            return new.strip()
+        out = new
 
 
 SPAM_MAX = 1000  # the most messages one self-spam may send.

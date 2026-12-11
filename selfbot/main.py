@@ -50,13 +50,28 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# Edit 39 — requests at module level (the Shorts video download
-# streams through it): tests monkeypatch main.requests to stub it.
+# Edit 39 — requests at module level (the gfwdev Shorts API JSON:
+# plain urllib truncates that host's ~19 KB response behind some
+# proxies; requests does not). Tests monkeypatch main.requests to
+# stub it. The video download itself is plain urllib (Edit 41 —
+# the downloader bot's ranged structure).
 try:
     import requests  # noqa: E402
 except ImportError:  # the Docker image installs it; urllib is the fallback
     requests = None
+
+# Edit 41 — curl-cffi lets yt-dlp impersonate Chrome (the
+# downloader bot's structure): when it is installed, the yt-dlp
+# fallback sends Chrome's TLS fingerprint instead of a plain
+# Python one. The Dockerfile installs it; without it yt-dlp runs
+# as before (no --impersonate flag, which would error out).
+try:
+    import curl_cffi  # noqa: F401,E402
+    _HAS_CURL_CFFI = True
+except ImportError:
+    _HAS_CURL_CFFI = False
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -102,7 +117,7 @@ from util import (  # noqa: E402
     VIDEO_LINK_MAX_BYTES,
 )
 
-from telethon import Button, TelegramClient, events  # noqa: E402
+from telethon import TelegramClient, events  # noqa: E402
 from telethon.errors import (  # noqa: E402
     AuthKeyUnregisteredError,
     ChatAdminRequiredError,
@@ -431,6 +446,21 @@ def recent_is_on(path=None):
 
 def downloader_is_on(path=None):
     return get_state("downloader_on", "0", path) == "1"
+
+
+def helper_is_on(path=None):
+    """Edit 41 — the helper toggle (کنترل گزینه‌ها): when off, پنل
+    never summons the helper even when one is set — the text panel
+    is used instead. Default ON (a missing key = the Edit 41
+    behaviour)."""
+    return get_state("helper_on", "1", path) == "1"
+
+
+def video_link_is_on(path=None):
+    """Edit 41 — the تبدیل ویدیو به لینک toggle (کنترل گزینه‌ها):
+    when off the command stays silent, like downloader-off.
+    Default ON (a missing key = the command works as before)."""
+    return get_state("video_link_on", "1", path) == "1"
 
 
 def ensure_recent_table(path=None):
@@ -934,85 +964,323 @@ def _content_length_of(resp):
     return 0
 
 
-def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0):
-    """Edit 39 — download video bytes with verification. Returns
-    (ok, reason): the real path streams through requests (2 retries
-    + backoff, urllib as fallback); an injected `urlopen` (tests)
-    is used for one attempt instead. A Content-Length header, when
-    present, must match the bytes written, and the file must be
-    non-empty — a truncated stream used to be sent as a successful
-    download. `reason` is a short machine tag for the log/caller."""
-    host = urllib.parse.urlparse(url).netloc or url
-    if urlopen is not None:
+# ---- Edit 41: the Shorts download is rebuilt on the downloader
+# bot's structure (~/workspace/goals/downloader-telegram-bot):
+# probe for Range support, download in up to 8 parallel parts when
+# the total size is known, single stream otherwise; a 403 refreshes
+# the links ONCE from the API and retries the same file once. The
+# blocking download runs in a thread (asyncio.to_thread in
+# handle_media_link) so the self-bot's event loop isn't blocked.
+# All of these are sync + injectable (urlopen) so tests can stub
+# the network with a fake googlevideo that speaks Range.
+
+def _probe_range_support_sync(url, error_out=None, urlopen=None):
+    """Ask the server whether it understands Range (one 1-byte
+    request). Returns (kind, total): kind is 'range' (206),
+    'no_range' (200), 'forbidden' (403), 'gone' (404/410) or
+    'unknown'; total is the file size when the server states it
+    (Content-Range on 206, Content-Length on 200), else 0."""
+    opener = urlopen or urllib.request.urlopen
+    req = urllib.request.Request(
+        url, headers=dict(_VIDEO_DL_HEADERS, Range="bytes=0-0"))
+    try:
+        with opener(req, timeout=60) as resp:
+            if resp.status == 206:
+                total = 0
+                try:
+                    cr = resp.headers.get("Content-Range") or ""
+                except Exception:
+                    cr = ""
+                m = re.search(r"/(\d+)\s*$", cr or "")
+                if m:
+                    total = int(m.group(1))
+                return ("range", total)
+            if resp.status == 200:
+                return ("no_range", _content_length_of(resp))
+            return ("unknown", 0)
+    except urllib.error.HTTPError as e:
+        if e.code == 403:
+            if error_out is not None:
+                error_out["forbidden"] = True
+            return ("forbidden", 0)
+        if e.code in (404, 410):
+            return ("gone", 0)
+        return ("unknown", 0)
+    except Exception:
+        return ("unknown", 0)
+
+
+def _download_part_sync(url, start, end, part_path, attempts=3,
+                        urlopen=None):
+    """Download one byte range with Range; the part itself is
+    retried up to `attempts` times (only that part, not the whole
+    file). Returns 'ok' | 'forbidden' | 'gone' | 'no_range' |
+    'failed'."""
+    opener = urlopen or urllib.request.urlopen
+    size = end - start + 1
+    headers = dict(_VIDEO_DL_HEADERS,
+                   Range="bytes=%d-%d" % (start, end))
+    for attempt in range(1, attempts + 1):
+        try:
+            if os.path.exists(part_path):
+                os.remove(part_path)
+        except OSError:
+            pass
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with opener(req, timeout=60) as resp:
+                if resp.status == 200:
+                    return "no_range"
+                if resp.status != 206:
+                    raise urllib.error.HTTPError(
+                        url, resp.status, "unexpected status", {}, None)
+                with open(part_path, "wb") as f:
+                    while True:
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                if (os.path.exists(part_path)
+                        and os.path.getsize(part_path) == size):
+                    return "ok"
+                log("gfwdev shorts: part %d-%d incomplete (attempt %d/%d)"
+                    % (start, end, attempt, attempts))
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                return "forbidden"
+            if e.code in (404, 410):
+                return "gone"
+            log("gfwdev shorts: part %d-%d HTTP %s (attempt %d/%d)"
+                % (start, end, e.code, attempt, attempts))
+        except Exception as e:
+            log("gfwdev shorts: part %d-%d failed (attempt %d/%d): %s"
+                % (start, end, attempt, attempts, e))
+    return "failed"
+
+
+def _download_ranged_sync(url, dest, total, attempts=3, error_out=None,
+                          urlopen=None):
+    """Download the file in up to 8 parallel parts with Range
+    (each part ~8-10 MB; a small file has one part), then join the
+    parts in order and check the final size against `total`.
+    Returns (ok, reason)."""
+    nparts = max(1, min(8, -(-total // (8 * 1024 * 1024))))
+    part_size = -(-total // nparts)
+    bounds = []
+    for i in range(nparts):
+        start = i * part_size
+        end = min(start + part_size, total) - 1
+        bounds.append((start, end))
+    part_paths = [dest + ".part%d" % i for i in range(nparts)]
+    statuses = {}
+    try:
+        for p in part_paths:
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        with ThreadPoolExecutor(max_workers=min(8, nparts)) as ex:
+            futs = {
+                ex.submit(_download_part_sync, url, s, e, part_paths[i],
+                          attempts, urlopen): i
+                for i, (s, e) in enumerate(bounds)
+            }
+            for fut in as_completed(futs):
+                idx = futs[fut]
+                try:
+                    statuses[idx] = fut.result()
+                except Exception:
+                    statuses[idx] = "failed"
+                if statuses[idx] == "forbidden":
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    break
+        if any(s == "forbidden" for s in statuses.values()):
+            if error_out is not None:
+                error_out["forbidden"] = True
+            return (False, "forbidden")
+        if any(s == "gone" for s in statuses.values()):
+            return (False, "video_download_failed")
+        if len(statuses) != nparts or any(s != "ok" for s in statuses.values()):
+            log("gfwdev shorts: ranged download incomplete for %s: %s"
+                % (dest, statuses))
+            return (False, "video_download_failed")
+        try:
+            if os.path.exists(dest):
+                os.remove(dest)
+        except OSError:
+            pass
+        with open(dest, "wb") as out:
+            for p in part_paths:
+                with open(p, "rb") as f:
+                    while True:
+                        chunk = f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+        if os.path.exists(dest) and os.path.getsize(dest) == total:
+            log("gfwdev shorts: video downloaded (ranged, %d parts) bytes=%d"
+                % (nparts, total))
+            return (True, None)
+        log("gfwdev shorts: ranged download size mismatch for %s" % dest)
+        return (False, "size_mismatch")
+    finally:
+        for p in part_paths:
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+
+
+def _download_single_stream_sync(url, dest, attempts=3, total_size=None,
+                                 error_out=None, urlopen=None,
+                                 retry_delay=1.0):
+    """The simple stream (fallback when the size is unknown or the
+    server does not understand Range); retried up to `attempts`
+    times. Returns (ok, reason). A 403 is reported in error_out
+    (the caller refreshes the links once) and as reason
+    'forbidden'."""
+    opener = urlopen or urllib.request.urlopen
+    last_reason = "video_download_failed"
+    for attempt in range(1, attempts + 1):
+        try:
+            if os.path.exists(dest):
+                os.remove(dest)
+        except OSError:
+            pass
         try:
             req = urllib.request.Request(url, headers=_VIDEO_DL_HEADERS)
-            with urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
-                expected = _content_length_of(r)
-                shutil.copyfileobj(r, f)
-            size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
-            if size == 0:
-                return (False, "empty_file")
-            if expected and size != expected:
-                log("gfwdev shorts: video size mismatch: got %d, expected %d"
-                    % (size, expected))
-                return (False, "size_mismatch")
-            log("gfwdev shorts: video downloaded http=200 bytes=%d" % size)
-            return (True, None)
-        except Exception as e:
-            log("gfwdev shorts: video download failed:", e)
-            return (False, "video_download_failed")
-    last_err = None
-    for attempt in range(3):
-        if requests is not None:
-            try:
-                r = requests.get(
-                    url, headers=_VIDEO_DL_HEADERS,
-                    timeout=60, stream=True,
-                )
-                r.raise_for_status()
-                expected = int(r.headers.get("Content-Length") or 0)
+            with opener(req, timeout=60) as resp:
+                total = total_size or 0
+                if not total:
+                    total = _content_length_of(resp)
                 size = 0
-                with open(out_path, "wb") as f:
-                    for chunk in r.iter_content(chunk_size=256 * 1024):
-                        if chunk:
-                            f.write(chunk)
-                            size += len(chunk)
-                if size == 0:
-                    return (False, "empty_file")
-                if expected and size != expected:
-                    log("gfwdev shorts: video size mismatch: got %d, expected %d"
-                        % (size, expected))
+                with open(dest, "wb") as f:
+                    while True:
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        size += len(chunk)
+            if os.path.exists(dest) and size > 0:
+                if total and size != total:
+                    log("gfwdev shorts: download incomplete: %d of %d bytes"
+                        % (size, total))
+                    last_reason = "size_mismatch"
+                    if attempt < attempts:
+                        time.sleep(retry_delay * attempt)
+                        continue
                     return (False, "size_mismatch")
-                log("gfwdev shorts: video downloaded http=%d bytes=%d"
-                    % (r.status_code, size))
+                log("gfwdev shorts: video downloaded (single stream) bytes=%d"
+                    % size)
                 return (True, None)
-            except Exception as e:
-                last_err = e
-                log("gfwdev shorts: video download attempt %d failed: %s"
-                    % (attempt + 1, e))
-                if attempt < 2:
-                    time.sleep(retry_delay * (attempt + 1))
-        else:
-            break
-    # urllib fallback (one attempt) when requests is unavailable or
-    # every requests attempt failed.
-    try:
-        req = urllib.request.Request(url, headers=_VIDEO_DL_HEADERS)
-        with urllib.request.urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
-            expected = _content_length_of(r)
-            shutil.copyfileobj(r, f)
-        size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
-        if size == 0:
-            return (False, "empty_file")
-        if expected and size != expected:
-            log("gfwdev shorts: video size mismatch: got %d, expected %d"
-                % (size, expected))
-            return (False, "size_mismatch")
-        log("gfwdev shorts: video downloaded (urllib fallback) bytes=%d" % size)
+            log("gfwdev shorts: download gave an empty file")
+            last_reason = "empty_file"
+        except urllib.error.HTTPError as e:
+            log("gfwdev shorts: download HTTP %s (attempt %d/%d)"
+                % (e.code, attempt, attempts))
+            if e.code == 403:
+                if error_out is not None:
+                    error_out["forbidden"] = True
+                return (False, "forbidden")
+            if e.code in (404, 410):
+                return (False, "video_download_failed")
+            last_reason = "video_download_failed"
+        except Exception as e:
+            log("gfwdev shorts: download failed (attempt %d/%d): %s"
+                % (attempt, attempts, e))
+            last_reason = "video_download_failed"
+        if attempt < attempts:
+            time.sleep(retry_delay * attempt)
+    return (False, last_reason)
+
+
+def _download_url_sync(url, dest, total_size=None, attempts=3,
+                       error_out=None, urlopen=None, retry_delay=1.0):
+    """Download a URL (a direct googlevideo link): when the total
+    size is known, probe for Range support and download in up to 8
+    parallel parts; when the size is unknown or the server does not
+    understand Range, use the simple stream. Returns (ok, reason).
+    A 403 sets error_out['forbidden'] so the caller can refresh the
+    links once."""
+    total = total_size if isinstance(total_size, int) and total_size > 0 else None
+    kind, probed = _probe_range_support_sync(url, error_out, urlopen)
+    if kind == "forbidden":
+        return (False, "forbidden")
+    if total is None and probed > 0:
+        total = probed
+    if total is not None and kind == "range":
+        return _download_ranged_sync(url, dest, total, attempts, error_out, urlopen)
+    return _download_single_stream_sync(url, dest, attempts, total, error_out,
+                                        urlopen, retry_delay)
+
+
+def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0,
+                         total_size=None):
+    """Download video bytes with verification. Returns (ok, reason):
+    the real path goes through the downloader bot's ranged
+    structure (probe → up to 8 parallel Range parts, single stream
+    otherwise); an injected `urlopen` (tests) is used instead of
+    urllib. A total size, when known (Content-Range, Content-Length
+    or the API entry's size), must match the bytes written, and the
+    file must be non-empty — a truncated stream used to be sent as
+    a successful download. `reason` is a short machine tag for the
+    log/caller: 'forbidden' (403 — the caller refreshes the links
+    once), 'empty_file', 'size_mismatch' or
+    'video_download_failed'."""
+    ok, reason = _download_url_sync(url, out_path, total_size=total_size,
+                                    urlopen=urlopen, retry_delay=retry_delay)
+    if ok:
         return (True, None)
-    except Exception as e:
-        log("gfwdev shorts: video download failed (urllib fallback):", e)
-        return (False, "video_download_failed")
+    if reason in ("forbidden", "empty_file", "size_mismatch"):
+        return (False, reason)
+    return (False, "video_download_failed")
+
+
+def _try_shorts_candidates(cands, out_path, urlopen=None):
+    """Try the ranked mp4 candidates in order (best first, at most
+    3). Returns (ok, reason): 'forbidden' when a 403 blocked a
+    download (the caller refreshes the links once), else
+    'video_download_failed'."""
+    saw_forbidden = False
+    for cand in (cands or [])[:3]:
+        try:
+            total = int(cand.get("size") or 0) or None
+        except (TypeError, ValueError):
+            total = None
+        ok, reason = _download_video_file(cand["url"], out_path,
+                                          urlopen=urlopen, total_size=total)
+        if ok:
+            return (True, None)
+        log("gfwdev shorts: candidate %s failed (%s), trying the next"
+            % (cand.get("quality"), reason))
+        if reason == "forbidden":
+            saw_forbidden = True
+    return (False, "forbidden" if saw_forbidden else "video_download_failed")
+
+
+def _gfw_api_error_code(msg, http_status=None):
+    """Map a gfwdev API error message to a short code (ported from
+    the downloader bot): 'age' | 'bad_key' | 'unavailable' |
+    'error'."""
+    low = (msg or "").lower()
+    if any(k in low for k in (
+        "age-restricted", "age-gated", "age restriction",
+        "age limit", "confirm your age", "age verification",
+    )):
+        return "age"
+    if http_status in (401, 403) or any(k in low for k in (
+        "api_key", "api key", "invalid key", "invalid api",
+        "unauthorized", "license", "expired key", "forbidden",
+    )):
+        return "bad_key"
+    if any(k in low for k in (
+        "unavailable", "private", "not found", "removed",
+        "deleted", "no longer available", "video not found",
+    )):
+        return "unavailable"
+    return "error"
 
 
 # ---- Edit 38: YouTube Shorts via the gfwdev API (Shorts ONLY) ----
@@ -1109,7 +1377,13 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
     yt-dlp is tried on the DIRECT googlevideo URL — a direct file
     URL has no YouTube page fetch, so the extractor bot-check
     never runs (verified mechanically: yt-dlp downloads a direct
-    mp4 URL with these exact flags)."""
+    mp4 URL with these exact flags).
+    Edit 41 — rebuilt on the downloader bot's structure: the video
+    download itself is ranged (probe → up to 8 parallel Range
+    parts, single stream otherwise — _download_url_sync), and a
+    403 refreshes the links ONCE from the API and retries the same
+    file once (googlevideo links are IP-bound and expire; a stale
+    link 403s while a fresh one works)."""
     key = os.environ.get("GFWDEV_LICENSE", "") or ""
     if not key:
         return (False, None, None, "no_key")
@@ -1129,7 +1403,7 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
         msg = str((payload or {}).get("message") or "")
         log("gfwdev shorts: API status=false: %s" % msg)
         return (False, None, None,
-                "api_error:" + msg[:80] if msg else "api_error")
+                "api_error:" + _gfw_api_error_code(msg))
     data = (payload or {}).get("data") or {}
     title = data.get("title") or None
     thumb = data.get("thumbnail") or None
@@ -1137,12 +1411,27 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
     if not cands:
         log("gfwdev shorts: no mp4 in the API answer")
         return (False, None, None, "no_mp4")
-    for cand in cands[:3]:
-        ok, reason = _download_video_file(cand["url"], out_path, urlopen=urlopen)
-        if ok:
-            return (True, title, thumb, None)
-        log("gfwdev shorts: candidate %s failed (%s), trying the next"
-            % (cand.get("quality"), reason))
+    ok, reason = _try_shorts_candidates(cands, out_path, urlopen)
+    if ok:
+        return (True, title, thumb, None)
+    if reason == "forbidden":
+        # The links are stale/expired (googlevideo links are
+        # IP-bound): refresh them ONCE from the API and retry the
+        # same file once with the fresh links.
+        log("gfwdev shorts: 403 — refreshing links once from the API")
+        try:
+            payload2 = _gfwdev_api_json(api, urlopen)
+            data2 = (payload2 or {}).get("data") or {}
+            fresh = _rank_shorts_videos(
+                ((data2.get("downloads") or {}).get("video") or []))
+            if fresh:
+                title = data2.get("title") or title
+                thumb = data2.get("thumbnail") or thumb
+                ok, reason = _try_shorts_candidates(fresh, out_path, urlopen)
+                if ok:
+                    return (True, title, thumb, None)
+        except Exception as e:
+            log("gfwdev shorts: link refresh failed:", e)
     # Every direct download failed — try yt-dlp on the DIRECT
     # googlevideo URL (best candidate first).
     try:
@@ -1167,10 +1456,22 @@ def _shorts_fail_notice(reason):
         return "دانلود نشد: سرویس شورت جواب نداد"
     if reason.startswith("api_error:"):
         msg = reason[len("api_error:"):].strip()
+        # Edit 41 — the API message is mapped to a short code
+        # (ported from the downloader bot); an unmapped message is
+        # shown as-is, like before.
+        mapped = {
+            "bad_key": "کلید شورت نامعتبره",
+            "unavailable": "ویدیو در دسترس نیست",
+            "age": "ویدیو محدودیت سنی داره",
+            "error": "سرویس شورت خطا داد",
+        }
+        if msg in mapped:
+            return "دانلود نشد: " + mapped[msg]
         return "دانلود نشد: " + msg[:80] if msg else "دانلود نشد: سرویس شورت خطا داد"
     if reason == "no_mp4":
         return "دانلود نشد: ویدیویی پیدا نشد"
-    if reason in ("video_download_failed", "empty_file", "size_mismatch"):
+    if reason in ("video_download_failed", "empty_file", "size_mismatch",
+                  "forbidden"):
         return "دانلود نشد: دانلود ویدیو کامل نشد"
     return "دانلود نشد"
 
@@ -1566,14 +1867,23 @@ def download_media_link(url, out_path):
     hint at the end and hid the actual error line. Also a direct
     googlevideo URL (a direct file URL, no YouTube page fetch) is
     handled by the same call — the generic extractor downloads it
-    as-is (verified mechanically)."""
+    as-is (verified mechanically).
+    Edit 41 — when curl-cffi is installed (the Dockerfile installs
+    it), yt-dlp impersonates Chrome (--impersonate chrome, the
+    downloader bot's structure): a real browser TLS fingerprint
+    instead of a plain Python one. Without curl-cffi the flag is
+    skipped (yt-dlp would error out on it)."""
     try:
+        argv = [
+            "yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+            "--no-playlist", "--merge-output-format", "mp4",
+            "--remux-video", "mp4",
+        ]
+        if _HAS_CURL_CFFI:
+            argv += ["--impersonate", "chrome"]
+        argv += ["-o", out_path, "--", url]
         r = subprocess.run(
-            [
-                "yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
-                "--no-playlist", "--merge-output-format", "mp4",
-                "--remux-video", "mp4", "-o", out_path, "--", url,
-            ],
+            argv,
             capture_output=True, text=True, timeout=90,
         )
         if r.returncode == 0:
@@ -1624,8 +1934,9 @@ SEP = "--------------------"
 # 21). SEP is exactly 20 dashes, every command line ends with \n
 # so the separator sits on its own line under the previous command
 # (the old 17-19 lines had no trailing \n, so the next SEP glued
-# to the command text), and the list closes with a trailing SEP
-# after the last command.
+# to the command text). Edit 41 — the list does NOT close with a
+# trailing SEP after the last command: the last line must be the
+# last command itself, never a separator line.
 COMMANDS_TEXT = (
     "<b>دستورات سلف اتکر:</b>\n\n"
     + SEP + "\n<b>دستور اول =</b> <code>پنل</code>\n"
@@ -1653,77 +1964,21 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
     + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
     + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
-    + SEP
 )
 
-# Edit 40 — the panel is a SHORT styled message from the SELF, in
-# the SAME chat the پنل command was typed in. A bot sending a
-# message to a user id always lands in the BOT's own PV with that
-# user, so the helper bot could never deliver the panel into Saved
-# Messages or any other chat — that is why Ali's panel showed up
-# in the Helper PV instead of where he typed پنل. The full command
-# list is the GUIDE, not the panel. The buttons are Telethon
-# Button.inline objects: plain dicts are silently dropped by
-# build_reply_markup (verified against Telethon 1.46 source).
-# callback_data hp:<n>, 3 per row, 21 buttons = 7 rows exactly.
-PANEL_TEXT = (
-    "<b>⚡ پنل باز شد</b>\n"
-    + SEP + "\n👇 <b>دستور رو انتخاب کن:</b>"
-)
-PANEL_LABELS = [
-    "پنل", "راهنما", "پینگ", "نصب اتکرها", "ساعت", "ساعت بیو",
-    "ریسنت", "دانلود", "اسپم", "دشمن", "آپدیت", "ساخت استیکر",
-    "تبدیل به گیف", "مدیر", "دانلودر", "مشخصات", "آیدی",
-    "تبدیل به ویدیو مسیج", "سیو", "ست هلپر", "تبدیل ویدیو به لینک",
-]
+# Edit 41 — the Edit 40 self-sent panel is GONE. Its buttons
+# never rendered: a user account cannot send inline buttons —
+# Telegram only renders them on BOT messages (Telethon docs:
+# 'You must sign in as a bot in order to add inline buttons').
+# The mocks passed because the FakeClient records whatever it
+# is given; the real client drops the markup. The panel now
+# comes from the HELPER BOT, summoned into the chat where پنل
+# was typed (summon_helper_panel: inline_query + click — see
+# dispatch_command). No helper (or a failed summon) falls back
+# to the copyable text panel (COMMANDS_TEXT). The helper bot's
+# own panel (helper.php) holds the command menu as text with a
+# single راهنما button.
 
-
-def _panel_keyboard():
-    """The 21 command buttons, 3 per row, callback_data hp:<n>."""
-    keyboard = []
-    row = []
-    for i, label in enumerate(PANEL_LABELS, start=1):
-        row.append(Button.inline(label, b"hp:%d" % i))
-        if len(row) == 3:
-            keyboard.append(row)
-            row = []
-    if row:
-        keyboard.append(row)
-    return keyboard
-
-
-def _back_keyboard():
-    """A single back button (hp:menu) for the guide views."""
-    return [[Button.inline("↩️ برگشت به پنل", b"hp:menu")]]
-
-
-# Edit 40 — one short guide section per command, shown when its
-# panel button is tapped (the message edits in place, with only a
-# back button underneath). Mirrors helper.php helperGuideMap()
-# (the inline panel's copy) — the two must stay in sync.
-GUIDE_MAP = {
-    1: "<b>۱. پنل</b>\n<code>پنل</code> — لیست دستورات رو نشون می‌ده (همین پنل).",
-    2: "<b>۲. راهنما</b>\n<code>راهنما</code> — همین توضیحات رو نشون می‌ده.",
-    3: "<b>۳. پینگ</b>\n<code>پینگ</code> — پینگ سلف رو به میلی‌ثانیه نشون می‌ده.",
-    4: "<b>۴. نصب اتکرها</b>\n<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.",
-    5: "<b>۵. ساعت</b>\n<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
-    6: "<b>۶. ساعت بیو</b>\n<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
-    7: "<b>۷. ریسنت</b>\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فایل‌های بزرگ‌تر از ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.",
-    8: "<b>۸. دانلود</b>\n<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). مثال: <code>دانلود https://t.me/chan/123</code>",
-    9: "<b>۹. اسپم</b>\n<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.",
-    10: "<b>۱۰. دشمن</b>\n<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.",
-    11: "<b>۱۱. آپدیت</b>\n<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.",
-    12: "<b>۱۲. ساخت استیکر</b>\n<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.",
-    13: "<b>۱۳. تبدیل به گیف</b>\n<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.",
-    14: "<b>۱۴. مدیر</b>\n<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۸ تا ۱۰، ۱۲ و ۱۳ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.",
-    15: "<b>۱۵. دانلودر</b>\n<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — اینستا و تیکتاک و شورت ویدیوهای یوتیوب (فقط شورت، نه ویدیوهای معمولی یوتیوب). وقتی روشنه، هرجا لینک این سه‌تا فرستاده بشه، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.",
-    16: "<b>۱۶. مشخصات</b>\n<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).",
-    17: "<b>۱۷. آیدی</b>\n<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.",
-    18: "<b>۱۸. تبدیل به ویدیو مسیج</b>\n<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.",
-    19: "<b>۱۹. سیو</b>\n<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه. اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.",
-    20: "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن — /setinline). خود دستور <code>پنل</code> همون‌جا که می‌زنیش، از طرف سلف با منوی دکمه‌ای میاد. برای حذف هلپر (و وب‌هوکش) بزن: <code>ست هلپر حذف</code>.",
-    21: "<b>۲۱. تبدیل ویدیو به لینک</b>\n<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ لینکش رو می‌گیری. تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر.",
-}
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
 # Edit 38 — renumbered 1-21 to match the panel exactly (ساعت بیو
@@ -1783,7 +2038,7 @@ GUIDE_TEXT_2 = (
     "<b>۱۹. سیو</b>\n"
     "<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.\n\n"
     "<b>۲۰. ست هلپر</b>\n"
-    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن — /setinline). خود دستور <code>پنل</code> همون‌جا که می‌زنیش، از طرف سلف با منوی دکمه‌ای میاد. برای حذف هلپر (و وب‌هوکش) بزن: <code>ست هلپر حذف</code>.\n\n"
+    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر برای پنله: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی؛ اینلاین مودش باید توی BotFather روشن باشه (/setinline). /start لازم نیست. خود دستور <code>پنل</code> هلپر رو همون‌جا که می‌زنیش احضار می‌کنه و پنل ربات همونجا میاد (اگه هلپر ست نباشه یا احضار نشه، پنل متنی میاد). برای حذف هلپر (و وب‌هوکش): <code>ست هلپر حذف</code>.\n\n"
     "<b>۲۱. تبدیل ویدیو به لینک</b>\n"
     "<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (قابل استفاده توی AMD). برای سابسکرایبرها تا ۵۰۰ مگابایت، برای اونر اصلی بدون محدودیت. لینک ۷ روز اعتبار داره."
 )
@@ -1938,11 +2193,6 @@ class SelfBot:
         # the NewMessage watcher never fires for edits, so the link
         # used to stay in the chat undeleted.
         self.client.add_event_handler(self.on_edited_message, events.MessageEdited(outgoing=True))
-        # Edit 40 — taps on the self's panel buttons (the menu the
-        # پنل command sends); the handler ignores anything that is
-        # not our hp: callback data, so other bots' buttons are
-        # untouched.
-        self.client.add_event_handler(self.on_panel_callback, events.CallbackQuery())
         self.handler_registered = True
         log("watching all chats for commands + PVs for recent")
 
@@ -1958,60 +2208,52 @@ class SelfBot:
             return
         await self.handle_media_link(event, own=True)
 
-    async def _reply(self, event, text, parse_mode="html", buttons=None):
-        """Reply to the command message (and remember it as our own).
-        `buttons` (Edit 40) is a Telethon button layout — the panel
-        sends its 21-button menu through here."""
-        sent = await event.reply(text, parse_mode=parse_mode, buttons=buttons)
+    async def _reply(self, event, text, parse_mode="html"):
+        """Reply to the command message (and remember it as our own)."""
+        sent = await event.reply(text, parse_mode=parse_mode)
         self._mark_own(sent)
         return sent
 
-    async def send_panel(self, event):
-        """Edit 40 — the panel, from the SELF, in the same chat the
-        پنل command was typed in: short styled text + the 21 command
-        buttons. If the send with buttons fails, fall back to the
-        plain text panel so پنل never comes back empty."""
+    async def summon_helper_panel(self, event):
+        """Edit 41 — summon the helper bot's panel into THIS chat
+        via inline mode: inline_query the helper, click the panel
+        result into event.chat_id. The clicked result is delivered
+        as the BOT's message (gradient + working buttons) — the
+        self never sends its own panel text anymore. Inline queries
+        do NOT need /start: the click is user-initiated, so the
+        panel lands even when the helper was never /started (inline
+        mode itself must be enabled in BotFather — /setinline).
+        Returns True when the panel was clicked into the chat;
+        False (with a log line naming the failure) on any failure,
+        so the caller can fall back to the text panel."""
+        helper = get_helper(self.owner_id)
+        username = (helper or {}).get("username") or ""
+        if not username:
+            return False
         try:
-            return await self._reply(event, PANEL_TEXT, buttons=_panel_keyboard())
+            results = await self.client.inline_query(
+                username, "پنل", entity=event.chat_id)
         except Exception as e:
-            log("panel send failed, falling back to text:", e)
+            log("helper summon: inline query failed:", e)
+            return False
+        if not results:
+            log("helper summon: no inline results from @%s" % username)
+            return False
+        target = None
+        for r in results:
+            if getattr(getattr(r, "result", None), "id", None) == "panel":
+                target = r
+                break
+        if target is None:
+            target = results[0]
         try:
-            return await self._reply(event, COMMANDS_TEXT)
+            await target.click(event.chat_id)
         except Exception as e:
-            log("panel fallback failed:", e)
-            return None
-
-    async def on_panel_callback(self, event):
-        """Edit 40 — a tap on the self's panel buttons (Telethon
-        CallbackQuery on the self's own message). Only the owner's
-        taps are handled; anyone else tapping the menu in a group is
-        ignored (after answering, so their button stops spinning).
-        hp:<n> edits to that command's guide text with ONLY a back
-        button; hp:menu restores the short panel + full menu. The
-        handler is registered for every callback query the account
-        receives, so it ignores anything that is not our hp: data."""
-        try:
-            data = (getattr(event, "data", b"") or b"").decode("utf-8", "replace")
-            if not data.startswith("hp:"):
-                return
-            try:
-                await event.answer()
-            except Exception:
-                pass
-            if getattr(event, "sender_id", None) != self.owner_id:
-                return
-            if data == "hp:menu":
-                await event.edit(PANEL_TEXT, parse_mode="html", buttons=_panel_keyboard())
-                return
-            m = re.match(r"^hp:(\d+)$", data)
-            if not m:
-                return
-            text = GUIDE_MAP.get(int(m.group(1)))
-            if text is None:
-                return
-            await event.edit(text, parse_mode="html", buttons=_back_keyboard())
-        except Exception as e:
-            log("panel callback failed:", e)
+            log("helper summon: click failed:", e)
+            return False
+        log("helper summon: panel clicked into chat %s via @%s"
+            % (event.chat_id, username))
+        return True
 
     async def _notify(self, event, text, is_manager=False):
         """Edit 35 — a short confirmation goes INTO the command
@@ -2457,8 +2699,11 @@ class SelfBot:
             if os.environ.get("GFWDEV_LICENSE"):
                 # Edit 39 — the reason comes back now: a bare False
                 # used to hide the API's own message and the video
-                # download failure alike.
-                ok, title, thumb_url, fail_reason = download_shorts_via_gfwdev(link, out_path)
+                # download failure alike. Edit 41 — the blocking
+                # download runs in a thread so the self-bot's event
+                # loop isn't stalled while a video downloads.
+                ok, title, thumb_url, fail_reason = await asyncio.to_thread(
+                    download_shorts_via_gfwdev, link, out_path)
                 if ok:
                     caption = title or None
                     if thumb_url:
@@ -2478,7 +2723,9 @@ class SelfBot:
         if not ok:
             try:
                 os.makedirs(CACHE_DIR, exist_ok=True)
-                ok = download_media_link(link, out_path)
+                # Edit 41 — the yt-dlp subprocess is blocking too;
+                # run it in a thread like the gfwdev download.
+                ok = await asyncio.to_thread(download_media_link, link, out_path)
             except Exception as e:
                 log("downloader failed:", e)
                 ok = False
@@ -2758,12 +3005,18 @@ class SelfBot:
         """Run one parsed command. `is_manager` = a manager's
         dot-prefixed command (only MANAGER_COMMANDS may run)."""
         if key == "panel":
-            # Edit 40 — the panel comes from the SELF, in the same
-            # chat, short + buttons. The helper bot is inline-only
-            # now and is never used to send the panel (a bot sending
-            # to a user id always lands in the bot's own PV).
+            # Edit 41 — the helper bot is SUMMONED into this chat
+            # (inline_query + click): the panel arrives as the
+            # BOT's message, right where پنل was typed, with the
+            # gradient + working buttons. No helper set, the helper
+            # toggle off, or the summon failing all fall back to
+            # the copyable text panel (COMMANDS_TEXT, Item B).
             try:
-                await self.send_panel(event)
+                summoned = False
+                if helper_is_on():
+                    summoned = await self.summon_helper_panel(event)
+                if not summoned:
+                    await self._reply(event, COMMANDS_TEXT)
             except Exception as e:
                 log("panel failed:", e)
         elif key == "guide":
@@ -2828,6 +3081,11 @@ class SelfBot:
             # falls back to text on its own after that.
             asyncio.create_task(self.delete_helper_command(event))
         elif key == "video_link":
+            # Edit 41 — the تبدیل ویدیو به لینک toggle (کنترل
+            # گزینه‌ها): when off the command stays silent, like
+            # downloader-off.
+            if not video_link_is_on():
+                return
             # Edit 38 — تبدیل ویدیو به لینک (command 21).
             asyncio.create_task(self.video_link_command(event))
         elif key == "spam":
@@ -3118,7 +3376,11 @@ class SelfBot:
             # command message itself (plain, no emoji, one line).
             await self._notify(event, "ساعت روشن شد", is_manager)
         else:
+            # Edit 41 — the font and the clock are LINKED: turning
+            # the clock off auto-turns the font off (a font without
+            # its clock must never be on).
             set_state("clock_on", "0")
+            set_state("font_clock_on", "0")
             try:
                 await self.client(UpdateProfileRequest(first_name=base or self.me.first_name))
                 self.me.first_name = base or self.me.first_name
@@ -3130,10 +3392,17 @@ class SelfBot:
 
     async def set_font_clock(self, on, event, is_manager=False):
         """Font clock: a new digit font every minute. Only works while
-        the clock itself is on; turning it off restores plain digits."""
+        the clock itself is on; turning it off restores plain digits.
+        Edit 41 — the font and the clock are LINKED: turning the
+        font ON auto-turns the clock on first (a font without the
+        clock must never be on), so the mini app shows the main
+        clock green too."""
         if on and not clock_is_on():
-            await self._notify(event, "اول ساعت رو روشن کن", is_manager)
-            return
+            if not self.me:
+                self.me = await self.client.get_me()
+            base = strip_clock_suffix(self.me.first_name or "")
+            set_state("clock_base_name", base)
+            set_state("clock_on", "1")
         set_state("font_clock_on", "1" if on else "0")
         await self.clock_tick()
         await self._notify(
@@ -3176,6 +3445,12 @@ class SelfBot:
                     log("clock restore flood-wait:", e.seconds)
                 except Exception as e:
                     log("clock restore failed:", e)
+            # Edit 41 — a stale font flag (font on, clock off — e.g.
+            # flipped from the mini app before the linkage existed)
+            # is cleared here so the DB never says "font without
+            # clock" and the mini app stays in sync.
+            if font_clock_is_on():
+                set_state("font_clock_on", "0")
             return
         base = get_state("clock_base_name", "") or strip_clock_suffix(self.me.first_name or "")
         hhmm = tehran_hhmm()
@@ -3223,7 +3498,11 @@ class SelfBot:
             await self.bio_tick()
             await self._notify(event, "ساعت بیو روشن شد", is_manager)
         else:
+            # Edit 41 — the bio font and the bio clock are LINKED,
+            # like the clock and its font: turning the bio clock off
+            # auto-turns the bio font off.
             set_state("bio_clock_on", "0")
+            set_state("font_bio_clock_on", "0")
             base = get_state("bio_clock_base", "")
             if not base:
                 base = strip_bio_clock_prefix(await self._get_current_about())
@@ -3239,10 +3518,14 @@ class SelfBot:
     async def set_font_bio_clock(self, on, event, is_manager=False):
         """Font bio clock: a new digit font every minute. Only works
         while the bio clock itself is on; turning it off restores
-        plain digits."""
+        plain digits. Edit 41 — linked like the clock and its font:
+        turning the bio font ON auto-turns the bio clock on first."""
         if on and not bio_clock_is_on():
-            await self._notify(event, "اول ساعت بیو رو روشن کن", is_manager)
-            return
+            if not self.me:
+                self.me = await self.client.get_me()
+            base = strip_bio_clock_prefix(await self._get_current_about())
+            set_state("bio_clock_base", base)
+            set_state("bio_clock_on", "1")
         set_state("font_bio_clock_on", "1" if on else "0")
         await self.bio_tick()
         await self._notify(
@@ -3270,11 +3553,20 @@ class SelfBot:
                     log("bio restore flood-wait:", e.seconds)
                 except Exception as e:
                     log("bio restore failed:", e)
+            # Edit 41 — clear a stale bio-font flag (same linkage as
+            # the clock tick): a font without its clock must not stay on.
+            if font_bio_clock_is_on():
+                set_state("font_bio_clock_on", "0")
             return
-        base = get_state("bio_clock_base", "")
-        if not base:
-            # Turned on from the mini app (which only flips the flag):
-            # capture the current bio as the base now.
+        # Edit 41 — the base is None only when it was NEVER captured
+        # (turned on from the mini app, which only flips the flag):
+        # capture the current bio as the base now. A captured EMPTY
+        # base (the bio was empty at turn-on) is "" — NOT missing —
+        # so it must not re-read the current bio every minute: the
+        # current bio already carries the time, and re-reading it
+        # used to prepend a second time ('19:58 19:57').
+        base = get_state("bio_clock_base", None)
+        if base is None:
             base = strip_bio_clock_prefix(await self._get_current_about())
             set_state("bio_clock_base", base)
         hhmm = tehran_hhmm()
@@ -3748,10 +4040,10 @@ class SelfBot:
         """ست هلپر <token> (command 20): validate the token with
         getMe, store it, set the webhook to /helper.php (inline +
         callbacks need it). The token is never logged. A bad token
-        gets a short reply. Edit 40 — the helper is INLINE-ONLY
-        now: the panel command no longer uses it (the panel comes
-        from the self, in the same chat); the helper only answers
-        inline queries and the callbacks of messages it inserted."""
+        gets a short reply. Edit 41 — the helper is what the پنل
+        command SUMMONS (inline_query + click, in the same chat);
+        it also answers inline queries typed by hand and the
+        callbacks of messages it inserted."""
         res = _bot_api(token, "getMe", {})
         if not res or not res.get("ok"):
             await self._reply(event, "توکن هلپر درست نیست")
@@ -3775,9 +4067,12 @@ class SelfBot:
             log("set_helper: RAILWAY_PUBLIC_DOMAIN is not set — webhook skipped")
         await self._notify(
             event,
-            # Edit 40 — the panel comes from the self with the پنل
-            # command; the helper only powers the inline panel.
-            "هلپر ست شد: @%s — اول ربات رو /start کن، بعد /setinline؛ پنل با دستور پنل از طرف سلف میاد"
+            # Edit 41 — the panel summons the helper into the chat
+            # where پنل is typed (inline_query + click); /start is
+            # NOT needed for the summon, but inline mode must be
+            # enabled in BotFather (/setinline) or the query returns
+            # nothing.
+            "هلپر ست شد: @%s — پنل با دستور پنل همونجا احضار می‌شه (اینلاین رو با /setinline روشن کن)"
             % username,
         )
 
