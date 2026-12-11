@@ -523,9 +523,14 @@
   #selfConfirm .cf-btn:active,#resetConfirm .cf-btn:active{transform:scale(.95)}
   /* Edit 37 — the control page (کنترل گزینه‌ها): neon toggle boxes,
      green when on, red when off; tap to flip. The reset box is red
-     and opens the confirm dialog. */
+     and opens the confirm dialog.
+     Edit 41 — every toggle is its own separated block: each one
+     sits in its own .ctl-item wrapper with its own divider, so the
+     toggles are one-by-one separated, not one continuous list. */
+  .ctl-item{margin:0 0 14px;padding:0 0 14px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .ctl-item:last-child{border-bottom:none;margin-bottom:0;padding-bottom:0}
   .ctl-box{
-    cursor:pointer;border-radius:16px;padding:14px 16px;margin:12px 0;
+    cursor:pointer;border-radius:16px;padding:14px 16px;margin:0;
     display:flex;align-items:center;justify-content:space-between;gap:10px;
     border:1.5px solid transparent;transition:transform .12s ease;
   }
@@ -976,7 +981,7 @@
       self_cmd_id: "آیدی — پروفایل و آیدی عددی کسی که روش ریپلای زدی",
       self_cmd_video_note: "تبدیل به ویدیو مسیج — روی یه ویدیو ریپلای کن",
       self_cmd_save: "سیو — پیام ریپلای‌شده می‌ره توی سیو مسیج (با آیدی: به همون آیدی فور می‌شه)",
-      self_cmd_set_helper: "ست هلپر [توکن] — توکن ربات هلپر رو بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول ربات رو /start کن)؛ خود دستور پنل همون‌جا که می‌زنیش از طرف سلف میاد؛ برای حذف: ست هلپر حذف",
+      self_cmd_set_helper: "ست هلپر [توکن] — توکن ربات هلپر رو بزن؛ هلپر برای پنله: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اینلاین باید روشن باشه: /setinline)؛ خود دستور پنل هلپر رو همون‌جا احضار می‌کنه و پنل ربات همونجا میاد (اگه هلپر نباشه پنل متنی میاد)؛ برای حذف: ست هلپر حذف",
       self_cmd_video_link: "تبدیل ویدیو به لینک — روی یه ویدیو یا فایل ریپلای کن (تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر)",
       backup_title: "بکاپ کامل",
       backup_save: "سیو بکاپ کامل",
@@ -999,6 +1004,7 @@
       self_ctl_clock: "ساعت", self_ctl_font_clock: "فونت ساعت",
       self_ctl_bio_clock: "ساعت بیو", self_ctl_font_bio_clock: "فونت ساعت بیو",
       self_ctl_recent: "ریسنت", self_ctl_downloader: "دانلودر",
+      self_ctl_video_link: "تبدیل ویدیو به لینک", self_ctl_helper: "هلپر",
       self_ctl_on: "روشن", self_ctl_off: "خاموش",
       self_ctl_reset: "ریست سلف",
       self_reset_q: "مطمئنی سلف ریست بشه؟ دشمن‌ها، مدیرها، ریسنت و همه گزینه‌ها پاک می‌شن — ولی لاگ اوت نمی‌زنی.",
@@ -1150,7 +1156,7 @@
       self_cmd_id: "ID — profile and numeric ID of who you replied to",
       self_cmd_video_note: "Convert to video message — reply to a video",
       self_cmd_save: "Save — the replied message goes to Saved Messages (with an ID: forwarded to that ID)",
-      self_cmd_set_helper: "Set helper [token] — set the helper bot token; the helper is inline-only: with @botusername you can call the panel anywhere (start the bot first with /start); the پنل command itself opens the panel right where you type it, from the self; to remove it: ست هلپر حذف",
+      self_cmd_set_helper: "Set helper [token] — set the helper bot token; the helper is for the panel: with @botusername you can call the panel anywhere (inline mode must be on: /setinline); the پنل command itself summons the helper right where you type it and the bot panel appears there (no helper, or a failed summon, falls back to the text panel); to remove it: ست هلپر حذف",
       self_cmd_video_link: "Convert video to link — reply to a video or file (500 MB max for subscribers, unlimited for the owner)",
       backup_title: "Full backup",
       backup_save: "Save full backup",
@@ -1173,6 +1179,7 @@
       self_ctl_clock: "Clock", self_ctl_font_clock: "Clock font",
       self_ctl_bio_clock: "Bio clock", self_ctl_font_bio_clock: "Bio clock font",
       self_ctl_recent: "Recent", self_ctl_downloader: "Downloader",
+      self_ctl_video_link: "Video to link", self_ctl_helper: "Helper",
       self_ctl_on: "On", self_ctl_off: "Off",
       self_ctl_reset: "Reset self",
       self_reset_q: "Are you sure you want to reset the self? Enemies, managers, recent cache and all options will be cleared — you stay logged in.",
@@ -2592,13 +2599,22 @@
     window.scrollTo(0, 0);
     haptic("light");
   }
+  /* Edit 41 — a version stamp for the self account's avatar URL.
+     photo.php sends max-age=86400, so the browser caches the
+     photo for a day; bumping the stamp on every refresh forces
+     the new photo to load (photo.php ignores the extra param). */
+  var selfPhotoV = 0;
+  function selfAvatarUrl(uid){
+    var v = selfPhotoV ? "&v=" + selfPhotoV : "";
+    return "photo.php?user=" + uid + v;
+  }
   function renderSelfPage(){
     var u = selfUser();
     $("selfLogoutBtn").textContent = t("self_logout");
     $("selfRefreshBtn").setAttribute("aria-label", t("self_refresh"));
     var host = $("selfAvatarHost");
     host.innerHTML = "";
-    var av = avatarEl((u && (u.first_name || u.username)) || "?", (u && u.id) ? ("photo.php?user=" + u.id) : null);
+    var av = avatarEl((u && (u.first_name || u.username)) || "?", (u && u.id) ? selfAvatarUrl(u.id) : null);
     av.classList.add("self-avatar");
     host.appendChild(av);
     // Edit 34 — the blinking green neon dot on the avatar's bottom
@@ -2805,9 +2821,12 @@
     }).catch(function(){});
   }
 
-  /* Edit 37 — the control page (کنترل گزینه‌ها): six neon toggle
+  /* Edit 37 — the control page (کنترل گزینه‌ها): neon toggle
      boxes (green on / red off) that read the real state from the
-     server and flip it on tap, plus ریست سلف with a confirm. */
+     server and flip it on tap, plus ریست سلف with a confirm.
+     Edit 41 — two new toggles (تبدیل ویدیو به لینک, هلپر), and
+     EVERY toggle is its own separated block (its own .ctl-item
+     wrapper with its own divider), not one continuous list. */
   var selfControlsList = [
     ["clock_on", "self_ctl_clock"],
     ["font_clock_on", "self_ctl_font_clock"],
@@ -2815,6 +2834,8 @@
     ["font_bio_clock_on", "self_ctl_font_bio_clock"],
     ["recent_on", "self_ctl_recent"],
     ["downloader_on", "self_ctl_downloader"],
+    ["video_link_on", "self_ctl_video_link"],
+    ["helper_on", "self_ctl_helper"],
   ];
   function renderControls(toggles){
     var host = $("selfControlsBoxes");
@@ -2823,6 +2844,9 @@
     selfControlsList.forEach(function(it){
       var key = it[0], lbl = t(it[1]);
       var on = !!(toggles && toggles[key]);
+      var item = document.createElement("div");
+      item.className = "ctl-item";
+      item.id = "ctl-item-" + key;
       var box = document.createElement("div");
       box.className = "ctl-box " + (on ? "on" : "off");
       box.id = "ctl-" + key;
@@ -2837,7 +2861,8 @@
           if (res && res.ok && res.toggles) renderControls(res.toggles);
         }).catch(function(){});
       });
-      host.appendChild(box);
+      item.appendChild(box);
+      host.appendChild(item);
     });
   }
   function openSelfControls(){
@@ -2883,10 +2908,21 @@
   $("selfRefreshBtn").addEventListener("click", function(){
     var b = $("selfRefreshBtn");
     b.classList.add("spinning");
-    api("me", {}).then(function(res){
-      b.classList.remove("spinning");
-      if (res && res.ok && res.user) { meData = res.user; selfActive = !!res.self_active; renderSelfPage(); toast("✅ " + t("refresh_done")); }
-      else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    // Edit 41 — the refresh must also refresh the NAME and the
+    // PROFILE PHOTO, not just the commands: the name is re-fetched
+    // from Telegram by the server (self_profile — the `me` action
+    // returns the initData name frozen at open time), and the
+    // photo is re-fetched by bumping the cache-buster. Sequential
+    // on purpose: the fresh profile must win over the stale `me`
+    // name, so it is applied after `me` resolves.
+    selfPhotoV = Date.now();
+    api("self_profile", {}).then(function(res){
+      var fresh = (res && res.ok && res.profile) ? res.profile : null;
+      return api("me", {}).then(function(res2){
+        b.classList.remove("spinning");
+        if (res2 && res2.ok && res2.user) { meData = fresh || res2.user; selfActive = !!res2.self_active; renderSelfPage(); toast("✅ " + t("refresh_done")); }
+        else toast("❌ " + ((res2 && res2.error) || t("err_generic")), true);
+      });
     }).catch(function(){ b.classList.remove("spinning"); toast("❌ " + t("err_conn"), true); });
   });
   $("selfBackBtn").addEventListener("click", function(){

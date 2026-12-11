@@ -761,6 +761,15 @@ switch ($action) {
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "summary" => selfSummary($uid)]);
 
+    case "self_profile":
+        // Edit 41 — the self-page refresh: re-fetch the account's
+        // CURRENT name/username from Telegram (not the initData
+        // name frozen at open time) and return the fresh profile;
+        // the photo is re-fetched by photo.php, cache-busted by
+        // the client (photo.php sends max-age=86400).
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        apiOut(["ok" => true, "profile" => selfRefreshProfile($uid)]);
+
     case "self_ping":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfPingRequest();
