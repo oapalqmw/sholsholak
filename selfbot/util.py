@@ -305,6 +305,16 @@ def parse_set_helper_command(text):
     return (False, None)
 
 
+def parse_delete_helper_command(text):
+    """Edit 39 — exact "ست هلپر حذف" -> (True, None); it is the
+    second form of command 20 (no new command number). Anything
+    after it ("ست هلپر حذف x") or a bare "ست هلپر" stays silent:
+    a removal must be deliberate and exact."""
+    if not isinstance(text, str):
+        return (False, None)
+    return (True, None) if text.strip() == "ست هلپر حذف" else (False, None)
+
+
 def parse_video_link_command(text):
     """Edit 38 — exact "تبدیل ویدیو به لینک" -> (True, None);
     anything else -> (False, None)."""
@@ -396,14 +406,35 @@ def parse_downloader_command(text):
 # host name is not a link. YouTube Shorts are matched separately:
 # ONLY youtube.com/shorts/<id> — a regular watch/channel/live
 # link must never trigger the downloader.
+# Edit 39 — youtu.be/<id> is a Shorts link too (the YouTube app's
+# share link): it was never detected, so handle_media_link
+# returned False before doing anything — the link was NOT deleted
+# and NO "دانلود نشد" ever came (total silence).
 _MEDIA_LINK_RE = re.compile(
     r"(?<![\w.])(?:https?://)?(?:www\.|m\.)?(?:instagram\.com|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)/\S+",
     re.IGNORECASE,
 )
 _SHORTS_LINK_RE = re.compile(
-    r"(?<![\w.])(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/[\w-]+",
+    r"(?<![\w.])(?:https?://)?(?:(?:www\.|m\.)?youtube\.com/shorts/|(?:www\.)?youtu\.be/)[\w-]+",
     re.IGNORECASE,
 )
+
+
+def normalize_shorts_url(url):
+    """Edit 39 — a youtu.be/<id> Shorts link becomes the canonical
+    https://www.youtube.com/shorts/<id> form before it is sent to
+    the gfwdev API (the API's acceptance of a raw youtu.be URL is
+    unverified — don't rely on it). Any other URL is returned
+    unchanged."""
+    if not isinstance(url, str):
+        return url
+    m = re.match(
+        r"^(?:https?://)?(?:www\.)?youtu\.be/([\w-]+)", url.strip(),
+        re.IGNORECASE,
+    )
+    if m:
+        return "https://www.youtube.com/shorts/" + m.group(1)
+    return url
 
 
 def find_media_link(text):
@@ -418,7 +449,8 @@ def find_media_link(text):
 
 
 def is_shorts_url(url):
-    """True for a YouTube Shorts link (youtube.com/shorts/<id>)."""
+    """True for a YouTube Shorts link (youtube.com/shorts/<id> or
+    youtu.be/<id> — Edit 39)."""
     u = (url or "").lower()
     return bool(_SHORTS_LINK_RE.search(u))
 
@@ -529,7 +561,7 @@ def resolve_uptime_start(stored_since, last_beat, now, window=UPTIME_RESTART_WIN
 # Keys: panel, guide, ping, install, clock, font_clock, bio_clock,
 # font_bio_clock, recent, download, spam, enemy, update, sticker,
 # gif, manager, downloader, specs, id, video_note, save, set_helper,
-# video_link.
+# delete_helper, video_link.
 # The payload is whatever the handler needs (n / on / link / action /
 # (fast, n, body) / username / target id / helper token).
 def parse_command(text):
@@ -605,6 +637,11 @@ def parse_command(text):
     # Edit 38 — ست هلپر needs a token now (a bare "ست هلپر" is
     # silent: there is nothing to do without a token), and
     # تبدیل ویدیو به لینک is command 21.
+    # Edit 39 — "ست هلپر حذف" is the second form of command 20
+    # (delete_helper): exact match only, no new command number.
+    ok, _none = parse_delete_helper_command(t)
+    if ok:
+        return ("delete_helper", None)
     ok, token = parse_set_helper_command(t)
     if ok:
         return ("set_helper", token)

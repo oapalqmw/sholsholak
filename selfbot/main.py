@@ -51,6 +51,13 @@ import time
 import urllib.parse
 import urllib.request
 
+# Edit 39 — requests at module level (the Shorts video download
+# streams through it): tests monkeypatch main.requests to stub it.
+try:
+    import requests  # noqa: E402
+except ImportError:  # the Docker image installs it; urllib is the fallback
+    requests = None
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from util import (  # noqa: E402
@@ -63,9 +70,11 @@ from util import (  # noqa: E402
     is_shorts_url,
     MANAGER_COMMANDS,
     normalize_phone,
+    normalize_shorts_url,
     parse_bio_clock_command,
     parse_clock_command,
     parse_command,
+    parse_delete_helper_command,
     parse_download_command,
     parse_downloader_command,
     parse_enemy_command,
@@ -760,38 +769,95 @@ def get_account_row(user_id, path=None):
 
 
 # ---- Edit 38: helper bot (command 20 — ست هلپر) ----
-# One row, id=1, in the MAIN db (setup_database.php creates the
-# same table for fresh DBs). The token is stored, never logged.
+# Edit 39 — the helper is PER USER, not global: one row per
+# Telegram user id (user_id PRIMARY KEY) in that user's own db
+# (the main db for Ali, selfbot_<uid>.db for a subscriber). The
+# old global shape (one row, id=1) is migrated on sight: its row
+# becomes the row of the account that owns the db file. The token
+# is stored, never logged.
+def _helper_migration_uid(path=None):
+    """The account a db file belongs to: its selfbot_<uid>.db name,
+    else the process's own account (SELFBOT_OWNER_ID)."""
+    p = path or DB_PATH
+    m = re.match(r"^selfbot_(\d+)\.db$", os.path.basename(p or ""))
+    if m:
+        return int(m.group(1))
+    return SELFBOT_OWNER_ID
+
+
 def ensure_helper_table(path=None):
     with db(path) as c:
+        cols = [r[1] for r in c.execute(
+            "PRAGMA table_info(self_helper)").fetchall()]
+        if cols and "user_id" not in cols:
+            # Old global shape (id=1): rebuild per-user, carrying
+            # the one row over to the account that owns this db.
+            uid = _helper_migration_uid(path)
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS self_helper_new"
+                "(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, "
+                "bot_id INTEGER, username TEXT, set_at INTEGER)"
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO self_helper_new"
+                "(user_id, token, bot_id, username, set_at) "
+                "SELECT ?, token, bot_id, username, set_at "
+                "FROM self_helper WHERE id = 1",
+                (uid,),
+            )
+            c.execute("DROP TABLE self_helper")
+            c.execute("ALTER TABLE self_helper_new RENAME TO self_helper")
+            return
         c.execute(
             "CREATE TABLE IF NOT EXISTS self_helper"
-            "(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, "
+            "(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, "
             "bot_id INTEGER, username TEXT, set_at INTEGER)"
         )
 
 
-def get_helper(path=None):
-    """The stored helper-bot row, or None when no helper is set."""
+def get_helper(user_id=None, path=None):
+    """The stored helper-bot row for one account, or None when no
+    helper is set for them. user_id defaults to this process's
+    account."""
+    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
     try:
         ensure_helper_table(path)
         with db(path) as c:
-            r = c.execute("SELECT * FROM self_helper WHERE id = 1").fetchone()
+            r = c.execute(
+                "SELECT * FROM self_helper WHERE user_id = ?", (uid,)
+            ).fetchone()
             return dict(r) if r else None
     except Exception as e:
         log("helper read failed:", e)
         return None
 
 
-def set_helper_row(token, bot_id, username, path=None):
+def set_helper_row(token, bot_id, username, user_id=None, path=None):
+    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
     ensure_helper_table(path)
     with db(path) as c:
         c.execute(
             "INSERT OR REPLACE INTO self_helper "
-            "(id, token, bot_id, username, set_at) VALUES (1, ?, ?, ?, ?)",
-            (token, int(bot_id) if bot_id else None,
+            "(user_id, token, bot_id, username, set_at) VALUES (?, ?, ?, ?, ?)",
+            (uid, token, int(bot_id) if bot_id else None,
              username or "", int(time.time())),
         )
+
+
+def delete_helper_row(user_id=None, path=None):
+    """Edit 39 — remove one account's helper row (command 20,
+    second form). Returns True when a row was actually deleted."""
+    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
+    try:
+        ensure_helper_table(path)
+        with db(path) as c:
+            cur = c.execute(
+                "DELETE FROM self_helper WHERE user_id = ?", (uid,)
+            )
+            return cur.rowcount > 0
+    except Exception as e:
+        log("helper delete failed:", e)
+        return False
 
 
 def _bot_api(token, method, data):
@@ -812,16 +878,129 @@ def _bot_api(token, method, data):
 
 
 def _download_url_to_file(url, out_path, timeout=30):
-    """Download a URL (browser UA) to a file. True when a non-empty
-    file was produced (used for the Shorts thumbnail)."""
+    """Download a URL (browser UA) to a file. True when a complete
+    non-empty file was produced (used for the Shorts thumbnail).
+    Edit 39 — a Content-Length header, when present, must match the
+    bytes written: a silently truncated stream used to pass as a
+    success (shutil.copyfileobj does not check it)."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=timeout) as r, open(out_path, "wb") as f:
+            expected = 0
+            try:
+                expected = int(r.headers.get("Content-Length") or 0)
+            except (AttributeError, TypeError, ValueError):
+                expected = 0
             shutil.copyfileobj(r, f)
-        return os.path.exists(out_path) and os.path.getsize(out_path) > 0
+        size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+        if size == 0:
+            return False
+        if expected and size != expected:
+            log("url download: size mismatch for %s: got %d, expected %d"
+                % (urllib.parse.urlparse(url).netloc, size, expected))
+            return False
+        return True
     except Exception as e:
         log("url download failed:", e)
         return False
+
+
+def _content_length_of(resp):
+    """The Content-Length of a response object, or 0 when absent
+    (urllib responses, requests responses and test fakes differ)."""
+    try:
+        headers = getattr(resp, "headers", None)
+        if headers is not None:
+            if hasattr(headers, "get"):
+                return int(headers.get("Content-Length") or 0)
+            return int(headers.get("content-length") or 0)
+        getheader = getattr(resp, "getheader", None)
+        if getheader is not None:
+            return int(getheader("Content-Length") or 0)
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
+def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0):
+    """Edit 39 — download video bytes with verification. Returns
+    (ok, reason): the real path streams through requests (2 retries
+    + backoff, urllib as fallback); an injected `urlopen` (tests)
+    is used for one attempt instead. A Content-Length header, when
+    present, must match the bytes written, and the file must be
+    non-empty — a truncated stream used to be sent as a successful
+    download. `reason` is a short machine tag for the log/caller."""
+    host = urllib.parse.urlparse(url).netloc or url
+    if urlopen is not None:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
+                expected = _content_length_of(r)
+                shutil.copyfileobj(r, f)
+            size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+            if size == 0:
+                return (False, "empty_file")
+            if expected and size != expected:
+                log("gfwdev shorts: video size mismatch: got %d, expected %d"
+                    % (size, expected))
+                return (False, "size_mismatch")
+            log("gfwdev shorts: video downloaded http=200 bytes=%d" % size)
+            return (True, None)
+        except Exception as e:
+            log("gfwdev shorts: video download failed:", e)
+            return (False, "video_download_failed")
+    last_err = None
+    for attempt in range(3):
+        if requests is not None:
+            try:
+                r = requests.get(
+                    url, headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=60, stream=True,
+                )
+                r.raise_for_status()
+                expected = int(r.headers.get("Content-Length") or 0)
+                size = 0
+                with open(out_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=256 * 1024):
+                        if chunk:
+                            f.write(chunk)
+                            size += len(chunk)
+                if size == 0:
+                    return (False, "empty_file")
+                if expected and size != expected:
+                    log("gfwdev shorts: video size mismatch: got %d, expected %d"
+                        % (size, expected))
+                    return (False, "size_mismatch")
+                log("gfwdev shorts: video downloaded http=%d bytes=%d"
+                    % (r.status_code, size))
+                return (True, None)
+            except Exception as e:
+                last_err = e
+                log("gfwdev shorts: video download attempt %d failed: %s"
+                    % (attempt + 1, e))
+                if attempt < 2:
+                    time.sleep(retry_delay * (attempt + 1))
+        else:
+            break
+    # urllib fallback (one attempt) when requests is unavailable or
+    # every requests attempt failed.
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
+            expected = _content_length_of(r)
+            shutil.copyfileobj(r, f)
+        size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+        if size == 0:
+            return (False, "empty_file")
+        if expected and size != expected:
+            log("gfwdev shorts: video size mismatch: got %d, expected %d"
+                % (size, expected))
+            return (False, "size_mismatch")
+        log("gfwdev shorts: video downloaded (urllib fallback) bytes=%d" % size)
+        return (True, None)
+    except Exception as e:
+        log("gfwdev shorts: video download failed (urllib fallback):", e)
+        return (False, "video_download_failed")
 
 
 # ---- Edit 38: YouTube Shorts via the gfwdev API (Shorts ONLY) ----
@@ -868,10 +1047,6 @@ def _gfwdev_api_json(api_url, urlopen=None):
         req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(req, timeout=30) as r:
             return json.loads(r.read().decode("utf-8", "replace"))
-    try:
-        import requests
-    except ImportError:
-        requests = None
     if requests is not None:
         try:
             r = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
@@ -886,12 +1061,18 @@ def _gfwdev_api_json(api_url, urlopen=None):
 
 def download_shorts_via_gfwdev(url, out_path, urlopen=None):
     """Fetch a YouTube Shorts video through the gfwdev API.
-    Returns (ok, title, thumbnail_url). `urlopen` is injectable so
-    tests can stub it (no real network, no real key)."""
+    Edit 39 — returns (ok, title, thumbnail_url, reason): the
+    reason is a short tag (None on success) so the caller can log
+    and surface WHY it failed instead of silently falling back —
+    a bare False used to hide the API's own message, a missing mp4
+    and a truncated video download alike. `urlopen` is injectable
+    so tests can stub it (no real network, no real key). A youtu.be
+    link is normalized to the canonical /shorts/ form first (the
+    API's acceptance of a raw youtu.be URL is unverified)."""
     key = os.environ.get("GFWDEV_LICENSE", "") or ""
     if not key:
-        return (False, None, None)
-    open_fn = urlopen or urllib.request.urlopen
+        return (False, None, None, "no_key")
+    url = normalize_shorts_url(url)
     api = (
         "https://api.gfwdev.ir/youtube?api_key="
         + urllib.parse.quote(key, safe="")
@@ -902,36 +1083,36 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
         payload = _gfwdev_api_json(api, urlopen)
     except Exception as e:
         log("gfwdev shorts: API call failed:", e)
-        return (False, None, None)
+        return (False, None, None, "api_failed")
     if not (payload or {}).get("status"):
-        return (False, None, None)
+        msg = str((payload or {}).get("message") or "")
+        log("gfwdev shorts: API status=false: %s" % msg)
+        return (False, None, None,
+                "api_error:" + msg[:80] if msg else "api_error")
     data = (payload or {}).get("data") or {}
     best = _pick_best_shorts_video(((data.get("downloads") or {}).get("video") or []))
     if not best or not best.get("url"):
-        return (False, None, None)
-    try:
-        req = urllib.request.Request(
-            best["url"], headers={"User-Agent": "Mozilla/5.0"})
-        with open_fn(req, timeout=60) as r, open(out_path, "wb") as f:
-            shutil.copyfileobj(r, f)
-    except Exception as e:
-        log("gfwdev shorts: video download failed:", e)
-        return (False, None, None)
-    if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
-        return (False, None, None)
-    return (True, data.get("title") or None, data.get("thumbnail") or None)
+        log("gfwdev shorts: no mp4 in the API answer")
+        return (False, None, None, "no_mp4")
+    ok, reason = _download_video_file(best["url"], out_path, urlopen=urlopen)
+    if not ok:
+        return (False, None, None, reason)
+    return (True, data.get("title") or None, data.get("thumbnail") or None, None)
 
 
 # ---- Edit 38: dl/ dir (command 21 — تبدیل ویدیو به لینک) ----
-# php -S serves static files from the project root, so dl/ under
-# the project root (the parent of selfbot/) is served automatically.
-# DL_DIR overrides it (tests point it at a temp dir).
+# Edit 39 — dl/ lives NEXT TO THE DB (on Railway /data/dl, on the
+# persistent volume), NOT under the project root: /app is the image
+# filesystem, so every redeploy/restart used to wipe dl/ and all
+# issued links 404ed. router.php (php -S) resolves the same dir,
+# so the links keep working. DL_DIR overrides it (tests point it
+# at a temp dir).
 def dl_dir_for():
     override = os.environ.get("DL_DIR", "") or ""
     if override:
         return os.path.abspath(override)
     return os.path.abspath(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dl")
+        os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "dl")
     )
 
 
@@ -1372,7 +1553,7 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور هفدهم =</b> <code>آیدی</code>\n"
     + SEP + "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
     + SEP + "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
-    + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b>\n"
+    + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
     + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
     + SEP
 )
@@ -1382,7 +1563,13 @@ COMMANDS_TEXT = (
 # is 6, ست هلپر is 20, تبدیل ویدیو به لینک is 21 in both),
 # دانلودر mentions YouTube Shorts, سیو documents the [آیدی] form,
 # ریسنت mentions the 500 MB arrival cap.
-GUIDE_TEXT = (
+# Edit 39 — راهنما is 4,310 rendered chars, over Telegram's 4,096
+# limit: a single _reply used to raise MessageTooLongError and die
+# silently (no try/except anywhere on that path). The guide is now
+# TWO sends: GUIDE_TEXT_1 (§1–10) then GUIDE_TEXT_2 (§11–21), each
+# under 4,096 rendered chars. GUIDE_TEXT stays the full text (for
+# tests and the welcome message — the welcome uses COMMANDS_TEXT).
+GUIDE_TEXT_1 = (
     "<b>راهنمای سلف اتکر:</b>\n\n"
     "<b>۱. پنل</b>\n"
     "<code>پنل</code> — لیست دستورات رو نشون می‌ده (همین پنل).\n\n"
@@ -1405,7 +1592,11 @@ GUIDE_TEXT = (
     "<b>۹. اسپم</b>\n"
     "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. دستور پاک می‌شه و پیام موفقیت نمیاد — خود اسپم معلومه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.\n\n"
     "<b>۱۰. دشمن</b>\n"
-    "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ دشمن وارد لیست دشمنای سلف می‌شه (نه دشمنان اتکر) و سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.\n\n"
+    "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ دشمن وارد لیست دشمنای سلف می‌شه (نه دشمنان اتکر) و سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه."
+)
+
+# Edit 39 — the second راهنما send (§11–21).
+GUIDE_TEXT_2 = (
     "<b>۱۱. آپدیت</b>\n"
     "<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.\n\n"
     "<b>۱۲. ساخت استیکر</b>\n"
@@ -1425,10 +1616,14 @@ GUIDE_TEXT = (
     "<b>۱۹. سیو</b>\n"
     "<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.\n\n"
     "<b>۲۰. ست هلپر</b>\n"
-    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ بعدش پنل به‌جای پیام متنی، از طریق ربات هلپر با منوی شیشه‌ای میاد. اینلاین مود ربات رو هم توی BotFather روشن کن (/setinline) تا با @یوزرنیم ربات بتونی پنل رو هرجا صدا بزنی.\n\n"
+    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ بعدش پنل به‌جای پیام متنی، از طریق ربات هلپر با منوی شیشه‌ای میاد. اول خود ربات رو /start کن (ربات به کسی که استارتش نکرده پیام نمی‌ده)، بعد اینلاین مودش رو توی BotFather روشن کن (/setinline) تا با @یوزرنیم ربات بتونی پنل رو هرجا صدا بزنی. برای حذف هلپر (و وب‌هوکش) بزن: <code>ست هلپر حذف</code> — پنل دوباره متنی میاد.\n\n"
     "<b>۲۱. تبدیل ویدیو به لینک</b>\n"
     "<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (قابل استفاده توی AMD). برای سابسکرایبرها تا ۵۰۰ مگابایت، برای اونر اصلی بدون محدودیت. لینک ۷ روز اعتبار داره."
 )
+
+# The full guide (both sends together); each part is sent on its
+# own so neither exceeds Telegram's 4,096-char message limit.
+GUIDE_TEXT = GUIDE_TEXT_1 + "\n\n" + GUIDE_TEXT_2
 
 WELCOME_TEXT = (
     "<b>✅ ورود موفق — سلف اتکر فعال شد</b>\n\n" + COMMANDS_TEXT
@@ -1482,14 +1677,29 @@ class SelfBot:
             set_state("self_uptime_since", str(int(now)))
 
     def _mark_own(self, msg):
+        """Edit 39 — own sends are keyed by (chat_id, msg_id), NOT
+        the bare msg id: Telegram message ids are per-chat counters
+        starting at 1, so a bare id from one chat collided with
+        Ali's first messages (ids 1, 2, 3...) in a fresh chat and
+        the command watcher swallowed his commands with zero
+        feedback. A message without a chat is not tracked."""
         try:
             mid = getattr(msg, "id", None)
-            if mid:
-                self._own_ids.add(int(mid))
+            chat_id = getattr(msg, "chat_id", None)
+            if mid and chat_id is not None:
+                self._own_ids.add((int(chat_id), int(mid)))
                 if len(self._own_ids) > 1000:
                     self._own_ids = set(list(self._own_ids)[-500:])
         except Exception:
             pass
+
+    def _is_own(self, chat_id, msg_id):
+        """True when (chat_id, msg_id) is one of this process's own
+        sends (the command/edit watchers skip those)."""
+        try:
+            return (int(chat_id), int(msg_id)) in self._own_ids
+        except (TypeError, ValueError):
+            return False
 
     async def connect_with_session(self):
         sess = get_session()
@@ -1501,7 +1711,10 @@ class SelfBot:
             return False
         self.client = TelegramClient(StringSession(sess), api_id, api_hash)
         try:
-            await self.client.connect()
+            # Edit 39 — a hung connect used to stall the supervisor
+            # forever (and Ali's process with it, so no subscriber
+            # child was ever respawned). Bounded to 60s.
+            await asyncio.wait_for(self.client.connect(), timeout=60)
         except Exception as e:
             log("connect failed:", e)
             return False
@@ -1521,8 +1734,24 @@ class SelfBot:
                 pass
             self.client = None
             return False
-        self.me = await self.client.get_me()
+        # Edit 39 — get_me() used to be UNWRAPPED: any network/auth
+        # error here killed the child before its first heartbeat,
+        # and the supervisor respawned it into the same crash every
+        # 30s. A failure now returns False like the connect failure.
+        try:
+            self.me = await self.client.get_me()
+        except Exception as e:
+            log("get_me failed:", e)
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
+            return False
         log("connected as", self.me.first_name, "@" + (self.me.username or ""))
+        # A fresh client object needs fresh handlers: the flag from
+        # a previous (dead) client must not skip registering them.
+        self.handler_registered = False
         self.register_watcher()
         return True
 
@@ -1550,7 +1779,8 @@ class SelfBot:
         (a link added by edit). Commands are never re-run from an
         edit, and the message must not be one the self sent itself."""
         msg = event.message
-        if msg is None or int(getattr(msg, "id", 0) or 0) in self._own_ids:
+        if msg is None or self._is_own(
+                getattr(event, "chat_id", None), getattr(msg, "id", 0) or 0):
             return
         if not (getattr(msg, "text", None) or "").strip():
             return
@@ -1749,8 +1979,9 @@ class SelfBot:
         hours, rem = divmod(up, 3600)
         mins, _secs = divmod(rem, 60)
         # Edit 38 — the helper bot (command 20) and the
-        # video-to-link limit (command 21).
-        helper = get_helper()
+        # video-to-link limit (command 21). Edit 39 — the helper is
+        # per-user: this process reads ITS OWN account's row.
+        helper = get_helper(self.owner_id)
         helper_line = (
             "@" + helper["username"]
             if helper and helper.get("username")
@@ -1966,6 +2197,10 @@ class SelfBot:
         # Edit 35 — a short TikTok link (vt/vm.tiktok.com) redirects
         # to the canonical URL; resolve it before downloading.
         link = resolve_short_media_link(link)
+        # Edit 39 — a youtu.be Shorts link is normalized to the
+        # canonical /shorts/ form before it reaches the gfwdev API.
+        if is_shorts_url(link):
+            link = normalize_shorts_url(link)
         if not downloader_is_on():
             return False
         chat_id = getattr(event, "chat_id", None) or "me"
@@ -1995,19 +2230,30 @@ class SelfBot:
         caption = None
         thumb_path = None
         ok = False
+        fail_reason = None
         os.makedirs(CACHE_DIR, exist_ok=True)
-        if is_shorts_url(link) and (os.environ.get("GFWDEV_LICENSE") or ""):
-            ok, title, thumb_url = download_shorts_via_gfwdev(link, out_path)
-            if ok:
-                caption = title or None
-                if thumb_url:
-                    thumb_path = os.path.join(
-                        CACHE_DIR, "dl_%s_%s_thumb.jpg" % (chat_id, getattr(msg, "id", 0))
-                    )
-                    if not _download_url_to_file(thumb_url, thumb_path):
-                        thumb_path = None
+        if is_shorts_url(link):
+            if os.environ.get("GFWDEV_LICENSE"):
+                # Edit 39 — the reason comes back now: a bare False
+                # used to hide the API's own message and the video
+                # download failure alike.
+                ok, title, thumb_url, fail_reason = download_shorts_via_gfwdev(link, out_path)
+                if ok:
+                    caption = title or None
+                    if thumb_url:
+                        thumb_path = os.path.join(
+                            CACHE_DIR, "dl_%s_%s_thumb.jpg" % (chat_id, getattr(msg, "id", 0))
+                        )
+                        if not _download_url_to_file(thumb_url, thumb_path):
+                            thumb_path = None
+                else:
+                    log("downloader: gfwdev Shorts failed (%s), falling back to yt-dlp"
+                        % (fail_reason or "unknown"))
             else:
-                log("downloader: gfwdev Shorts failed, falling back to yt-dlp")
+                # Edit 39 — a missing key used to skip gfwdev in
+                # total silence and fall through to yt-dlp (which is
+                # bot-checked from Railway's IP). Say so in the log.
+                log("downloader: no GFWDEV_LICENSE — Shorts via yt-dlp")
         if not ok:
             try:
                 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -2019,10 +2265,15 @@ class SelfBot:
             if own:
                 # The link message is already deleted, so a reply to
                 # it would fail — send the error as a plain message.
-                # Edit 35 — short, plain, no emoji.
+                # Edit 35 — short, plain, no emoji. Edit 39 — a
+                # Shorts failure carries the brief reason ("یوتیوب
+                # جواب نداد"); other links keep the plain notice.
+                notice = "دانلود نشد"
+                if is_shorts_url(link) and fail_reason:
+                    notice = "دانلود نشد: یوتیوب جواب نداد"
                 try:
                     sent = await self.client.send_message(
-                        chat_id, "دانلود نشد", parse_mode=None)
+                        chat_id, notice, parse_mode=None)
                     self._mark_own(sent)
                 except Exception as e:
                     log("downloader error notice failed:", e)
@@ -2289,10 +2540,29 @@ class SelfBot:
             # the helper (a glass menu with one button per command);
             # without one, or when the helper send fails, it is the
             # plain text panel from the self as before.
-            if not await self._send_panel_via_helper(event):
-                await self._reply(event, COMMANDS_TEXT)
+            # Edit 39 — the fallback is unconditional now: a helper
+            # failure (403, blocked, an exception) falls back to the
+            # text panel, and a failure of the text send itself is
+            # logged instead of dying silently.
+            try:
+                try:
+                    via_helper = await self._send_panel_via_helper(event)
+                except Exception as e:
+                    log("panel via helper failed:", e)
+                    via_helper = False
+                if not via_helper:
+                    await self._reply(event, COMMANDS_TEXT)
+            except Exception as e:
+                log("panel failed:", e)
         elif key == "guide":
-            await self._reply(event, GUIDE_TEXT)
+            # Edit 39 — two sends (§1–10, then §11–21): the whole
+            # guide is over Telegram's 4,096-char limit and a single
+            # send raised MessageTooLongError and died silently.
+            try:
+                await self._reply(event, GUIDE_TEXT_1)
+                await self._reply(event, GUIDE_TEXT_2)
+            except Exception as e:
+                log("guide failed:", e)
         elif key == "ping":
             await self.reply_ping(event, is_manager)
         elif key == "install":
@@ -2340,6 +2610,11 @@ class SelfBot:
             # Edit 38 — ست هلپر <token>: validate the token with
             # getMe, store it, set the webhook to /helper.php.
             asyncio.create_task(self.set_helper_command(payload, event))
+        elif key == "delete_helper":
+            # Edit 39 — ست هلپر حذف (command 20, second form):
+            # remove the webhook, then the stored row; the panel
+            # falls back to text on its own after that.
+            asyncio.create_task(self.delete_helper_command(event))
         elif key == "video_link":
             # Edit 38 — تبدیل ویدیو به لینک (command 21).
             asyncio.create_task(self.video_link_command(event))
@@ -2365,7 +2640,8 @@ class SelfBot:
 
     async def on_command_message(self, event):
         msg = event.message
-        if msg is None or int(getattr(msg, "id", 0) or 0) in self._own_ids:
+        if msg is None or self._is_own(
+                getattr(event, "chat_id", None), getattr(msg, "id", 0) or 0):
             return
         text = (msg.text or "").strip()
         if not text:
@@ -3262,7 +3538,7 @@ class SelfBot:
         (callback_data hp:<n>, 3 per row). Returns True when the
         helper sent it; False (no helper, or the send failed) means
         the caller falls back to the self text panel."""
-        helper = get_helper()
+        helper = get_helper(self.owner_id)
         if not helper or not helper.get("token"):
             return False
         labels = [
@@ -3300,11 +3576,14 @@ class SelfBot:
         result = res.get("result") or {}
         bot_id = result.get("id")
         username = result.get("username") or ""
-        set_helper_row(token, bot_id, username)
+        set_helper_row(token, bot_id, username, self.owner_id)
         domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
         if domain:
+            # Edit 39 — the webhook carries ?uid=<this account> so
+            # helper.php answers through THIS user's helper, not
+            # Ali's (the per-user fix, Item B).
             _bot_api(token, "setWebhook", {
-                "url": domain.rstrip("/") + "/helper.php",
+                "url": domain.rstrip("/") + "/helper.php?uid=%d" % self.owner_id,
                 "allowed_updates": ["message", "callback_query", "inline_query"],
             })
         else:
@@ -3314,9 +3593,28 @@ class SelfBot:
             log("set_helper: RAILWAY_PUBLIC_DOMAIN is not set — webhook skipped")
         await self._notify(
             event,
-            "هلپر ست شد: @%s — اینلاین مود رو توی BotFather روشن کن (/setinline)"
+            # Edit 39 — a bot cannot message someone who never
+            # started it: the old note never said /start, so every
+            # panel attempt 403ed and silently fell back to text.
+            "هلپر ست شد: @%s — اول ربات رو /start کن، بعد اینلاین مود رو توی BotFather روشن کن (/setinline)"
             % username,
         )
+
+    async def delete_helper_command(self, event):
+        """Edit 39 — ست هلپر حذف (command 20, second form): remove
+        the helper. The webhook is removed FIRST, while the token
+        is still known; a failed removal is logged but the row is
+        still deleted. With no row, the panel falls back to the
+        plain text panel on its own."""
+        helper = get_helper(self.owner_id)
+        if not helper or not helper.get("token"):
+            await self._notify(event, "هلپر تنظیم نشده")
+            return
+        res = _bot_api(helper["token"], "setWebhook", {"url": ""})
+        if not res or not res.get("ok"):
+            log("delete_helper: webhook removal failed (continuing)")
+        delete_helper_row(self.owner_id)
+        await self._notify(event, "هلپر حذف شد — پنل دوباره متنی میاد")
 
     # ----- video to link: تبدیل ویدیو به لینک (command 21) -----
 
@@ -3675,32 +3973,55 @@ class SelfBot:
         expires_at = int(row.get("expires_at") or 0)
         status = row.get("status") or ""
         if status != "active" or expires_at <= int(time.time()):
-            if self.me and not self.expired:
+            if not self.expired:
+                # Edit 39 — the expiry is now WRITTEN BACK: the row
+                # used to stay 'active' forever (nothing ever wrote
+                # another status), so Ali's self-maker list showed a
+                # dead subscription as alive and Ali was never told.
                 self.expired = True
                 try:
-                    await self.turn_off_all_features()
+                    with db(MAIN_DB_PATH) as c:
+                        c.execute(
+                            "UPDATE selfbot_accounts SET status = 'expired' "
+                            "WHERE user_id = ?",
+                            (self.owner_id,),
+                        )
                 except Exception as e:
-                    log("expiry turn-off failed:", e)
-                try:
-                    await self.client.send_message(
-                        "me",
-                        "<b>⏰ اشتراک سلف تموم شد</b> — سلف لاگ اوت شد. برای تمدید، صاحب سلف باید اشتراک رو تمدید کنه.",
-                        parse_mode="html",
-                    )
-                except Exception as e:
-                    log("expiry note failed:", e)
-                try:
-                    await self.client.disconnect()
-                except Exception:
-                    pass
-                self.client = None
-                self.me = None
-                self.handler_registered = False
-                log("subscription expired; waiting for a renewal")
-            else:
-                # Already disconnected (or never connected): stay
-                # expired so the renewal branch below can reconnect.
-                self.expired = True
+                    log("expiry status update failed:", e)
+                # ... and ALI is told too, not just the subscriber:
+                # the child sends him a short note from its own
+                # account before disconnecting.
+                if self.me and self.client:
+                    try:
+                        name = getattr(self.me, "first_name", "") or ""
+                        await self.client.send_message(
+                            OWNER_ID,
+                            "اشتراک سلف %s (%d) تموم شد."
+                            % (name, self.owner_id),
+                        )
+                    except Exception as e:
+                        log("expiry note to Ali failed:", e)
+                if self.me:
+                    try:
+                        await self.turn_off_all_features()
+                    except Exception as e:
+                        log("expiry turn-off failed:", e)
+                    try:
+                        await self.client.send_message(
+                            "me",
+                            "<b>⏰ اشتراک سلف تموم شد</b> — سلف لاگ اوت شد. برای تمدید، صاحب سلف باید اشتراک رو تمدید کنه.",
+                            parse_mode="html",
+                        )
+                    except Exception as e:
+                        log("expiry note failed:", e)
+                    try:
+                        await self.client.disconnect()
+                    except Exception:
+                        pass
+                    self.client = None
+                    self.me = None
+                    self.handler_registered = False
+                    log("subscription expired; waiting for a renewal")
             return
         if self.expired:
             if self.me:
@@ -3718,15 +4039,37 @@ class SelfBot:
             log("subscription renewed; reconnecting")
             if await self.connect_with_session():
                 self.expired = False
+                # Edit 39 — the renewal writes the row back to
+                # 'active' too (it was flipped to 'expired' above).
+                try:
+                    with db(MAIN_DB_PATH) as c:
+                        c.execute(
+                            "UPDATE selfbot_accounts SET status = 'active' "
+                            "WHERE user_id = ?",
+                            (self.owner_id,),
+                        )
+                except Exception as e:
+                    log("renewal status update failed:", e)
                 log("subscription renewed; reconnected with the kept session")
             # else: stay expired and retry on the next poll.
 
     async def run(self):
-        ensure_selfbot_schema()
-        # Edit 38 — the uptime in مشخصات survives a deploy restart:
-        # restore the stored start (or reset it when the self was
-        # really down), once per process start.
-        self.restore_uptime()
+        # Edit 39 — the pre-loop section used to run unwrapped: a
+        # get_me() failure (or any pre-loop error) killed the child
+        # before its first heartbeat, and the supervisor respawned
+        # it into the same crash every 30s — while php -S kept
+        # serving the mini app, so everything looked up. The
+        # heartbeat goes FIRST (connected=False) so a dead child is
+        # at least visible, and a pre-loop failure falls through to
+        # the loop instead of killing the process.
+        try:
+            ensure_selfbot_schema()
+        except Exception as e:
+            log("schema setup failed:", e)
+        try:
+            self.restore_uptime()
+        except Exception as e:
+            log("uptime restore failed:", e)
         # Edit 37 — a subscriber's process records its pid so the
         # supervisor can adopt it (not duplicate it) after a restart.
         # Ali's own process is managed by start.sh and needs none.
@@ -3734,13 +4077,24 @@ class SelfBot:
             _write_pidfile(self.owner_id)
         if not get_api_creds()[0]:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
-        await self.connect_with_session()
-        prune_cache()
-        prune_dl_dir()
+        try:
+            heartbeat(connected=False)
+        except Exception as e:
+            log("pre-connect heartbeat failed:", e)
+        try:
+            await self.connect_with_session()
+        except Exception as e:
+            log("initial connect failed, will retry in the loop:", e)
+        try:
+            prune_cache()
+            prune_dl_dir()
+        except Exception as e:
+            log("prune failed:", e)
         asyncio.create_task(self.clock_loop())
         last_beat = 0
         last_prune = time.time()
         last_supervise = 0
+        last_reconnect_check = 0
         while True:
             now = time.time()
             if now - last_beat >= HEARTBEAT_SECONDS:
@@ -3749,6 +4103,25 @@ class SelfBot:
                 # a logged-out/disconnected one.
                 heartbeat(connected=bool(self.client and self.me))
                 last_beat = now
+            # Edit 39 — the loop NEVER re-checked the connection:
+            # a dropped client left self.me set, so the heartbeat
+            # kept reporting connected=1 for a dead self. Reconnect
+            # when the client drops (at most once every 30s).
+            if self.me and self.client and now - last_reconnect_check >= 30:
+                last_reconnect_check = now
+                try:
+                    if not self.client.is_connected():
+                        log("connection lost — reconnecting")
+                        self.me = None
+                        self.handler_registered = False
+                        try:
+                            await self.client.disconnect()
+                        except Exception:
+                            pass
+                        self.client = None
+                        await self.connect_with_session()
+                except Exception as e:
+                    log("reconnect failed:", e)
             # The ping box asks for a fresh measurement (a request must
             # be answered within ~5s, not at the next 30s heartbeat).
             try:
