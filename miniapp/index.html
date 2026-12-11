@@ -976,7 +976,7 @@
       self_cmd_id: "آیدی — پروفایل و آیدی عددی کسی که روش ریپلای زدی",
       self_cmd_video_note: "تبدیل به ویدیو مسیج — روی یه ویدیو ریپلای کن",
       self_cmd_save: "سیو — پیام ریپلای‌شده می‌ره توی سیو مسیج (با آیدی: به همون آیدی فور می‌شه)",
-      self_cmd_set_helper: "ست هلپر [توکن] — توکن ربات هلپر رو بزن تا پنل از طریق ربات بیاد",
+      self_cmd_set_helper: "ست هلپر [توکن] — توکن ربات هلپر رو بزن تا پنل از طریق ربات بیاد (اول ربات رو /start کن)؛ برای حذف: ست هلپر حذف",
       self_cmd_video_link: "تبدیل ویدیو به لینک — روی یه ویدیو یا فایل ریپلای کن (تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر)",
       backup_title: "بکاپ کامل",
       backup_save: "سیو بکاپ کامل",
@@ -989,7 +989,7 @@
       self_cmd_group_enemy: "دشمن", self_cmd_group_manager: "مدیر",
       self_cmd_group_tools: "ابزار",
       self_own_api: "API خودم رو دارم",
-      self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها",
+      self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها", self_box_helper: "هلپر",
       self_box_sub: "مدت زمان اشتراک", self_sub_unlimited: "نامحدود",
       self_box_ping: "پینگ سلف", self_ping_tap: "برای پینگ جدید بزن",
       self_confirm_q: "مطمئنی سلف لاگ اوت بزنه؟",
@@ -1150,7 +1150,7 @@
       self_cmd_id: "ID — profile and numeric ID of who you replied to",
       self_cmd_video_note: "Convert to video message — reply to a video",
       self_cmd_save: "Save — the replied message goes to Saved Messages (with an ID: forwarded to that ID)",
-      self_cmd_set_helper: "Set helper [token] — set the helper bot token so the panel comes via the bot",
+      self_cmd_set_helper: "Set helper [token] — set the helper bot token so the panel comes via the bot (start the bot first with /start); to remove it: ست هلپر حذف",
       self_cmd_video_link: "Convert video to link — reply to a video or file (500 MB max for subscribers, unlimited for the owner)",
       backup_title: "Full backup",
       backup_save: "Save full backup",
@@ -1163,7 +1163,7 @@
       self_cmd_group_enemy: "Enemy", self_cmd_group_manager: "Manager",
       self_cmd_group_tools: "Tools",
       self_own_api: "I have my own API",
-      self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media",
+      self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media", self_box_helper: "Helper",
       self_box_sub: "Subscription", self_sub_unlimited: "Unlimited",
       self_box_ping: "Self ping", self_ping_tap: "Tap for a new ping",
       self_confirm_q: "Are you sure you want to log the self out?",
@@ -2699,6 +2699,21 @@
       row("enemies", t("self_box_enemies"), sm.enemies.count, sm.enemies.names);
       row("admins", t("self_box_managers"), sm.managers.count, sm.managers.names);
       row("texts", t("self_box_timed"), sm.timed.count, sm.timed.latest ? [sm.timed.latest] : []);
+      // Edit 39 — the per-user helper (only when one is set).
+      if (sm.helper) {
+        var hr = document.createElement("div");
+        hr.className = "self-neon-row";
+        var hb = document.createElement("b");
+        hb.textContent = t("self_box_helper");
+        hr.appendChild(hb);
+        var hv = document.createElement("span");
+        hv.className = "nb-val";
+        var hvb = document.createElement("b");
+        hvb.textContent = sm.helper;
+        hv.appendChild(hvb);
+        hr.appendChild(hv);
+        box.appendChild(hr);
+      }
       host.appendChild(box);
       var sub = document.createElement("div");
       sub.className = "self-neon-box self-sub-box";

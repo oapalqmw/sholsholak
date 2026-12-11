@@ -712,7 +712,11 @@ switch ($action) {
 
     case "self_status":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
-        apiOut(["ok" => true, "active" => selfIsActive($uid)]);
+        // Edit 39 — two different states: the PROCESS is up (a
+        // fresh heartbeat) vs the self is actually LOGGED IN
+        // (session + connected + fresh beat). A process that is up
+        // but logged out is ready for a fresh login, not "down".
+        apiOut(["ok" => true, "active" => selfIsActive($uid), "process_up" => selfbotProcessUp()]);
 
     case "self_send_code":
         // Edit 27 — start the Telethon login: store the phone, the
@@ -720,7 +724,7 @@ switch ($action) {
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $prefix = trim((string)($input["prefix"] ?? "+98"));
         if ($prefix === "" || $prefix[0] !== "+") $prefix = "+98";
-        $r = selfSendCode((string)($input["phone"] ?? ""), $prefix);
+        $r = selfSendCode((string)($input["phone"] ?? ""), $prefix, $uid);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا.", "need_api" => !empty($r["need_api"])], 400);
         apiOut(["ok" => true, "phone" => $r["phone"]]);
 
