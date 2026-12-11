@@ -3781,6 +3781,32 @@ function selfSummary($uid)
     }
     return $out;
 }
+// Edit 41 — re-fetch the self account's CURRENT name/username
+// from Telegram (getChat via the main bot) and write the fresh
+// values into the selfbot_accounts row, so the mini-app refresh
+// shows a rename instead of the initData name frozen at open
+// time. A user the bot has never met keeps the stored row (and
+// the initData name the client already has).
+function selfRefreshProfile($uid)
+{
+    $row = selfAccountRow($uid);
+    $first = (string)($row["first_name"] ?? "");
+    $last = "";
+    $username = (string)($row["username"] ?? "");
+    $chat = bot("getChat", ["chat_id" => (int)$uid]);
+    $res = is_array($chat) ? ($chat["result"] ?? null) : null;
+    if (is_array($res)) {
+        $first = (string)($res["first_name"] ?? $first);
+        $last = (string)($res["last_name"] ?? "");
+        $username = (string)($res["username"] ?? $username);
+        try {
+            global $db;
+            $db->prepare("UPDATE selfbot_accounts SET first_name = ?, username = ? WHERE user_id = ?")->execute([$first, $username, (int)$uid]);
+        } catch (Exception $e) {
+        }
+    }
+    return ["id" => (int)$uid, "user_id" => (int)$uid, "first_name" => $first, "last_name" => $last, "username" => $username];
+}
 function selfPingRequest()
 {
     $db = selfDb();
@@ -3800,21 +3826,25 @@ function selfPingRequest()
         "at" => ($at === false || $at === null) ? 0 : (int)$at,
     ];
 }
-// Edit 37 — the control page (کنترل گزینه‌ها): the six on/off
+// Edit 37 — the control page (کنترل گزینه‌ها): the on/off
 // options, stored in the self-bot's selfbot_state table. The
 // Python process reads these flags live (the clock tick restores
 // the name/bio when a flag it reads is off), so flipping one here
-// takes effect within a minute.
+// takes effect within a minute. Edit 41 — two new toggles:
+// video_link_on (command 21) and helper_on (summon the helper
+// for پنل, or use the text panel instead).
 function selfToggleKeys()
 {
-    return ["clock_on", "font_clock_on", "bio_clock_on", "font_bio_clock_on", "recent_on", "downloader_on"];
+    return ["clock_on", "font_clock_on", "bio_clock_on", "font_bio_clock_on", "recent_on", "downloader_on", "video_link_on", "helper_on"];
 }
 function selfToggles()
 {
     $db = selfDb();
     $out = [];
     foreach (selfToggleKeys() as $k) {
-        $out[$k] = false;
+        // Edit 41 — the two new toggles default ON (the commands
+        // work today; a missing row must not turn them off).
+        $out[$k] = in_array($k, ["video_link_on", "helper_on"], true);
     }
     try {
         $rows = $db->query("SELECT key, value FROM selfbot_state")->fetchAll(PDO::FETCH_ASSOC);
@@ -3844,6 +3874,24 @@ function selfSetToggle($key, $on)
         }
         if ($on && $key === "bio_clock_on") {
             $db->prepare("DELETE FROM selfbot_state WHERE key IN ('bio_clock_base', 'bio_clock_last')")->execute();
+        }
+        // Edit 41 — the font and the clock are LINKED (same as the
+        // Python command handlers): a font cannot be on without
+        // its clock, and turning a clock off turns its font off
+        // too — so the toggles can never show "font on, clock off".
+        if ($key === "font_clock_on" && $on) {
+            $db->prepare("DELETE FROM selfbot_state WHERE key = 'clock_base_name'")->execute();
+            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('clock_on', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")->execute();
+        }
+        if ($key === "clock_on" && !$on) {
+            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('font_clock_on', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")->execute();
+        }
+        if ($key === "font_bio_clock_on" && $on) {
+            $db->prepare("DELETE FROM selfbot_state WHERE key IN ('bio_clock_base', 'bio_clock_last')")->execute();
+            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('bio_clock_on', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")->execute();
+        }
+        if ($key === "bio_clock_on" && !$on) {
+            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('font_bio_clock_on', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")->execute();
         }
         $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")->execute([$key, $on ? "1" : "0"]);
         return true;

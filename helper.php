@@ -1,7 +1,7 @@
 <?php
 /*
 ====================
-TEROR HELPER BOT WEBHOOK (Edit 40)
+TEROR HELPER BOT WEBHOOK (Edit 41)
 ====================
 
 Standalone webhook endpoint for the HELPER bot (command 20,
@@ -20,28 +20,33 @@ updates to this URL, and every Bot API call below uses the stored
 helper token via botWithToken() — the main bot's TOKEN is never
 used here. The token is never echoed, logged or returned.
 
-Edit 40 — the helper is INLINE-ONLY now. The پنل command no
-longer sends anything through the helper (a bot sending to a
-user id always lands in the bot's own PV with that user, so it
-could never deliver the panel into Saved Messages or any other
-chat — the panel comes from the SELF, in the same chat, short +
-buttons). This endpoint only answers:
+Edit 41 — the helper is SUMMONED by the پنل command: the self
+inline-queries this bot and clicks the panel result into the chat
+where پنل was typed, so the panel arrives as the BOT's message
+(gradient + working buttons) right there. Edit 40's self-sent
+panel never rendered its buttons: a user account cannot send
+inline buttons at all (Telethon docs: "You must sign in as a bot
+in order to add inline buttons"). This endpoint answers:
   (a) inline_query  -> answerInlineQuery with ONE article holding
-      the SHORT panel, so "@helperbot پنل" anywhere shows the
-      panel and it can be inserted into any chat.
-  (b) callback_query "hp:<n>" (n = 1..21) -> editMessageText to
-      that command's guide text, with ONLY a back button.
-  (c) callback_query "hp:menu" -> edit back to the short panel +
-      the full command keyboard.
+      the command MENU as text, so "@helperbot پنل" anywhere (and
+      the self's summon) shows the panel and it can be inserted
+      into any chat. The panel carries ONE button only — راهنما —
+      styled BLUE (Bot API 9.4 inline-button "style": "primary").
+      No other options are in the helper bot for now (test phase).
+  (b) callback_query "hp:guide" -> editMessageText to the full
+      guide (split if >4000 chars), with ONLY a back button.
+  (c) callback_query "hp:menu" -> edit back to the menu text +
+      the راهنما button.
   Every callback is answered (answerCallbackQuery) so the button
   stops spinning. All other updates are ignored.
 
 DUPLICATION NOTE: HELPER_PANEL_TEXT mirrors selfbot/main.py
-PANEL_TEXT and helperGuideMap() mirrors GUIDE_MAP (single
-source of truth is the Python panel). If the commands change,
-this map must be updated too — the two texts must stay in the
-same order (21 commands, ست هلپر is 20, تبدیل ویدیو به لینک
-is 21).
+COMMANDS_TEXT and helperGuideText() mirrors GUIDE_TEXT_1 +
+GUIDE_TEXT_2 (single source of truth is the Python side). If the
+commands change, this file must be updated too — the two texts
+must stay in the same order (21 commands, ست هلپر is 20, تبدیل
+ویدیو به لینک is 21). Neither text ends with a separator line
+(Edit 41 — the last line is the last command, never dashes).
 */
 
 error_reporting(E_ALL);
@@ -86,70 +91,96 @@ if ($helperToken === null) {
 }
 
 define("HELPER_SEP", "--------------------");
-// Edit 40 — the panel is a SHORT styled message (the same
-// PANEL_TEXT as the self's): just "پنل باز شد" + the buttons.
-// The full command list is the GUIDE, not the panel.
+// Edit 41 — the panel is the command MENU as text (the copyable
+// commands, like COMMANDS_TEXT) with a SINGLE button underneath:
+// راهنما, styled blue ("primary"). No other buttons for now.
 define("HELPER_PANEL_TEXT",
-    "<b>⚡ پنل باز شد</b>\n"
-    . HELPER_SEP . "\n👇 <b>دستور رو انتخاب کن:</b>"
+    "<b>دستورات سلف اتکر:</b>\n\n"
+    . HELPER_SEP . "\n<b>دستور اول =</b> <code>پنل</code>\n"
+    . HELPER_SEP . "\n<b>دستور دوم =</b> <code>راهنما</code>\n"
+    . HELPER_SEP . "\n<b>دستور سوم =</b> <code>پینگ</code>\n"
+    . HELPER_SEP . "\n<b>دستور چهارم =</b> <code>نصب اتکرها</code> <b>[N]</b>\n"
+    . HELPER_SEP . "\n<b>دستور پنجم =</b> <code>ساعت روشن</code> <b>/</b> <code>ساعت خاموش</code>\n"
+    . "<b>بخش دوم =</b> <code>فونت ساعت روشن</code> <b>/</b> <code>فونت ساعت خاموش</code>\n"
+    . HELPER_SEP . "\n<b>دستور ششم =</b> <code>ساعت بیو روشن</code> <b>/</b> <code>ساعت بیو خاموش</code>\n"
+    . "<b>بخش دوم =</b> <code>فونت ساعت بیو روشن</code> <b>/</b> <code>فونت ساعت بیو خاموش</code>\n"
+    . HELPER_SEP . "\n<b>دستور هفتم =</b> <code>ریسنت روشن</code> <b>/</b> <code>ریسنت خاموش</code>\n"
+    . HELPER_SEP . "\n<b>دستور هشتم =</b> <code>دانلود</code> <b>[لینک]</b>\n"
+    . HELPER_SEP . "\n<b>دستور نهم =</b> <code>اسپم</code> <b>[سرعتی] [N] [متن]</b>\n"
+    . HELPER_SEP . "\n<b>دستور دهم =</b> <code>تنظیم دشمن</code> <b>/</b> <code>حذف دشمن</code>\n"
+    . "<b>بخش دوم =</b> <code>لیست دشمنان</code> <b>/</b> <code>پاکسازی دشمنان</code>\n"
+    . HELPER_SEP . "\n<b>دستور یازدهم =</b> <code>آپدیت</code> <b>[@یوزرنیم]</b>\n"
+    . HELPER_SEP . "\n<b>دستور دوازدهم =</b> <code>ساخت استیکر</code>\n"
+    . HELPER_SEP . "\n<b>دستور سیزدهم =</b> <code>تبدیل به گیف</code>\n"
+    . HELPER_SEP . "\n<b>دستور چهاردهم =</b> <code>تنظیم مدیر</code> <b>/</b> <code>حذف مدیر</code>\n"
+    . "<b>بخش دوم =</b> <code>لیست مدیران</code> <b>/</b> <code>پاکسازی مدیران</code>\n"
+    . HELPER_SEP . "\n<b>دستور پانزدهم =</b> <code>دانلودر روشن</code> <b>/</b> <code>دانلودر خاموش</code>\n"
+    . HELPER_SEP . "\n<b>دستور شانزدهم =</b> <code>مشخصات</code>\n"
+    . HELPER_SEP . "\n<b>دستور هفدهم =</b> <code>آیدی</code>\n"
+    . HELPER_SEP . "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
+    . HELPER_SEP . "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
+    . HELPER_SEP . "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
+    . HELPER_SEP . "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
 );
 
-// Short but complete guide sections, mirroring GUIDE_TEXT.
-function helperGuideMap()
+// The full guide (both parts, mirroring GUIDE_TEXT_1 +
+// GUIDE_TEXT_2). Shown when the راهنما button is tapped.
+function helperGuideText()
 {
-    return [
-        1 => "<b>۱. پنل</b>\n<code>پنل</code> — لیست دستورات رو نشون می‌ده (همین پنل).",
-        2 => "<b>۲. راهنما</b>\n<code>راهنما</code> — همین توضیحات رو نشون می‌ده.",
-        3 => "<b>۳. پینگ</b>\n<code>پینگ</code> — پینگ سلف رو به میلی‌ثانیه نشون می‌ده.",
-        4 => "<b>۴. نصب اتکرها</b>\n<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.",
-        5 => "<b>۵. ساعت</b>\n<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
-        6 => "<b>۶. ساعت بیو</b>\n<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
-        7 => "<b>۷. ریسنت</b>\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فایل‌های بزرگ‌تر از ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.",
-        8 => "<b>۸. دانلود</b>\n<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). مثال: <code>دانلود https://t.me/chan/123</code>",
-        9 => "<b>۹. اسپم</b>\n<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.",
-        10 => "<b>۱۰. دشمن</b>\n<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.",
-        11 => "<b>۱۱. آپدیت</b>\n<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.",
-        12 => "<b>۱۲. ساخت استیکر</b>\n<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.",
-        13 => "<b>۱۳. تبدیل به گیف</b>\n<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.",
-        14 => "<b>۱۴. مدیر</b>\n<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۸ تا ۱۰، ۱۲ و ۱۳ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.",
-        15 => "<b>۱۵. دانلودر</b>\n<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — اینستا و تیکتاک و شورت ویدیوهای یوتیوب (فقط شورت، نه ویدیوهای معمولی یوتیوب). وقتی روشنه، هرجا لینک این سه‌تا فرستاده بشه، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.",
-        16 => "<b>۱۶. مشخصات</b>\n<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).",
-        17 => "<b>۱۷. آیدی</b>\n<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.",
-        18 => "<b>۱۸. تبدیل به ویدیو مسیج</b>\n<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.",
-        19 => "<b>۱۹. سیو</b>\n<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه. اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.",
-        20 => "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن — /setinline). خود دستور <code>پنل</code> همون‌جا که می‌زنیش، از طرف سلف با منوی دکمه‌ای میاد. برای حذف هلپر (و وب‌هوکش): <code>ست هلپر حذف</code>.",
-        21 => "<b>۲۱. تبدیل ویدیو به لینک</b>\n<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ لینکش رو می‌گیری. تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر.",
-    ];
+    return "<b>راهنمای سلف اتکر:</b>\n\n"
+        . "<b>۱. پنل</b>\n"
+        . "<code>پنل</code> — لیست دستورات رو نشون می‌ده (همین پنل).\n\n"
+        . "<b>۲. راهنما</b>\n"
+        . "<code>راهنما</code> — همین توضیحات رو نشون می‌ده.\n\n"
+        . "<b>۳. پینگ</b>\n"
+        . "<code>پینگ</code> — پینگ سلف رو به میلی‌ثانیه نشون می‌ده.\n\n"
+        . "<b>۴. نصب اتکرها</b>\n"
+        . "<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.\n\n"
+        . "<b>۵. ساعت</b>\n"
+        . "<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n"
+        . "<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
+        . "<b>۶. ساعت بیو</b>\n"
+        . "<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n"
+        . "<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.\n\n"
+        . "<b>۷. ریسنت</b>\n"
+        . "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فقط پیام‌های تایم‌دار موقع رسیدن هم جدا سیو می‌شن (چون زود ناپدید می‌شن)؛ بقیه فقط وقتی حذف بشن سیو می‌شن. اگه ویدیو مسیج سیو شد، مشخصاتش زیرش ریپلای می‌شه. فایل‌های بزرگ‌تر از ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.\n\n"
+        . "<b>۸. دانلود</b>\n"
+        . "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). اگه آهنگ بود، اسم و اسم خواننده و کاورش مثل اصل حفظ می‌شه. مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
+        . "<b>۹. اسپم</b>\n"
+        . "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. دستور پاک می‌شه و پیام موفقیت نمیاد — خود اسپم معلومه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.\n\n"
+        . "<b>۱۰. دشمن</b>\n"
+        . "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ دشمن وارد لیست دشمنای سلف می‌شه (نه دشمنان اتکر) و سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. دستور پاک می‌شه و پیام موفقیتش می‌ره توی سیو مسیج. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.\n\n"
+        . "<b>۱۱. آپدیت</b>\n"
+        . "<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.\n\n"
+        . "<b>۱۲. ساخت استیکر</b>\n"
+        . "<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.\n\n"
+        . "<b>۱۳. تبدیل به گیف</b>\n"
+        . "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.\n\n"
+        . "<b>۱۴. مدیر</b>\n"
+        . "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۸ تا ۱۰، ۱۲ و ۱۳ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.\n\n"
+        . "<b>۱۵. دانلودر</b>\n"
+        . "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — اینستا و تیکتاک و شورت ویدیوهای یوتیوب (فقط شورت، نه ویدیوهای معمولی یوتیوب). وقتی روشنه، هرجا لینک این سه‌تا فرستاده بشه (توی هر چت یا پیوی)، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.\n\n"
+        . "<b>۱۶. مشخصات</b>\n"
+        . "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).\n\n"
+        . "<b>۱۷. آیدی</b>\n"
+        . "<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.\n\n"
+        . "<b>۱۸. تبدیل به ویدیو مسیج</b>\n"
+        . "<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.\n\n"
+        . "<b>۱۹. سیو</b>\n"
+        . "<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.\n\n"
+        . "<b>۲۰. ست هلپر</b>\n"
+        . "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر برای پنله: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی؛ اینلاین مودش باید توی BotFather روشن باشه (/setinline). /start لازم نیست. خود دستور <code>پنل</code> هلپر رو همون‌جا که می‌زنیش احضار می‌کنه و پنل ربات همونجا میاد (اگه هلپر ست نباشه یا احضار نشه، پنل متنی میاد). برای حذف هلپر (و وب‌هوکش): <code>ست هلپر حذف</code>.\n\n"
+        . "<b>۲۱. تبدیل ویدیو به لینک</b>\n"
+        . "<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (قابل استفاده توی AMD). برای سابسکرایبرها تا ۵۰۰ مگابایت، برای اونر اصلی بدون محدودیت. لینک ۷ روز اعتبار داره.";
 }
-function helperCommandNames()
+function helperGuideButton()
 {
-    return [
-        1 => "پنل", 2 => "راهنما", 3 => "پینگ", 4 => "نصب اتکرها",
-        5 => "ساعت", 6 => "ساعت بیو", 7 => "ریسنت", 8 => "دانلود",
-        9 => "اسپم", 10 => "دشمن", 11 => "آپدیت", 12 => "ساخت استیکر",
-        13 => "تبدیل به گیف", 14 => "مدیر", 15 => "دانلودر",
-        16 => "مشخصات", 17 => "آیدی", 18 => "تبدیل به ویدیو مسیج",
-        19 => "سیو", 20 => "ست هلپر", 21 => "تبدیل ویدیو به لینک",
-    ];
-}
-function helperMenuKeyboard()
-{
-    // Edit 40 — 3 per row with plain command labels, matching
-    // the self's panel keyboard.
-    $names = helperCommandNames();
-    $rows = [];
-    $row = [];
-    foreach ($names as $n => $name) {
-        $row[] = ["text" => $name, "callback_data" => "hp:" . $n];
-        if (count($row) === 3) {
-            $rows[] = $row;
-            $row = [];
-        }
-    }
-    if ($row) {
-        $rows[] = $row;
-    }
-    return ["inline_keyboard" => $rows];
+    // Edit 41 — the ONLY button in the helper bot's panel (test
+    // phase): راهنما, styled BLUE — Bot API 9.4 inline-button
+    // "style": "primary".
+    return ["inline_keyboard" => [[
+        ["text" => "راهنما", "callback_data" => "hp:guide", "style" => "primary"],
+    ]]];
 }
 function helperBackKeyboard()
 {
@@ -159,8 +190,8 @@ function helperSplitText($text, $limit = 4000)
 {
     // Split a long message on newline boundaries into <= $limit
     // char chunks (Edit 40 — the guide must never exceed
-    // Telegram's 4,096-char editMessageText limit; the current
-    // sections are all < 500 chars, so this is defensive).
+    // Telegram's 4,096-char editMessageText limit; the full guide
+    // is ~4,300 chars, so it always splits into two).
     if (mb_strlen($text, "UTF-8") <= $limit) {
         return [$text];
     }
@@ -197,18 +228,18 @@ if (is_array($update["inline_query"] ?? null)) {
                     "message_text" => HELPER_PANEL_TEXT,
                     "parse_mode" => "HTML",
                 ],
-                "reply_markup" => helperMenuKeyboard(),
+                "reply_markup" => helperGuideButton(),
             ],
         ], JSON_UNESCAPED_UNICODE),
     ]);
     exit;
 }
 
-// (b/c) callback_query -> a guide section, or back to the menu.
+// (b/c) callback_query -> the guide, or back to the menu.
 if (is_array($update["callback_query"] ?? null)) {
     $cb = $update["callback_query"];
     $data = (string)($cb["data"] ?? "");
-    if ($data === "hp:menu" || preg_match("/^hp:(\d+)$/", $data, $m)) {
+    if ($data === "hp:guide" || $data === "hp:menu") {
         botWithToken($helperToken, "answerCallbackQuery", [
             "callback_query_id" => $cb["id"] ?? "",
         ]);
@@ -218,23 +249,19 @@ if (is_array($update["callback_query"] ?? null)) {
         if ($chatId && $msgId) {
             if ($data === "hp:menu") {
                 $text = HELPER_PANEL_TEXT;
-                $kb = helperMenuKeyboard();
+                $kb = helperGuideButton();
+                $chunks = [$text];
             } else {
-                $n = (int)$m[1];
-                $guide = helperGuideMap();
-                if (!isset($guide[$n])) {
-                    exit;
-                }
-                $text = $guide[$n];
+                $text = helperGuideText();
                 $kb = helperBackKeyboard();
+                $chunks = helperSplitText($text);
             }
-            // Edit 40 — the callback edit REPLACES the keyboard:
-            // a guide view has ONLY the back button, never the
-            // full menu. A >4000-char text is split: the first
-            // chunk edits this message, the rest follow as plain
-            // messages (the guide sections are all short today,
-            // so this is defensive).
-            $chunks = helperSplitText($text);
+            // The callback edit REPLACES the keyboard: a guide view
+            // has ONLY the back button, never the menu (Edit 40
+            // fixed the screenshot-3 bug where the guide showed
+            // with the full menu keyboard). A >4000-char text is
+            // split: the first chunk edits this message, the rest
+            // follow as plain messages.
             botWithToken($helperToken, "editMessageText", [
                 "chat_id" => $chatId,
                 "message_id" => $msgId,

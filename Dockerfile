@@ -10,9 +10,11 @@ RUN docker-php-ext-install pdo_sqlite mbstring curl
 # Telethon (MTProto user client for the self attacker) + Pillow (the
 # self attacker converts photos to stickers/GIFs, Edit 31). `requests`
 # is for the gfwdev Shorts API (Edit 38 — plain urllib truncates that
-# host's response behind some proxies; requests does not). One
-# purpose-built container, so --break-system-packages is fine here.
-RUN pip3 install --break-system-packages --no-cache-dir telethon pillow yt-dlp requests
+# host's response behind some proxies; requests does not). `curl-cffi`
+# is for yt-dlp's Chrome impersonation (Edit 41 — the downloader bot's
+# structure). One purpose-built container, so --break-system-packages
+# is fine here.
+RUN pip3 install --break-system-packages --no-cache-dir telethon pillow yt-dlp requests curl-cffi
 
 WORKDIR /app
 
