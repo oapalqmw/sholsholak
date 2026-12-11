@@ -1,0 +1,1255 @@
+#!/usr/bin/env python3
+"""Helper bot (هلپر) — Python long-polling process (Edit 45).
+
+Replaces helper.php (deleted): the helper bot now runs in Python,
+in the same Railway container as the self-bot, as ONE process that
+long-polls getUpdates for EVERY set helper token (Ali's + each
+subscriber's). No webhook, no public port, no ?uid= routing.
+
+Why: every self-bot's helper is Python; one language with the
+self-bot, shared DB/state code instead of the same logic in PHP
+and Python, and the DDL no longer lives in 3 places. Edit 44
+(the inline_message_id callback fix, راهنما last, varied colors)
+is preserved from day one — the panel is sent via inline mode,
+so every tap's callback carries inline_message_id and NO message
+object, and edits must use it.
+
+How it works:
+- start.sh runs this next to selfbot/main.py, in the same
+  background restart loop. It needs DB_PATH (the main db) only —
+  no Telethon, no API ID/Hash.
+- The supervisor task re-reads the self_helper rows every ~30s
+  (main db + every selfbot_<uid>.db on disk; subscribers only
+  while their subscription is active, the same gate as PHP
+  selfDbFor) and starts/stops one asyncio poll task per token.
+- On taking over a token it verifies with getMe and clears that
+  token's webhook (setWebhook url "") so Telegram stops
+  delivering to the old PHP endpoint. ست هلپر (in the self) now
+  only validates + stores the row — it no longer sets a webhook.
+- Each poll task long-polls getUpdates (timeout ~30s, so taps
+  arrive promptly — the helper feels as fast as the webhook did)
+  and handles inline_query + callback_query exactly like
+  helper.php did: owner-only panel article, access control,
+  hm:/ht:/hs:/ha:/he:/hg:/hi: routing, page rendering, toggles
+  (with the font/clock linkage, ported from PHP selfSetToggle),
+  spam state machine writes into helper_panel_state /
+  helper_actions. The SELF still consumes helper_actions
+  (helper_action_loop, every 2s) and still captures replies to
+  the panel message — this process never touches those paths.
+- Idempotency: the per-token update offset is persisted in the
+  main db (helper_poll_offsets), and every processed update_id
+  is recorded in helper_seen_updates — a redelivered update is
+  skipped, so a duplicated callback can never flip a toggle
+  twice or double-start spam.
+- The token is never logged. Bot API calls go through bot_api()
+  (requests first, urllib fallback — the same style as the
+  self's _helper_bot_api); the token — and the URL carrying it —
+  is never printed.
+
+Run: python3 selfbot/helper.py (DB_PATH env, default /data/attack.db).
+"""
+
+import asyncio
+import html
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import main as M  # noqa: E402  (reuse: state/action/toggle/guide/DB code)
+
+try:
+    import requests  # noqa: E402
+except ImportError:  # the Docker image installs it; urllib is the fallback
+    requests = None
+
+LOG_TAG = "[helper]"
+# Long-polling: Telegram holds getUpdates up to this long; the HTTP
+# call gets a few seconds more so the server, not our timeout, ends it.
+LONG_POLL_TIMEOUT = 30
+API_TIMEOUT = 15
+# How often the supervisor re-reads the self_helper rows.
+RESCAN_SECONDS = 30
+# Processed update_ids are kept this long (they only matter for the
+# redelivery window after a restart or a lost offset).
+SEEN_PRUNE_SECONDS = 24 * 3600
+# Backoff after a failed getUpdates round (network) / a rejected
+# token (401/403 — revoked or bad token).
+POLL_ERROR_SLEEP = 2
+TOKEN_ERROR_SLEEP = 300
+
+# The 8 control toggles (same keys as PHP selfToggleKeys).
+TOGGLE_KEYS = (
+    "clock_on", "font_clock_on", "bio_clock_on", "font_bio_clock_on",
+    "recent_on", "downloader_on", "video_link_on", "helper_on",
+)
+# Pages that open an "awaiting a reply" prompt (the self captures
+# the reply to the panel message).
+_AWAITING_PAGES = {
+    "download": "download_link", "update": "update_user",
+    "sticker": "media_sticker", "gif": "media_gif",
+    "videonote": "media_videonote", "videolink": "media_videolink",
+    "save": "save_link",
+}
+_KNOWN_PAGES = (
+    "menu", "profile", "recent", "downloader", "spam", "enemy",
+    "manager", "ping", "install", "download", "update", "sticker",
+    "gif", "videonote", "save", "videolink", "specs", "id", "sethelper",
+)
+_TOGGLE_PAGES = {
+    "clock_on": "profile", "font_clock_on": "profile",
+    "bio_clock_on": "profile", "font_bio_clock_on": "profile",
+    "recent_on": "recent", "downloader_on": "downloader",
+    "video_link_on": "videolink",
+}
+
+# The panel text: the message says «پنل باز شد» and the menu IS
+# the buttons (same as PHP HELPER_MENU_TEXT).
+MENU_TEXT = "<b>⚡ پنل باز شد</b>"
+
+
+def log(*a):
+    print(LOG_TAG, *a, flush=True)
+
+
+def bot_api(token, method, data, timeout=API_TIMEOUT):
+    """One Bot API call as a helper bot (POST JSON). Returns the
+    parsed payload dict, or None on any failure. The token — and
+    the URL carrying it — is NEVER logged. Module-level so tests
+    can monkeypatch it (like main._helper_bot_api)."""
+    url = "https://api.telegram.org/bot%s/%s" % (token, method)
+    try:
+        if requests is not None:
+            r = requests.post(url, json=data or {}, timeout=timeout)
+            return r.json()
+        body = json.dumps(data or {}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as e:
+        log("helper api %s failed: %s" % (method, e.__class__.__name__))
+        return None
+
+
+# ---------- poll state (main db): offsets + seen update_ids ----------
+
+def ensure_poll_tables(path=None):
+    """The Edit 45 poll tables (main db only): one offset per helper
+    bot, and the update_ids already processed (dedupe)."""
+    with M.db(path) as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS helper_poll_offsets"
+            "(bot_id INTEGER PRIMARY KEY, offset INTEGER DEFAULT 0, "
+            "updated_at INTEGER DEFAULT 0)"
+        )
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS helper_seen_updates"
+            "(bot_id INTEGER NOT NULL, update_id INTEGER NOT NULL, "
+            "processed_at INTEGER DEFAULT 0, "
+            "PRIMARY KEY(bot_id, update_id))"
+        )
+
+
+def get_offset(key, path=None):
+    """The persisted getUpdates offset for one helper bot (0 = none)."""
+    try:
+        ensure_poll_tables(path)
+        with M.db(path) as c:
+            r = c.execute(
+                "SELECT offset FROM helper_poll_offsets WHERE bot_id = ?",
+                (int(key),),
+            ).fetchone()
+            return int(r[0]) if r else 0
+    except Exception as e:
+        log("poll offset read failed:", e)
+        return 0
+
+
+def set_offset(key, offset, path=None):
+    """Persist the getUpdates offset for one helper bot."""
+    try:
+        ensure_poll_tables(path)
+        with M.db(path) as c:
+            c.execute(
+                "INSERT INTO helper_poll_offsets (bot_id, offset, updated_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(bot_id) DO UPDATE SET "
+                "offset = excluded.offset, updated_at = excluded.updated_at",
+                (int(key), int(offset), int(time.time())),
+            )
+    except Exception as e:
+        log("poll offset write failed:", e)
+
+
+def mark_seen(key, update_id, path=None):
+    """Record one update_id as processed. Returns True when it is
+    NEW (not seen before), False when it was already recorded —
+    the caller skips already-seen updates, so a redelivery can
+    never flip a toggle twice or double-start spam."""
+    try:
+        ensure_poll_tables(path)
+        with M.db(path) as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO helper_seen_updates "
+                "(bot_id, update_id, processed_at) VALUES (?, ?, ?)",
+                (int(key), int(update_id), int(time.time())),
+            )
+            return cur.rowcount == 1
+    except Exception as e:
+        log("poll seen write failed:", e)
+        return True
+
+
+def prune_seen(key, path=None):
+    """Drop processed update_ids older than a day (they only matter
+    for the redelivery window)."""
+    try:
+        ensure_poll_tables(path)
+        with M.db(path) as c:
+            c.execute(
+                "DELETE FROM helper_seen_updates WHERE bot_id = ? "
+                "AND processed_at < ?",
+                (int(key), int(time.time()) - SEEN_PRUNE_SECONDS),
+            )
+    except Exception as e:
+        log("poll seen prune failed:", e)
+
+
+# ---------- helper discovery (self_helper rows, all users) ----------
+
+def _read_helper_rows(db_path):
+    """The self_helper rows in one db file (empty list when the
+    table is missing — a fresh db). Never raises."""
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        with conn:
+            rows = conn.execute(
+                "SELECT user_id, token, bot_id, username, set_at "
+                "FROM self_helper"
+            ).fetchall()
+            return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def _is_subscriber_active(uid):
+    """Ali is always served; a subscriber only while their
+    subscription is active (the same gate as PHP selfDbFor)."""
+    if int(uid) == M.OWNER_ID:
+        return True
+    row = M.get_account_row(uid)
+    return bool(row and (row.get("status") or "") == "active")
+
+
+def discover_helpers(main_db=None):
+    """All set helper rows: the main db + every selfbot_<uid>.db on
+    disk. Returns {user_id: row} with the db path each row came
+    from (the panel state/actions/toggles live in THAT db).
+    Rows in a subscriber db only count for the uid the file is
+    named for; the main db's rows count as-is."""
+    main_db = main_db or M.DB_PATH
+    out = {}
+    for row in _read_helper_rows(main_db):
+        try:
+            uid = int(row["user_id"])
+        except (TypeError, ValueError):
+            continue
+        if not (row.get("token") or ""):
+            continue
+        out[uid] = dict(row, db_path=main_db)
+    db_dir = os.path.dirname(os.path.abspath(main_db))
+    try:
+        names = sorted(os.listdir(db_dir))
+    except Exception:
+        names = []
+    for name in names:
+        m = re.match(r"^selfbot_(\d+)\.db$", name)
+        if not m:
+            continue
+        uid = int(m.group(1))
+        if uid in out:
+            continue
+        if not _is_subscriber_active(uid):
+            continue
+        path = os.path.join(db_dir, name)
+        for row in _read_helper_rows(path):
+            try:
+                row_uid = int(row["user_id"])
+            except (TypeError, ValueError):
+                continue
+            if row_uid != uid or not (row.get("token") or ""):
+                continue
+            out[uid] = dict(row, db_path=path)
+    return out
+
+
+# ---------- toggles (port of PHP selfSetToggle, incl. linkage) ----------
+
+def get_toggles(uid, path=None):
+    """The 8 toggle states for one user, read from THEIR db.
+    Same defaults as PHP selfToggles (video_link_on/helper_on on)."""
+    out = {k: k in ("video_link_on", "helper_on") for k in TOGGLE_KEYS}
+    try:
+        with M.db(path) as c:
+            for r in c.execute("SELECT key, value FROM selfbot_state").fetchall():
+                if r[0] in out:
+                    out[r[0]] = (str(r[1]) == "1")
+    except Exception:
+        pass
+    return out
+
+
+def set_toggle(uid, key, on, path=None):
+    """Flip one toggle for one user — a faithful port of PHP
+    selfSetToggle (Edit 41 linkage, same as the Python command
+    handlers): a font cannot be on without its clock, and turning
+    a clock off turns its font off too. Turning a clock on drops
+    the stored base name/bio, so the tick recomputes the base from
+    the current name/bio instead of restoring a stale one.
+    Returns False for an unknown key, True otherwise."""
+    if key not in TOGGLE_KEYS:
+        return False
+    try:
+        with M.db(path) as c:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS selfbot_state"
+                "(key TEXT PRIMARY KEY, value TEXT)"
+            )
+
+            def _set(k, v):
+                c.execute(
+                    "INSERT INTO selfbot_state (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, "1" if v else "0"),
+                )
+
+            def _del(*keys):
+                for k in keys:
+                    c.execute("DELETE FROM selfbot_state WHERE key = ?", (k,))
+
+            if on and key == "clock_on":
+                _del("clock_base_name")
+            if on and key == "bio_clock_on":
+                _del("bio_clock_base", "bio_clock_last")
+            if key == "font_clock_on" and on:
+                _del("clock_base_name")
+                _set("clock_on", True)
+            if key == "clock_on" and not on:
+                _set("font_clock_on", False)
+            if key == "font_bio_clock_on" and on:
+                _del("bio_clock_base", "bio_clock_last")
+                _set("bio_clock_on", True)
+            if key == "bio_clock_on" and not on:
+                _set("font_bio_clock_on", False)
+            _set(key, on)
+        return True
+    except Exception as e:
+        log("set_toggle failed:", e)
+        return False
+
+
+# ---------- buttons / keyboards (port of helper.php) ----------
+
+def btn(text, data, style=None):
+    """One inline button (Bot API 9.4 inline-button "style":
+    "primary" = blue, "success" = green, "danger" = red)."""
+    b = {"text": text, "callback_data": data}
+    if style is not None:
+        b["style"] = style
+    return b
+
+
+def main_menu_keyboard():
+    """The MAIN MENU (exact layout — Edit 44): پروفایل FIRST,
+    راهنما LAST. Styles — Ali's exact mapping (Bot API 9.4
+    only): پروفایل primary; ریسنت/دانلودر + مشخصات success;
+    دشمن/اسپم/آیدی/مدیر/نصب اتکرها/پینگ danger; everything else
+    primary."""
+    return [
+        [btn("پروفایل", "hm:profile", "primary")],
+        [btn("دانلودر", "hm:downloader", "success"), btn("ریسنت", "hm:recent", "success")],
+        [btn("اسپم", "hm:spam", "danger"), btn("دشمن", "hm:enemy", "danger")],
+        [btn("پینگ", "hm:ping", "danger"), btn("مشخصات", "hm:specs", "success"), btn("آیدی", "hm:id", "danger")],
+        [btn("نصب اتکرها", "hm:install", "danger"), btn("مدیر", "hm:manager", "danger")],
+        [btn("دانلود", "hm:download", "primary"), btn("آپدیت", "hm:update", "primary")],
+        [btn("ساخت استیکر", "hm:sticker", "primary"), btn("تبدیل به گیف", "hm:gif", "primary")],
+        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "primary"), btn("سیو", "hm:save", "primary")],
+        [btn("ست هلپر", "hm:sethelper", "primary"), btn("تبدیل ویدیو به لینک", "hm:videolink", "primary")],
+        [btn("راهنما", "hm:guide", "primary")],
+    ]
+
+
+def back_keyboard():
+    """A lone back-to-menu button (danger) — every page's last row
+    unless the page names another target."""
+    return [[btn("↩️ بازگشت", "hm:menu", "danger")]]
+
+
+def back_keyboard_to(data):
+    return [[btn("↩️ بازگشت", data, "danger")]]
+
+
+def toggle_button(label, key, toggles):
+    """A toggle button: «✓ label» green when on, «✗ label» red
+    when off — read LIVE from the db on every render."""
+    on = bool(toggles.get(key))
+    return btn(("✓ " if on else "✗ ") + label, "ht:" + key,
+               "success" if on else "danger")
+
+
+def guide_text():
+    """The full guide — the single source of truth is the self's
+    GUIDE_TEXT (Edit 43 one-line explanations); the PHP copy is
+    gone, so the two can never drift apart again."""
+    return M.GUIDE_TEXT
+
+
+def split_text(text, limit=4000):
+    """Split a long message on line boundaries into <= limit char
+    chunks (the guide fits in one chunk since Edit 43; the split
+    stays as the safety net)."""
+    return M._split_panel_text(text, limit)
+
+
+def spam_summary_full(state):
+    """The spam subject line for the HELPER-rendered pages — the
+    faithful port of PHP helperSpamSummary: «متن: ...» (first 200
+    chars, HTML-escaped) + نوع + تعداد + حالت. The SELF renders
+    its own start/count pages with panel_spam_start_text /
+    panel_spam_count_text (no نوع line) — those are untouched."""
+    state = state or {}
+    mode = "سرعتی" if (state.get("spam_mode") or "") == "fast" else "معمولی"
+    kind = (state.get("spam_text_kind") or "")
+    kind_fa = "استیکر" if kind == "sticker" else ("گیف" if kind == "gif" else "متن")
+    text = (state.get("spam_text") or "")
+    shown = html.escape(text[:200], quote=True) if text != "" else "—"
+    return ("متن: %s\nنوع: %s\nتعداد: %d\nحالت: %s"
+            % (shown, kind_fa, int(state.get("spam_count") or 0), mode))
+
+
+def owner_identity(uid, db_path=None):
+    """The owner's display name/username for the آیدی page: the
+    selfbot_accounts row (main db) when there is one, else the
+    self_accounts row in the user's own db, else just the id."""
+    row = M.get_account_row(uid)
+    if row:
+        return {"id": int(uid),
+                "first_name": str(row.get("first_name") or ""),
+                "username": str(row.get("username") or "")}
+    try:
+        with M.db(db_path) as c:
+            r = c.execute(
+                "SELECT first_name, username FROM self_accounts "
+                "WHERE user_id = ?", (int(uid),),
+            ).fetchone()
+            if r:
+                return {"id": int(uid),
+                        "first_name": str(r[0] or ""),
+                        "username": str(r[1] or "")}
+    except Exception:
+        pass
+    return {"id": int(uid), "first_name": "", "username": ""}
+
+
+def _person_line(r):
+    """One enemy/manager list line: «• name (@username) — <code>id</code>»."""
+    name = str(r.get("first_name") or "").strip()
+    un = str(r.get("username") or "").strip()
+    shown = name if name != "" else ("@" + un)
+    line = "• " + html.escape(shown, quote=True)
+    if un != "":
+        line += " (@" + html.escape(un, quote=True) + ")"
+    line += " — <code>%d</code>" % int(r.get("user_id") or 0)
+    return line
+
+
+def render_page(uid, page, state, extra=None, db_path=None):
+    """Returns (text, inline_keyboard) for a page — the faithful
+    port of PHP helperPage(). $state is the fresh panel state;
+    extra carries page-specific data (the 'stopped' note for the
+    spam start page, the identity dict for the id page). Every
+    page's text shows its commands as COPYABLE text (<code>…</code>).
+    NOTE: the keyboards here are the HELPER's own renderings — the
+    self renders its own start/count/running pages with
+    panel_start_keyboard / panel_count_keyboard /
+    panel_running_keyboard (different back targets), untouched."""
+    toggles = get_toggles(uid, path=db_path)
+    back = back_keyboard()
+    if page == "menu":
+        return MENU_TEXT, main_menu_keyboard()
+    if page == "profile":
+        text = ("<b>👤 پروفایل — ساعت و فونت:</b>\n\n"
+                "<code>ساعت روشن</code> / <code>ساعت خاموش</code>\n"
+                "<code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code>\n"
+                "<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code>\n"
+                "<code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code>")
+        kb = [
+            [toggle_button("ساعت", "clock_on", toggles), toggle_button("فونت ساعت", "font_clock_on", toggles)],
+            [toggle_button("ساعت بیو", "bio_clock_on", toggles), toggle_button("فونت ساعت بیو", "font_bio_clock_on", toggles)],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "recent":
+        text = ("<b>⏪ ریسنت:</b>\n\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code>\n\n"
+                "پیام‌های پاک‌شده پیوی رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه.")
+        kb = [
+            [toggle_button("ریسنت", "recent_on", toggles)],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "downloader":
+        text = ("<b>⬇️ دانلودر:</b>\n\n<code>دانلودر روشن</code> / <code>دانلودر خاموش</code>\n\n"
+                "لینک‌های اینستا، تیکتاک و شورت یوتیوب رو حذف می‌کنه و ویدیوش رو بدون کپشن می‌فرسته.")
+        kb = [
+            [toggle_button("دانلودر", "downloader_on", toggles)],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "videolink":
+        text = ("<b>🔗 تبدیل ویدیو به لینک:</b>\n\n<code>تبدیل ویدیو به لینک</code>\n\n"
+                "ویدیو یا فایل رو به همین پیام ریپلای کن.")
+        kb = [
+            [toggle_button("تبدیل ویدیو به لینک", "video_link_on", toggles)],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "spam":
+        text = ("<b>📣 اسپم:</b>\n\n<code>اسپم [N] [متن]</code>\n<code>اسپم سرعتی [N] [متن]</code>\n\n"
+                "اول حالت رو انتخاب کن، بعد متن رو ریپلای کن (متن، استیکر یا گیف)، بعد تعداد رو بزن.")
+        kb = [
+            [btn("اسپم معمولی", "hs:mode:normal", "primary"), btn("سرعتی", "hs:mode:fast", "danger")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "spam_text":
+        return "متن اسپم رو به همین پیام ریپلای کن (متن، استیکر یا گیف)", back_keyboard_to("hs:back")
+    if page == "spam_count":
+        text = spam_summary_full(state) + "\n\nتعداد رو انتخاب کن:"
+        kb = [
+            [btn("50", "hs:count:50", "primary"), btn("100", "hs:count:100", "primary")],
+            [btn("150", "hs:count:150", "primary"), btn("200", "hs:count:200", "primary")],
+            [btn("↩️ بازگشت", "hs:back", "danger")],
+        ]
+        return text, kb
+    if page == "spam_start":
+        text = ("⏸ اسپم متوقف شد\n\n" if extra == "stopped" else "") + spam_summary_full(state)
+        kb = [
+            [btn("شروع اسپم", "hs:start", "primary")],
+            [btn("↩️ بازگشت", "hs:count", "danger")],
+        ]
+        return text, kb
+    if page == "spam_running":
+        text = "⏳ اسپم در حال اجراست...\n\n" + spam_summary_full(state)
+        kb = [
+            [btn("استپ اسپم", "hs:stop", "danger")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "enemy":
+        text = ("<b>⚔️ دشمن:</b>\n\n<code>تنظیم دشمن</code> / <code>حذف دشمن</code>\n"
+                "<code>لیست دشمنان</code> / <code>پاکسازی دشمنان</code>")
+        kb = [
+            [btn("تنظیم دشمن", "he:set", "primary"), btn("حذف دشمن", "he:del", "danger")],
+            [btn("لیست دشمنان", "he:list", "primary"), btn("پاکسازی دشمنان", "he:clear", "danger")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "enemy_set":
+        return "یوزرنیم یا آیدی رو به همین پیام ریپلای کن", back_keyboard_to("hm:enemy")
+    if page == "enemy_del":
+        return "یوزرنیم یا آیدی رو به همین پیام ریپلای کن", back_keyboard_to("hm:enemy")
+    if page == "enemy_list":
+        rows = sorted(M.get_self_enemies(path=db_path),
+                      key=lambda r: (int(r.get("added_at") or 0),
+                                     int(r.get("user_id") or 0)))
+        if not rows:
+            text = "لیست دشمنان خالیه."
+        else:
+            text = "<b>⚔️ لیست دشمنان:</b>\n" + "\n".join(_person_line(r) for r in rows)
+        return text, back_keyboard_to("hm:enemy")
+    if page == "enemy_cleared":
+        return "لیست دشمنان پاک شد.", back_keyboard_to("hm:enemy")
+    if page == "manager":
+        text = ("<b>👑 مدیر:</b>\n\n<code>تنظیم مدیر</code> / <code>حذف مدیر</code>\n"
+                "<code>لیست مدیران</code> / <code>پاکسازی مدیران</code>")
+        kb = [
+            [btn("تنظیم مدیر", "hg:set", "primary"), btn("حذف مدیر", "hg:del", "danger")],
+            [btn("لیست مدیران", "hg:list", "primary"), btn("پاکسازی مدیران", "hg:clear", "danger")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "manager_set":
+        return "یوزرنیم یا آیدی رو به همین پیام ریپلای کن", back_keyboard_to("hm:manager")
+    if page == "manager_del":
+        return "یوزرنیم یا آیدی رو به همین پیام ریپلای کن", back_keyboard_to("hm:manager")
+    if page == "manager_list":
+        rows = sorted(M.get_self_managers(path=db_path),
+                      key=lambda r: (int(r.get("added_at") or 0),
+                                     int(r.get("user_id") or 0)))
+        if not rows:
+            text = "لیست مدیران خالیه."
+        else:
+            text = "<b>👑 لیست مدیران:</b>\n" + "\n".join(_person_line(r) for r in rows)
+        return text, back_keyboard_to("hm:manager")
+    if page == "manager_cleared":
+        return "لیست مدیران پاک شد.", back_keyboard_to("hm:manager")
+    if page == "ping":
+        text = "<b>🏓 پینگ:</b>\n\n<code>پینگ</code>"
+        kb = [
+            [btn("اجرای پینگ", "ha:ping", "primary")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "ping_wait":
+        return "⏳ در حال اندازه‌گیری پینگ...", back
+    if page == "install":
+        text = ("<b>⬇️ نصب اتکرها:</b>\n\n<code>نصب اتکرها [N]</code>\n\n"
+                "اتکرها رو توی همین گروه ادمین می‌کنه.")
+        kb = [
+            [btn("نصب در همین گروه", "ha:install", "primary")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "install_wait":
+        return "⏳ نصب شروع شد...", back
+    if page == "specs":
+        text = ("<b>📊 مشخصات:</b>\n\n<code>مشخصات</code>\n\n"
+                "مشخصات سلف، وضعیت دستورها و تریال ریلوی.")
+        kb = [
+            [btn("نمایش مشخصات", "ha:specs", "primary")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "specs_wait":
+        return "⏳ در حال گرفتن مشخصات...", back
+    if page == "download":
+        text = ("<b>⬇️ دانلود:</b>\n\n<code>دانلود [لینک]</code>\n\n"
+                "لینک پیام (t.me/...) رو به همین پیام ریپلای کن")
+        return text, back
+    if page == "update":
+        text = ("<b>🔄 آپدیت:</b>\n\n<code>آپدیت [@یوزرنیم]</code>\n\n"
+                "یوزرنیم رو به همین پیام ریپلای کن (یا خالی بفرست برای همین چت)")
+        return text, back
+    if page == "sticker":
+        text = ("<b>🖼️ ساخت استیکر:</b>\n\n<code>ساخت استیکر</code>\n\n"
+                "عکس رو به همین پیام ریپلای کن")
+        return text, back
+    if page == "gif":
+        text = ("<b>🎞️ تبدیل به گیف:</b>\n\n<code>تبدیل به گیف</code>\n\n"
+                "عکس یا ویدیو رو به همین پیام ریپلای کن")
+        return text, back
+    if page == "videonote":
+        text = ("<b>⭕ تبدیل به ویدیو مسیج:</b>\n\n<code>تبدیل به ویدیو مسیج</code>\n\n"
+                "ویدیو رو به همین پیام ریپلای کن")
+        return text, back
+    if page == "save":
+        text = ("<b>💾 سیو:</b>\n\n<code>سیو [آیدی]</code>\n\n"
+                "لینک پیام (t.me/...) رو به همین پیام ریپلای کن")
+        return text, back
+    if page == "id":
+        text = "<b>🪪 آیدی:</b>\n\n<code>آیدی</code>"
+        kb = [
+            [btn("آیدی من", "hi:me", "primary")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "id_me":
+        ident = extra or {"id": int(uid), "first_name": "", "username": ""}
+        pid = int(ident.get("id") or uid)
+        name = str(ident.get("first_name") or "").strip()
+        un = str(ident.get("username") or "").strip()
+        text = "<b>🪪 آیدی من:</b>\n\nآیدی عددی: <code>%d</code>" % pid
+        if name != "":
+            text += "\nنام: " + html.escape(name, quote=True)
+        if un != "":
+            text += "\nیوزرنیم: @" + html.escape(un, quote=True)
+        return text, back
+    if page == "sethelper":
+        row = M.get_helper(uid, path=db_path) or {}
+        un = str(row.get("username") or "").strip()
+        status = "@" + html.escape(un, quote=True) if un != "" else "تنظیم نشده"
+        text = ("<b>🤖 ست هلپر:</b>\n\n<code>ست هلپر [توکن]</code>\n<code>ست هلپر حذف</code>\n\n"
+                "هلپر فعلی: " + status)
+        kb = [
+            [btn("حذف هلپر", "ha:helperdel", "danger")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "helperdel_wait":
+        return "⏳ در حال حذف هلپر...", back
+    return MENU_TEXT, main_menu_keyboard()
+
+
+# ---------- Bot API wrappers (all through the helper token) ----------
+
+def answer(token, cb_id, text=None, alert=False):
+    """answerCallbackQuery (empty on success, a visible alert on
+    failure — never a silent exit)."""
+    d = {"callback_query_id": cb_id}
+    if text is not None:
+        d["text"] = text
+    if alert:
+        d["show_alert"] = True
+    return bot_api(token, "answerCallbackQuery", d)
+
+
+def send_message(token, chat_id, text):
+    """sendMessage as the helper bot (guide overflow chunks)."""
+    if not chat_id:
+        return None
+    return bot_api(token, "sendMessage",
+                   {"chat_id": int(chat_id), "parse_mode": "HTML", "text": text})
+
+
+def edit_panel(token, uid, text, kb, db_path=None, chat_id=None, message_id=None):
+    """Edit the panel message — the port of PHP helperEditPanel:
+    the inline path when the recorded state carries an
+    inline_message_id (panel summoned via inline mode), else the
+    chat_id/message_id form (the callback's ids, else the recorded
+    ones). Returns the parsed Bot API result (or None)."""
+    state = M.get_panel_state(uid, path=db_path)
+    inline_id = str(state.get("inline_message_id") or "")
+    # The PHP helper sends reply_markup as a JSON-encoded STRING
+    # (helperEdit/helperEditInline both json_encode the keyboard)
+    # and Telegram accepts it — the Python helper sends the same
+    # wire shape, so the panel edits are byte-identical.
+    kb_json = json.dumps({"inline_keyboard": kb}, ensure_ascii=False)
+    if inline_id != "":
+        return bot_api(token, "editMessageText", {
+            "inline_message_id": inline_id, "parse_mode": "HTML",
+            "text": text, "reply_markup": kb_json,
+        })
+    cid = int(chat_id or 0) or int(state.get("panel_chat_id") or 0)
+    mid = int(message_id or 0) or int(state.get("panel_message_id") or 0)
+    if not cid or not mid:
+        return None
+    return bot_api(token, "editMessageText", {
+        "chat_id": cid, "message_id": mid, "parse_mode": "HTML",
+        "text": text, "reply_markup": kb_json,
+    })
+
+
+def show_page(token, uid, page, db_path=None, chat_id=None, message_id=None, extra=None):
+    """Render $page into the panel message (records the page in
+    the state first, so the self's reply-capture knows where it
+    is). Returns the parsed Bot API result (or None)."""
+    M.set_panel_state(uid, path=db_path, page=page)
+    state = M.get_panel_state(uid, path=db_path)
+    text, kb = render_page(uid, page, state, extra=extra, db_path=db_path)
+    return edit_panel(token, uid, text, kb, db_path=db_path,
+                      chat_id=chat_id, message_id=message_id)
+
+
+def _show_guide(token, uid, data, db_path=None, chat_id=None, message_id=None):
+    """The guide page: set page=guide, edit the first chunk into
+    the panel (back button only), send the overflow chunks as
+    plain messages to the recorded panel chat."""
+    M.set_panel_state(uid, path=db_path, page="guide")
+    chunks = split_text(guide_text())
+    res = edit_panel(token, uid, chunks[0], back_keyboard(),
+                     db_path=db_path, chat_id=chat_id, message_id=message_id)
+    state = M.get_panel_state(uid, path=db_path)
+    guide_chat = int(state.get("panel_chat_id") or 0)
+    for chunk in chunks[1:]:
+        if not guide_chat:
+            log("helper panel callback: guide overflow chunk skipped, "
+                "no panel_chat_id data=" + data)
+            break
+        sres = send_message(token, guide_chat, chunk)
+        if not isinstance(sres, dict) or not sres.get("ok"):
+            log("helper panel callback: guide overflow send failed data=" + data)
+    return res
+
+
+def _action_target(uid, chat_id, message_id, is_inline, db_path=None):
+    """The payload target for a helper_actions row: the callback's
+    own chat/message ids in message form, the recorded panel
+    identity in inline form (an inline callback carries no chat
+    id at all), plus the recorded inline_message_id either way
+    ('' in message form — it is cleared on every message-form
+    callback)."""
+    state = M.get_panel_state(uid, path=db_path)
+    return {
+        "chat_id": int(state.get("panel_chat_id") or 0) if is_inline else int(chat_id),
+        "message_id": int(state.get("panel_message_id") or 0) if is_inline else int(message_id),
+        "inline_message_id": str(state.get("inline_message_id") or ""),
+    }
+
+
+# ---------- inline_query ----------
+
+def handle_inline_query(uid, token, query, db_path=None):
+    """The panel as a single article — owner only. Anyone else
+    gets an EMPTY results answer (still an answer, so the query
+    does not spin) — never the panel. The PHP helper sends
+    `results` as a JSON-encoded STRING (botWithToken json-encodes
+    the whole payload, so Telegram receives results as a string)
+    — and the panel demonstrably arrives on Ali's phone, so the
+    Python helper sends the same wire shape instead of a bare
+    array: identical bytes, zero behavioural delta."""
+    qid = str(query.get("id") or "")
+    from_id = int((query.get("from") or {}).get("id") or 0)
+    if from_id != int(uid):
+        return bot_api(token, "answerInlineQuery", {
+            "inline_query_id": qid, "cache_time": 0, "results": "[]",
+        })
+    article = {
+        "type": "article",
+        "id": "panel",
+        "title": "پنل سلف اتکر",
+        "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
+        "input_message_content": {
+            "message_text": MENU_TEXT, "parse_mode": "HTML",
+        },
+        "reply_markup": {"inline_keyboard": main_menu_keyboard()},
+    }
+    return bot_api(token, "answerInlineQuery", {
+        "inline_query_id": qid, "cache_time": 0,
+        "results": json.dumps([article], ensure_ascii=False),
+    })
+
+
+# ---------- callback_query ----------
+
+def handle_callback(uid, token, cb, db_path=None):
+    """Route one callback_query — the faithful port of the PHP
+    handler (Edit 44 shape): the target is determined BEFORE any
+    answer, and each callback is answered EXACTLY ONCE (empty on
+    success, a VISIBLE Persian alert + a log line on every
+    failure path; the whole routing is in try/except). The panel
+    is sent via inline mode, so EVERY tap's callback carries
+    inline_message_id and NO message object — the target is the
+    inline id in that form, the message's chat + message ids in
+    the message form. Returns True when the callback was handled
+    (answered), False only when there was nothing to answer with
+    (no callback id at all)."""
+    data = str(cb.get("data") or "")
+    cb_id = str(cb.get("id") or "")
+    if not cb_id:
+        return False
+    from_id = int((cb.get("from") or {}).get("id") or 0)
+    inline_id = str(cb.get("inline_message_id") or "")
+    is_inline = inline_id != ""
+    msg = cb.get("message") or {}
+    chat_id = int((msg.get("chat") or {}).get("id") or 0)
+    msg_id = int(msg.get("message_id") or 0)
+    answered = [False]
+
+    def answer_ok():
+        if answered[0]:
+            return
+        answered[0] = True
+        answer(token, cb_id)
+
+    def answer_fail(alert_text, log_detail):
+        log("helper panel callback failed:", log_detail)
+        if answered[0]:
+            return
+        answered[0] = True
+        answer(token, cb_id, alert_text, alert=True)
+
+    def finish_edit(res):
+        if isinstance(res, dict) and res.get("ok"):
+            answer_ok()
+        else:
+            answer_fail("پنل به‌روز نشد — دوباره تلاش کن",
+                        "data=" + data + " editMessageText failed: "
+                        + json.dumps(res, ensure_ascii=False))
+        return True
+
+    if from_id != int(uid):
+        # Non-owner: an alert, and NO edit (and no panel-identity
+        # record — their tap must not hijack the owner's panel).
+        answer(token, cb_id, "این پنل فقط برای صاحب سلفه", alert=True)
+        answered[0] = True
+        return True
+    if not is_inline and (not chat_id or not msg_id):
+        # Owner tap with neither form: nothing to edit. Visible
+        # alert (not a silent exit) + the raw shape for the logs.
+        answer_fail("پنل در دسترس نیست — دوباره پنل رو باز کن",
+                    "data=" + data + " no target: id=" + cb_id
+                    + " has_message=" + ("1" if "message" in cb else "0")
+                    + " has_inline_message_id="
+                    + ("1" if "inline_message_id" in cb else "0"))
+        return True
+    # Record the panel identity on EVERY owner callback, so the
+    # self's reply-capture knows which message to watch. Inline
+    # form: set ONLY inline_message_id — panel_chat_id /
+    # panel_message_id hold the summon-recorded values the self's
+    # reply-capture needs, and an inline callback carries no chat
+    # id at all. Message form: set chat+message ids as before AND
+    # clear inline_message_id.
+    if is_inline:
+        M.set_panel_state(uid, path=db_path, inline_message_id=inline_id)
+    else:
+        M.set_panel_state(uid, path=db_path, panel_chat_id=chat_id,
+                          panel_message_id=msg_id, inline_message_id="")
+    try:
+        # Legacy (Edit 41) aliases.
+        if data == "hp:guide" or data == "hp:menu":
+            if data == "hp:menu":
+                return finish_edit(show_page(token, uid, "menu", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            return finish_edit(_show_guide(token, uid, data, db_path=db_path,
+                                           chat_id=chat_id, message_id=msg_id))
+
+        # Pages.
+        if data.startswith("hm:"):
+            page = data[3:]
+            if page == "guide":
+                return finish_edit(_show_guide(token, uid, data, db_path=db_path,
+                                               chat_id=chat_id, message_id=msg_id))
+            if page not in _KNOWN_PAGES:
+                answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hm: page")
+                return True
+            if page in _AWAITING_PAGES:
+                M.set_panel_state(uid, path=db_path, page=page,
+                                  awaiting=_AWAITING_PAGES[page])
+            else:
+                M.set_panel_state(uid, path=db_path, page=page, awaiting="")
+            return finish_edit(show_page(token, uid, page, db_path=db_path,
+                                         chat_id=chat_id, message_id=msg_id))
+
+        # Toggles: flip via the ONE set_toggle path, then re-render
+        # the page the toggle belongs to, with the live ✓/✗ + style.
+        if data.startswith("ht:"):
+            key = data[3:]
+            if key not in TOGGLE_KEYS:
+                answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown toggle key")
+                return True
+            toggles = get_toggles(uid, path=db_path)
+            set_toggle(uid, key, not toggles.get(key), path=db_path)
+            owning = _TOGGLE_PAGES.get(key, "menu")
+            return finish_edit(show_page(token, uid, owning, db_path=db_path,
+                                         chat_id=chat_id, message_id=msg_id))
+
+        # Spam flow.
+        if data.startswith("hs:"):
+            rest = data[3:]
+            state = M.get_panel_state(uid, path=db_path)
+            if rest == "back":
+                # Back to the spam mode page (clears the pending reply).
+                M.set_panel_state(uid, path=db_path, page="spam", awaiting="")
+                return finish_edit(show_page(token, uid, "spam", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if rest == "count":
+                # Back to the count page from the start page.
+                M.set_panel_state(uid, path=db_path, page="spam_count")
+                return finish_edit(show_page(token, uid, "spam_count", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if rest.startswith("mode:"):
+                mode = rest[5:]
+                if mode not in ("normal", "fast"):
+                    answer_fail("حالت ناشناخته‌ست", "data=" + data + " unknown spam mode")
+                    return True
+                # A fresh spam run: drop any stale text/count.
+                M.set_panel_state(uid, path=db_path, spam_mode=mode,
+                                  awaiting="spam_text", page="spam_text",
+                                  spam_text="", spam_text_kind="",
+                                  spam_media_path="", spam_count=0)
+                return finish_edit(show_page(token, uid, "spam_text", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if rest.startswith("count:"):
+                try:
+                    n = int(rest[6:])
+                except (TypeError, ValueError):
+                    n = 0
+                if n < 5 or n > 1000:
+                    # Invalid count: NO state change, NO edit — but a
+                    # VISIBLE alert answer (an alert is not an edit).
+                    answer_fail("تعداد باید بین ۵ تا ۱۰۰۰ باشه",
+                                "data=" + data + " invalid spam count")
+                    return True
+                M.set_panel_state(uid, path=db_path, spam_count=n,
+                                  awaiting="", page="spam_start")
+                return finish_edit(show_page(token, uid, "spam_start", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if rest == "start":
+                job_id = int(state.get("spam_job_id") or 0) + 1
+                payload = _action_target(uid, chat_id, msg_id, is_inline, db_path=db_path)
+                payload.update({
+                    "mode": str(state.get("spam_mode") or ""),
+                    "count": int(state.get("spam_count") or 0),
+                    "kind": str(state.get("spam_text_kind") or ""),
+                    "text": str(state.get("spam_text") or ""),
+                    "media_path": str(state.get("spam_media_path") or ""),
+                    "job_id": job_id,
+                })
+                M.queue_helper_action(uid, "spam_start", payload, path=db_path)
+                M.set_panel_state(uid, path=db_path, spam_job_id=job_id,
+                                  spam_running=1, awaiting="", page="spam_running")
+                return finish_edit(show_page(token, uid, "spam_running", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if rest == "stop":
+                payload = _action_target(uid, chat_id, msg_id, is_inline, db_path=db_path)
+                payload["job_id"] = int(state.get("spam_job_id") or 0)
+                M.queue_helper_action(uid, "spam_stop", payload, path=db_path)
+                M.set_panel_state(uid, path=db_path, spam_running=0, page="spam_start")
+                return finish_edit(show_page(token, uid, "spam_start", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id,
+                                             extra="stopped"))
+            answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hs: action")
+            return True
+
+        # Fire-and-forget actions (the self runs them and edits the
+        # final result into the panel itself).
+        if data.startswith("ha:"):
+            act = data[3:]
+            wait_pages = {
+                "ping": ("ping", "ping_wait"),
+                "install": ("install", "install_wait"),
+                "specs": ("specs", "specs_wait"),
+                "helperdel": ("helper_delete", "helperdel_wait"),
+            }
+            if act not in wait_pages:
+                answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown ha: action")
+                return True
+            action, wait_page = wait_pages[act]
+            M.queue_helper_action(
+                uid, action,
+                _action_target(uid, chat_id, msg_id, is_inline, db_path=db_path),
+                path=db_path)
+            M.set_panel_state(uid, path=db_path, page=wait_page)
+            return finish_edit(show_page(token, uid, wait_page, db_path=db_path,
+                                         chat_id=chat_id, message_id=msg_id))
+
+        # Enemy pages (he:set / he:del / he:list / he:clear).
+        if data.startswith("he:"):
+            sub = data[3:]
+            if sub == "set":
+                M.set_panel_state(uid, path=db_path, page="enemy_set", awaiting="enemy_set")
+                return finish_edit(show_page(token, uid, "enemy_set", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if sub == "del":
+                M.set_panel_state(uid, path=db_path, page="enemy_del", awaiting="enemy_del")
+                return finish_edit(show_page(token, uid, "enemy_del", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if sub == "list":
+                M.set_panel_state(uid, path=db_path, page="enemy_list")
+                return finish_edit(show_page(token, uid, "enemy_list", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if sub == "clear":
+                # No confirm step — the existing command clears
+                # immediately (same as پاکسازی دشمنان).
+                M.clear_self_enemies(path=db_path)
+                M.set_panel_state(uid, path=db_path, page="enemy_cleared")
+                return finish_edit(show_page(token, uid, "enemy_cleared", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown he: action")
+            return True
+
+        # Manager pages (hg:set / hg:del / hg:list / hg:clear).
+        if data.startswith("hg:"):
+            sub = data[3:]
+            if sub == "set":
+                M.set_panel_state(uid, path=db_path, page="manager_set", awaiting="manager_set")
+                return finish_edit(show_page(token, uid, "manager_set", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if sub == "del":
+                M.set_panel_state(uid, path=db_path, page="manager_del", awaiting="manager_del")
+                return finish_edit(show_page(token, uid, "manager_del", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if sub == "list":
+                M.set_panel_state(uid, path=db_path, page="manager_list")
+                return finish_edit(show_page(token, uid, "manager_list", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            if sub == "clear":
+                # No confirm step — same as پاکسازی مدیران.
+                M.clear_self_managers(path=db_path)
+                M.set_panel_state(uid, path=db_path, page="manager_cleared")
+                return finish_edit(show_page(token, uid, "manager_cleared", db_path=db_path,
+                                             chat_id=chat_id, message_id=msg_id))
+            answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hg: action")
+            return True
+
+        # آیدی من — render the owner's numeric id (+ name/username).
+        if data == "hi:me":
+            M.set_panel_state(uid, path=db_path, page="id_me")
+            return finish_edit(show_page(token, uid, "id_me", db_path=db_path,
+                                         chat_id=chat_id, message_id=msg_id,
+                                         extra=owner_identity(uid, db_path=db_path)))
+
+        # Unknown callback data: visible alert, no edit.
+        answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown callback data")
+        return True
+    except Exception as e:
+        # Any exception mid-routing: one visible alert (only if
+        # nothing was answered yet) + the log line. The callback
+        # id/data are safe to log; the token never is.
+        answer_fail("خطایی پیش اومد — دوباره تلاش کن",
+                    "data=" + data + " exception: " + str(e))
+        return True
+
+
+def handle_update(uid, token, update, db_path=None):
+    """Route one getUpdates item: inline_query, callback_query, or
+    anything else (ignored — replies to the panel are captured by
+    the SELF, not here). Returns the Bot API result, or None."""
+    if isinstance(update.get("inline_query"), dict):
+        return handle_inline_query(uid, token, update["inline_query"],
+                                   db_path=db_path)
+    if isinstance(update.get("callback_query"), dict):
+        return handle_callback(uid, token, update["callback_query"],
+                               db_path=db_path)
+    return None
+
+
+def process_update(key, uid, token, update, db_path=None):
+    """Dedupe + handle one update. Returns 'handled', 'duplicate'
+    or 'ignored' (no usable update_id). The update_id is recorded
+    BEFORE handling, so a redelivery after a crash can never
+    re-run the same tap (a handling failure still answers the
+    callback with a visible alert, so the owner can simply tap
+    again)."""
+    update_id = update.get("update_id")
+    if not isinstance(update_id, int):
+        return "ignored"
+    if not mark_seen(key, update_id):
+        return "duplicate"
+    handle_update(uid, token, update, db_path=db_path)
+    return "handled"
+
+
+# ---------- long-polling ----------
+
+async def poll_once(key, uid, token, db_path):
+    """One getUpdates round: fetch, process, persist the offset.
+    Returns the number of updates processed, -1 on a transport
+    failure (retry soon), -2 when Telegram rejects the token
+    (401/403 — revoked or bad token, back off)."""
+    offset = get_offset(key)
+    params = {"timeout": LONG_POLL_TIMEOUT,
+              "allowed_updates": ["inline_query", "callback_query"]}
+    if offset:
+        params["offset"] = offset
+    res = await asyncio.to_thread(bot_api, token, "getUpdates", params,
+                                  LONG_POLL_TIMEOUT + 5)
+    if not isinstance(res, dict):
+        return -1
+    if not res.get("ok"):
+        code = res.get("error_code")
+        if code in (401, 403):
+            log("helper %d: getUpdates rejected (%s) — token revoked or bad"
+                % (uid, res.get("description") or code))
+            return -2
+        log("helper %d: getUpdates failed: %s" % (uid, res.get("description") or res))
+        return -1
+    updates = res.get("result") or []
+    if not isinstance(updates, list):
+        updates = []
+    processed = 0
+    max_id = 0
+    for update in updates:
+        if not isinstance(update, dict):
+            continue
+        uid_of_update = update.get("update_id")
+        if isinstance(uid_of_update, int) and uid_of_update > max_id:
+            max_id = uid_of_update
+        try:
+            if process_update(key, uid, token, update, db_path=db_path) == "handled":
+                processed += 1
+        except Exception as e:
+            # One bad update must never kill the poll loop.
+            log("helper %d: update %s failed:" % (uid, update.get("update_id")), e)
+    if max_id:
+        set_offset(key, max_id + 1)
+        prune_seen(key)
+    return processed
+
+
+async def take_over(key, uid, token):
+    """Verify a token with getMe and clear its webhook so Telegram
+    stops delivering to the old PHP endpoint. Returns True when
+    the token is live and the webhook is cleared."""
+    res = await asyncio.to_thread(bot_api, token, "getMe", {})
+    if not isinstance(res, dict) or not res.get("ok"):
+        log("helper %d: getMe failed — token not taken over" % uid)
+        return False
+    cleared = await asyncio.to_thread(bot_api, token, "setWebhook", {"url": ""})
+    if not isinstance(cleared, dict) or not cleared.get("ok"):
+        log("helper %d: webhook clear failed (polling anyway)" % uid)
+    else:
+        log("helper %d: polling as @%s (webhook cleared)"
+            % (uid, (res.get("result") or {}).get("username") or "?"))
+    return True
+
+
+async def poll_token(key, uid, token, db_path):
+    """Long-poll one helper token until cancelled. A transport
+    failure retries in 2s; a rejected token backs off 5 minutes
+    (the row stays, so the next rescan can pick it up again if
+    the token is fixed)."""
+    if not await take_over(key, uid, token):
+        # Not live right now (network or bad token): stay alive
+        # and retry — the rescan keeps the task, so a fixed token
+        # is picked up without a restart.
+        while True:
+            await asyncio.sleep(TOKEN_ERROR_SLEEP)
+            if await take_over(key, uid, token):
+                break
+    try:
+        while True:
+            n = await poll_once(key, uid, token, db_path)
+            if n == -1:
+                await asyncio.sleep(POLL_ERROR_SLEEP)
+            elif n == -2:
+                await asyncio.sleep(TOKEN_ERROR_SLEEP)
+            # n >= 0: the long poll already waited up to 30s, so
+            # the next round starts at once (taps stay prompt).
+    except asyncio.CancelledError:
+        log("helper %d: poll stopped" % uid)
+        raise
+
+
+def sync_tokens(tasks, discovered):
+    """Reconcile running poll tasks with the discovered helper
+    rows. Pure (no I/O) so tests can drive it: returns
+    (to_start, to_stop) — {uid: row} to start, [uid] to stop."""
+    to_start = {}
+    for uid, row in discovered.items():
+        if uid not in tasks:
+            to_start[uid] = row
+    to_stop = [uid for uid in tasks if uid not in discovered]
+    return to_start, to_stop
+
+
+async def run():
+    """The supervisor: re-read the helper rows every ~30s and
+    start/stop one poll task per token. Works with ZERO helper
+    tokens set (idle, re-checking)."""
+    ensure_poll_tables()
+    tasks = {}
+    while True:
+        try:
+            discovered = await asyncio.to_thread(discover_helpers)
+            to_start, to_stop = sync_tokens(tasks, discovered)
+            for uid in to_stop:
+                tasks[uid].cancel()
+                del tasks[uid]
+                log("helper %d: token dropped, poll stopped" % uid)
+            for uid, row in to_start.items():
+                key = int(row.get("bot_id") or 0) or int(uid)
+                tasks[uid] = asyncio.create_task(
+                    poll_token(key, int(uid), row["token"], row["db_path"]))
+                log("helper %d: token picked up, starting poll" % uid)
+        except Exception as e:
+            log("helper rescan failed:", e)
+        await asyncio.sleep(RESCAN_SECONDS)
+
+
+def main():
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

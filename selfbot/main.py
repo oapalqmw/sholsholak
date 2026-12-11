@@ -899,12 +899,13 @@ def delete_helper_row(user_id=None, path=None):
 
 # ---- Edit 42: the helper panel state + actions (glass menu) ----
 # The panel message (chat_id, message_id) is recorded here by the
-# self at summon time AND by helper.php on every callback; the
-# reply capture and the action executors edit THAT message via the
-# helper Bot API. Edit 44 — inline_message_id: the panel is sent
-# via inline mode, so its taps carry inline_message_id (no
-# message) and edits must use it; helper.php records it on the
-# first callback, the self clears it on re-summon.
+# self at summon time AND by the Python helper (selfbot/helper.py)
+# on every callback; the reply capture and the action executors
+# edit THAT message via the helper Bot API. Edit 44 —
+# inline_message_id: the panel is sent via inline mode, so its
+# taps carry inline_message_id (no message) and edits must use it;
+# the helper records it on the first callback, the self clears it
+# on re-summon.
 # (via PHP) and the self polls (helper_action_loop, every ~2s).
 # `awaiting` values: '' | spam_text | spam_count | download_link |
 # update_user | enemy_set | enemy_del | manager_set | manager_del |
@@ -934,7 +935,7 @@ def _ensure_panel_tables(path=None):
     ensure_selfbot_schema above, functions.php ensureSelfbotSchema
     and setup_database.php). Edit 44 — inline_message_id: the panel
     is sent via inline mode, so its taps carry inline_message_id
-    (no message) and edits must use it; helper.php records it on
+    (no message) and edits must use it; the helper records it on
     the first callback. The ALTER below migrates live DBs whose
     table was created in Edit 42 without the column (CREATE TABLE
     IF NOT EXISTS alone never adds it); it is a no-op once the
@@ -1076,7 +1077,7 @@ def mark_helper_action(action_id, status, path=None):
 
 def _panel_button(text, callback_data, style=None):
     """One inline button (Bot API 9.4 inline-button "style":
-    "primary" = blue, "danger" = red — the same styles helper.php
+    "primary" = blue, "danger" = red — the same styles the helper
     uses for its panel)."""
     b = {"text": text, "callback_data": callback_data}
     if style:
@@ -2281,8 +2282,8 @@ COMMANDS_TEXT = (
 # was typed (summon_helper_panel: inline_query + click — see
 # dispatch_command). No helper (or a failed summon) falls back
 # to the copyable text panel (COMMANDS_TEXT). The helper bot's
-# own panel (helper.php) holds the command menu as text with a
-# single راهنما button.
+# own panel (selfbot/helper.py, Edit 45) holds the command menu
+# as text with a single راهنما button.
 
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
@@ -3586,7 +3587,9 @@ class SelfBot:
             asyncio.create_task(self.save_command(event, payload))
         elif key == "set_helper":
             # Edit 38 — ست هلپر <token>: validate the token with
-            # getMe, store it, set the webhook to /helper.php.
+            # getMe and store it (Edit 45: no webhook — the Python
+            # helper long-polls the token and clears the webhook
+            # itself on takeover).
             asyncio.create_task(self.set_helper_command(payload, event))
         elif key == "delete_helper":
             # Edit 39 — ست هلپر حذف (command 20, second form):
@@ -4907,12 +4910,14 @@ class SelfBot:
 
     async def set_helper_command(self, token, event):
         """ست هلپر <token> (command 20): validate the token with
-        getMe, store it, set the webhook to /helper.php (inline +
-        callbacks need it). The token is never logged. A bad token
-        gets a short reply. Edit 41 — the helper is what the پنل
-        command SUMMONS (inline_query + click, in the same chat);
-        it also answers inline queries typed by hand and the
-        callbacks of messages it inserted."""
+        getMe and store it. The token is never logged. A bad token
+        gets a short reply. Edit 45 — NO setWebhook call any more:
+        the Python helper (selfbot/helper.py) long-polls the token
+        and clears its webhook itself when it takes over, so the
+        row is all the self needs to store. Edit 41 — the helper
+        is what the پنل command SUMMONS (inline_query + click, in
+        the same chat); it also answers inline queries typed by
+        hand and the callbacks of messages it inserted."""
         res = _bot_api(token, "getMe", {})
         if not res or not res.get("ok"):
             await self._reply(event, "توکن هلپر درست نیست")
@@ -4921,19 +4926,6 @@ class SelfBot:
         bot_id = result.get("id")
         username = result.get("username") or ""
         set_helper_row(token, bot_id, username, self.owner_id)
-        domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
-        if domain:
-            # Edit 39 — the webhook carries ?uid=<this account> so
-            # helper.php answers through THIS user's helper, not
-            # Ali's (the per-user fix, Item B).
-            _bot_api(token, "setWebhook", {
-                "url": domain.rstrip("/") + "/helper.php?uid=%d" % self.owner_id,
-                "allowed_updates": ["message", "callback_query", "inline_query"],
-            })
-        else:
-            # The token is still stored: only inline/callbacks need
-            # the webhook, so they wait for the domain.
-            log("set_helper: RAILWAY_PUBLIC_DOMAIN is not set — webhook skipped")
         await self._notify(
             event,
             # Edit 41 — the panel summons the helper into the chat
