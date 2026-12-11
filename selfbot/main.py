@@ -102,7 +102,7 @@ from util import (  # noqa: E402
     VIDEO_LINK_MAX_BYTES,
 )
 
-from telethon import TelegramClient, events  # noqa: E402
+from telethon import Button, TelegramClient, events  # noqa: E402
 from telethon.errors import (  # noqa: E402
     AuthKeyUnregisteredError,
     ChatAdminRequiredError,
@@ -877,6 +877,18 @@ def _bot_api(token, method, data):
         return None
 
 
+# Edit 40 — the direct googlevideo download 403s from Railway's
+# IP with a bare UA (the gfwdev API itself works; the file download
+# does not). googlevideo sometimes wants a browser Referer, so the
+# video download sends browser-like headers.
+_VIDEO_DL_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Referer": "https://www.youtube.com/",
+    "Accept": "*/*",
+}
+
+
 def _download_url_to_file(url, out_path, timeout=30):
     """Download a URL (browser UA) to a file. True when a complete
     non-empty file was produced (used for the Shorts thumbnail).
@@ -884,7 +896,7 @@ def _download_url_to_file(url, out_path, timeout=30):
     bytes written: a silently truncated stream used to pass as a
     success (shutil.copyfileobj does not check it)."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(url, headers=_VIDEO_DL_HEADERS)
         with urllib.request.urlopen(req, timeout=timeout) as r, open(out_path, "wb") as f:
             expected = 0
             try:
@@ -933,7 +945,7 @@ def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0):
     host = urllib.parse.urlparse(url).netloc or url
     if urlopen is not None:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(url, headers=_VIDEO_DL_HEADERS)
             with urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
                 expected = _content_length_of(r)
                 shutil.copyfileobj(r, f)
@@ -954,7 +966,7 @@ def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0):
         if requests is not None:
             try:
                 r = requests.get(
-                    url, headers={"User-Agent": "Mozilla/5.0"},
+                    url, headers=_VIDEO_DL_HEADERS,
                     timeout=60, stream=True,
                 )
                 r.raise_for_status()
@@ -985,7 +997,7 @@ def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0):
     # urllib fallback (one attempt) when requests is unavailable or
     # every requests attempt failed.
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(url, headers=_VIDEO_DL_HEADERS)
         with urllib.request.urlopen(req, timeout=60) as r, open(out_path, "wb") as f:
             expected = _content_length_of(r)
             shutil.copyfileobj(r, f)
@@ -1008,18 +1020,21 @@ def _download_video_file(url, out_path, urlopen=None, retry_delay=1.0):
 # through https://api.gfwdev.ir/youtube first and fall back to
 # yt-dlp when the key is missing or the API fails. The license key
 # comes ONLY from GFWDEV_LICENSE — never in code, tests or logs.
-def _pick_best_shorts_video(videos):
-    """The best mp4 entry from the API's downloads.video list:
-    highest-quality mp4 (mp4 preferred over webm). None when there
-    is no mp4 entry at all (the caller falls back to yt-dlp)."""
-    best = None
-    best_rank = None
+def _rank_shorts_videos(videos):
+    """The mp4 entries from the API's downloads.video list, best
+    first (highest quality, then biggest size). Edit 40 — the
+    Railway logs show the best itag 403-ing from Railway's IP
+    while the API itself works, so one blocked itag must not kill
+    the download: the caller tries the entries in this order."""
+    ranked = []
     for entry in videos or []:
         if not isinstance(entry, dict):
             continue
         fmt = str(entry.get("format") or "").lower()
         url = str(entry.get("url") or "")
         if "mp4" not in fmt and ".mp4" not in url.lower():
+            continue
+        if not url:
             continue
         q = str(entry.get("quality") or "")
         m = re.match(r"(\d+)", q)
@@ -1028,32 +1043,49 @@ def _pick_best_shorts_video(videos):
             size = int(entry.get("size") or 0)
         except (TypeError, ValueError):
             size = 0
-        rank = (qnum, size)
-        if best_rank is None or rank > best_rank:
-            best, best_rank = entry, rank
-    return best
+        ranked.append(((qnum, size), entry))
+    ranked.sort(key=lambda t: t[0], reverse=True)
+    return [e for _r, e in ranked]
 
 
-def _gfwdev_api_json(api_url, urlopen=None):
+def _pick_best_shorts_video(videos):
+    """The best mp4 entry from the API's downloads.video list:
+    highest-quality mp4 (mp4 preferred over webm). None when there
+    is no mp4 entry at all (the caller falls back to yt-dlp)."""
+    ranked = _rank_shorts_videos(videos)
+    return ranked[0] if ranked else None
+
+
+def _gfwdev_api_json(api_url, urlopen=None, retry_delay=1.0):
     """Fetch the gfwdev API JSON. `urlopen` is injectable for tests.
 
     Real path: `requests` first — plain urllib's http.client
     truncates this host's ~19 KB response (IncompleteRead) behind
     some proxies (verified live: urllib fails, requests and curl
     succeed with the same key and URL) — and urllib as fallback
-    when requests is unavailable. Raises on failure; the caller
+    when requests is unavailable. The requests call is retried
+    (Edit 40 — 3 attempts + backoff; a transient failure used to
+    kill the whole Shorts download). Raises on failure; the caller
     turns it into the yt-dlp fallback."""
     if urlopen is not None:
         req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(req, timeout=30) as r:
             return json.loads(r.read().decode("utf-8", "replace"))
+    last_err = None
     if requests is not None:
-        try:
-            r = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-            r.raise_for_status()
-            return r.json()
-        except Exception as e:
-            log("gfwdev shorts: requests API call failed, trying urllib:", e)
+        for attempt in range(3):
+            try:
+                r = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+                r.raise_for_status()
+                return r.json()
+            except Exception as e:
+                last_err = e
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                log("gfwdev shorts: API attempt %d failed (http=%s): %s"
+                    % (attempt + 1, status, e))
+                if attempt < 2:
+                    time.sleep(retry_delay * (attempt + 1))
+        log("gfwdev shorts: requests API call failed 3x, trying urllib:", last_err)
     req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
@@ -1068,7 +1100,16 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
     and a truncated video download alike. `urlopen` is injectable
     so tests can stub it (no real network, no real key). A youtu.be
     link is normalized to the canonical /shorts/ form first (the
-    API's acceptance of a raw youtu.be URL is unverified)."""
+    API's acceptance of a raw youtu.be URL is unverified).
+    Edit 40 — the Railway logs prove the API works but the direct
+    googlevideo download 403s from Railway's IP (itag 136/137, 3x
+    requests + urllib), so: (1) the mp4 entries are tried in
+    quality order (best first, at most 3 — one blocked itag must
+    not kill the download); (2) if every direct download fails,
+    yt-dlp is tried on the DIRECT googlevideo URL — a direct file
+    URL has no YouTube page fetch, so the extractor bot-check
+    never runs (verified mechanically: yt-dlp downloads a direct
+    mp4 URL with these exact flags)."""
     key = os.environ.get("GFWDEV_LICENSE", "") or ""
     if not key:
         return (False, None, None, "no_key")
@@ -1090,14 +1131,48 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
         return (False, None, None,
                 "api_error:" + msg[:80] if msg else "api_error")
     data = (payload or {}).get("data") or {}
-    best = _pick_best_shorts_video(((data.get("downloads") or {}).get("video") or []))
-    if not best or not best.get("url"):
+    title = data.get("title") or None
+    thumb = data.get("thumbnail") or None
+    cands = _rank_shorts_videos(((data.get("downloads") or {}).get("video") or []))
+    if not cands:
         log("gfwdev shorts: no mp4 in the API answer")
         return (False, None, None, "no_mp4")
-    ok, reason = _download_video_file(best["url"], out_path, urlopen=urlopen)
-    if not ok:
-        return (False, None, None, reason)
-    return (True, data.get("title") or None, data.get("thumbnail") or None, None)
+    for cand in cands[:3]:
+        ok, reason = _download_video_file(cand["url"], out_path, urlopen=urlopen)
+        if ok:
+            return (True, title, thumb, None)
+        log("gfwdev shorts: candidate %s failed (%s), trying the next"
+            % (cand.get("quality"), reason))
+    # Every direct download failed — try yt-dlp on the DIRECT
+    # googlevideo URL (best candidate first).
+    try:
+        if download_media_link(cands[0]["url"], out_path):
+            log("gfwdev shorts: yt-dlp on the direct URL worked")
+            return (True, title, thumb, None)
+    except Exception as e:
+        log("gfwdev shorts: yt-dlp on the direct URL failed:", e)
+    return (False, None, None, "video_download_failed")
+
+
+def _shorts_fail_notice(reason):
+    """A short Persian failure notice for a Shorts download, carrying
+    the specific reason (Edit 40 — the old hardcoded 'یوتیوب جواب
+    نداد' blamed YouTube for every failure, including a missing
+    license and a blocked video download)."""
+    if not reason:
+        return "دانلود نشد"
+    if reason == "no_key":
+        return "دانلود نشد: لایسنس شورت ست نیست"
+    if reason == "api_failed":
+        return "دانلود نشد: سرویس شورت جواب نداد"
+    if reason.startswith("api_error:"):
+        msg = reason[len("api_error:"):].strip()
+        return "دانلود نشد: " + msg[:80] if msg else "دانلود نشد: سرویس شورت خطا داد"
+    if reason == "no_mp4":
+        return "دانلود نشد: ویدیویی پیدا نشد"
+    if reason in ("video_download_failed", "empty_file", "size_mismatch"):
+        return "دانلود نشد: دانلود ویدیو کامل نشد"
+    return "دانلود نشد"
 
 
 # ---- Edit 38: dl/ dir (command 21 — تبدیل ویدیو به لینک) ----
@@ -1456,6 +1531,23 @@ def trial_remaining(trial):
     return None
 
 
+def _log_url(url):
+    """A log-safe short form of a download URL. For a googlevideo
+    (signed videoplayback) URL only the host + itag are logged —
+    the full signed URL never goes into the logs. Other links are
+    logged whole (they are public links)."""
+    try:
+        p = urllib.parse.urlparse(url or "")
+        host = p.netloc or ""
+        if "googlevideo" in host:
+            q = urllib.parse.parse_qs(p.query or "")
+            itag = (q.get("itag") or [None])[0]
+            return host + (" (itag %s)" % itag if itag else "")
+        return url or ""
+    except Exception:
+        return (url or "")[:80]
+
+
 def download_media_link(url, out_path):
     """Download an Instagram/TikTok/YouTube-Shorts video with yt-dlp.
     For TikTok, when yt-dlp fails (datacenter IP blocked/throttled),
@@ -1468,7 +1560,13 @@ def download_media_link(url, out_path):
     only checks out_path (.mp4) — a successful download looked like
     a failure. --merge-output-format mp4 --remux-video mp4 forces a
     real .mp4, and if the file still lands under another extension
-    it is renamed to out_path as a safety net."""
+    it is renamed to out_path as a safety net.
+    Edit 40 — yt-dlp's stderr is logged from the START (first 500
+    chars), not the tail: the old [-200:] only kept the cookies
+    hint at the end and hid the actual error line. Also a direct
+    googlevideo URL (a direct file URL, no YouTube page fetch) is
+    handled by the same call — the generic extractor downloads it
+    as-is (verified mechanically)."""
     try:
         r = subprocess.run(
             [
@@ -1491,9 +1589,9 @@ def download_media_link(url, out_path):
                         return True
                     except OSError as e:
                         log("yt-dlp rename failed:", e)
-            log("yt-dlp download failed for %s: %s" % (url, (r.stderr or "")[-200:]))
+            log("yt-dlp download failed for %s: %s" % (_log_url(url), (r.stderr or "")[:500]))
         else:
-            log("yt-dlp download failed for %s: %s" % (url, (r.stderr or "")[-200:]))
+            log("yt-dlp download failed for %s: %s" % (_log_url(url), (r.stderr or "")[:500]))
     except Exception as e:
         log("yt-dlp download failed:", e)
     if _is_tiktok_url(url):
@@ -1558,6 +1656,75 @@ COMMANDS_TEXT = (
     + SEP
 )
 
+# Edit 40 — the panel is a SHORT styled message from the SELF, in
+# the SAME chat the پنل command was typed in. A bot sending a
+# message to a user id always lands in the BOT's own PV with that
+# user, so the helper bot could never deliver the panel into Saved
+# Messages or any other chat — that is why Ali's panel showed up
+# in the Helper PV instead of where he typed پنل. The full command
+# list is the GUIDE, not the panel. The buttons are Telethon
+# Button.inline objects: plain dicts are silently dropped by
+# build_reply_markup (verified against Telethon 1.46 source).
+# callback_data hp:<n>, 3 per row, 21 buttons = 7 rows exactly.
+PANEL_TEXT = (
+    "<b>⚡ پنل باز شد</b>\n"
+    + SEP + "\n👇 <b>دستور رو انتخاب کن:</b>"
+)
+PANEL_LABELS = [
+    "پنل", "راهنما", "پینگ", "نصب اتکرها", "ساعت", "ساعت بیو",
+    "ریسنت", "دانلود", "اسپم", "دشمن", "آپدیت", "ساخت استیکر",
+    "تبدیل به گیف", "مدیر", "دانلودر", "مشخصات", "آیدی",
+    "تبدیل به ویدیو مسیج", "سیو", "ست هلپر", "تبدیل ویدیو به لینک",
+]
+
+
+def _panel_keyboard():
+    """The 21 command buttons, 3 per row, callback_data hp:<n>."""
+    keyboard = []
+    row = []
+    for i, label in enumerate(PANEL_LABELS, start=1):
+        row.append(Button.inline(label, b"hp:%d" % i))
+        if len(row) == 3:
+            keyboard.append(row)
+            row = []
+    if row:
+        keyboard.append(row)
+    return keyboard
+
+
+def _back_keyboard():
+    """A single back button (hp:menu) for the guide views."""
+    return [[Button.inline("↩️ برگشت به پنل", b"hp:menu")]]
+
+
+# Edit 40 — one short guide section per command, shown when its
+# panel button is tapped (the message edits in place, with only a
+# back button underneath). Mirrors helper.php helperGuideMap()
+# (the inline panel's copy) — the two must stay in sync.
+GUIDE_MAP = {
+    1: "<b>۱. پنل</b>\n<code>پنل</code> — لیست دستورات رو نشون می‌ده (همین پنل).",
+    2: "<b>۲. راهنما</b>\n<code>راهنما</code> — همین توضیحات رو نشون می‌ده.",
+    3: "<b>۳. پینگ</b>\n<code>پینگ</code> — پینگ سلف رو به میلی‌ثانیه نشون می‌ده.",
+    4: "<b>۴. نصب اتکرها</b>\n<code>نصب اتکرها [N]</code> — اتکرها رو توی همون گروهی که دستور رو توش زدی ادمین می‌کنه؛ اتکر اصلی فول دسترسی، بقیه فقط پیام. اگه عدد بدی (مثلاً <code>نصب اتکر 2</code>) فقط همون تعداد اد می‌شن؛ بدون عدد همه اد می‌شن.",
+    5: "<b>۵. ساعت</b>\n<code>ساعت روشن</code> / <code>ساعت خاموش</code> — ساعت تهران رو کنار اسمت می‌ذاره و سر هر دقیقه آپدیت می‌کنه.\n<b>بخش دوم — فونت ساعت:</b> <code>فونت ساعت روشن</code> / <code>فونت ساعت خاموش</code> — وقتی ساعت روشنه، عددهای ساعت هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
+    6: "<b>۶. ساعت بیو</b>\n<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت پاک نمی‌شه، فقط ساعت جلوش اضافه می‌شه و با خاموش کردن ساعت بیو، بیوت دقیقاً مثل قبل برمی‌گرده.\n<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — مثل فونت ساعت، عددهای ساعتِ بیو هر دقیقه با یه فونت جدید نوشته می‌شن (۱۰ تا فونت). با خاموش کردنش عددها دوباره عادی می‌شن.",
+    7: "<b>۷. ریسنت</b>\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی (متن، عکس، ویدیو، فایل، عکس تایم‌دار، ویس، گیف، استیکر) رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه. فایل‌های بزرگ‌تر از ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شن و موقع حذف هم قابل بازیابی نیستن.",
+    8: "<b>۸. دانلود</b>\n<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (ویدیو مسیج و عکس تایم‌دار هم سیو می‌شن). مثال: <code>دانلود https://t.me/chan/123</code>",
+    9: "<b>۹. اسپم</b>\n<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (هر ۵ پیام ۲ ثانیه استراحت، حداکثر ۱۰۰۰). <code>اسپم سرعتی [N] [متن]</code> همون کار رو بدون استراحت می‌کنه. اگه روی پیام کسی ریپلای کنی و اسپم بزنی، همه پیام‌های اسپم هم روی پیام اون شخص ریپلای می‌شن.",
+    10: "<b>۱۰. دشمن</b>\n<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — توی گروه روی پیام طرف ریپلای کن و دستور رو بزن (توی پیوی لازم به ریپلای نیست)؛ سلف خودش به پیام‌های اون شخص فقط با متن‌های ذخیره‌شده اتکر ریپلای می‌ده. <code>لیست دشمنان</code> لیست رو نشون می‌ده و <code>پاکسازی دشمنان</code> همه رو پاک می‌کنه.",
+    11: "<b>۱۱. آپدیت</b>\n<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه؛ اگه ویدیو، عکس یا ویس تایم‌داری از دستش در رفته بود، سیوش می‌کنه. بدون آیدی، پیوی همون چت بررسی می‌شه.",
+    12: "<b>۱۲. ساخت استیکر</b>\n<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.",
+    13: "<b>۱۳. تبدیل به گیف</b>\n<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.",
+    14: "<b>۱۴. مدیر</b>\n<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره (توی گروه روی پیام طرف ریپلای کن؛ توی پیوی لازم نیست). هرکی مدیر شد، دستورها رو باید با نقطه بزنه (مثلاً <code>.پینگ</code>) و فقط به دستورهای ۱ تا ۴، ۸ تا ۱۰، ۱۲ و ۱۳ دسترسی داره. <code>لیست مدیران</code> لیست رو نشون می‌ده و <code>پاکسازی مدیران</code> همه رو پاک می‌کنه.",
+    15: "<b>۱۵. دانلودر</b>\n<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — اینستا و تیکتاک و شورت ویدیوهای یوتیوب (فقط شورت، نه ویدیوهای معمولی یوتیوب). وقتی روشنه، هرجا لینک این سه‌تا فرستاده بشه، پیام لینک همون لحظه حذف می‌شه و ویدیوش بدون کپشن فرستاده می‌شه.",
+    16: "<b>۱۶. مشخصات</b>\n<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).",
+    17: "<b>۱۷. آیدی</b>\n<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایلش رو با آیدی و آیدی عددی و بقیه مشخصاتش نشون می‌ده. توی پیوی همون شخص رو نشون می‌ده.",
+    18: "<b>۱۸. تبدیل به ویدیو مسیج</b>\n<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.",
+    19: "<b>۱۹. سیو</b>\n<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه. اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.",
+    20: "<b>۲۰. ست هلپر</b>\n<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن — /setinline). خود دستور <code>پنل</code> همون‌جا که می‌زنیش، از طرف سلف با منوی دکمه‌ای میاد. برای حذف هلپر (و وب‌هوکش) بزن: <code>ست هلپر حذف</code>.",
+    21: "<b>۲۱. تبدیل ویدیو به لینک</b>\n<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ لینکش رو می‌گیری. تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر.",
+}
+
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
 # Edit 38 — renumbered 1-21 to match the panel exactly (ساعت بیو
 # is 6, ست هلپر is 20, تبدیل ویدیو به لینک is 21 in both),
@@ -1616,7 +1783,7 @@ GUIDE_TEXT_2 = (
     "<b>۱۹. سیو</b>\n"
     "<code>سیو [آیدی]</code> — روی پیام کسی ریپلای کن و فقط بنویس سیو؛ اون پیام می‌ره توی سیو مسیج و پیام «سیو» خودت از چت پاک می‌شه (تو چت طرف هیچی دیده نمی‌شه). اگه جلوش آیدی بدی (مثلاً <code>سیو 123456789</code> یا <code>سیو @user</code>) پیام به همون آیدی فور می‌شه، نه سیو مسیج. بدون ریپلای هیچی نمی‌شه.\n\n"
     "<b>۲۰. ست هلپر</b>\n"
-    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ بعدش پنل به‌جای پیام متنی، از طریق ربات هلپر با منوی شیشه‌ای میاد. اول خود ربات رو /start کن (ربات به کسی که استارتش نکرده پیام نمی‌ده)، بعد اینلاین مودش رو توی BotFather روشن کن (/setinline) تا با @یوزرنیم ربات بتونی پنل رو هرجا صدا بزنی. برای حذف هلپر (و وب‌هوکش) بزن: <code>ست هلپر حذف</code> — پنل دوباره متنی میاد.\n\n"
+    "<code>ست هلپر [توکن]</code> — توکن ربات هلپر رو از BotFather بگیر و بزن؛ هلپر فقط برای اینلاینه: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اول خود ربات رو /start کن، بعد اینلاین مودش رو توی BotFather روشن کن — /setinline). خود دستور <code>پنل</code> همون‌جا که می‌زنیش، از طرف سلف با منوی دکمه‌ای میاد. برای حذف هلپر (و وب‌هوکش) بزن: <code>ست هلپر حذف</code>.\n\n"
     "<b>۲۱. تبدیل ویدیو به لینک</b>\n"
     "<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (قابل استفاده توی AMD). برای سابسکرایبرها تا ۵۰۰ مگابایت، برای اونر اصلی بدون محدودیت. لینک ۷ روز اعتبار داره."
 )
@@ -1771,6 +1938,11 @@ class SelfBot:
         # the NewMessage watcher never fires for edits, so the link
         # used to stay in the chat undeleted.
         self.client.add_event_handler(self.on_edited_message, events.MessageEdited(outgoing=True))
+        # Edit 40 — taps on the self's panel buttons (the menu the
+        # پنل command sends); the handler ignores anything that is
+        # not our hp: callback data, so other bots' buttons are
+        # untouched.
+        self.client.add_event_handler(self.on_panel_callback, events.CallbackQuery())
         self.handler_registered = True
         log("watching all chats for commands + PVs for recent")
 
@@ -1786,11 +1958,60 @@ class SelfBot:
             return
         await self.handle_media_link(event, own=True)
 
-    async def _reply(self, event, text, parse_mode="html"):
-        """Reply to the command message (and remember it as our own)."""
-        sent = await event.reply(text, parse_mode=parse_mode)
+    async def _reply(self, event, text, parse_mode="html", buttons=None):
+        """Reply to the command message (and remember it as our own).
+        `buttons` (Edit 40) is a Telethon button layout — the panel
+        sends its 21-button menu through here."""
+        sent = await event.reply(text, parse_mode=parse_mode, buttons=buttons)
         self._mark_own(sent)
         return sent
+
+    async def send_panel(self, event):
+        """Edit 40 — the panel, from the SELF, in the same chat the
+        پنل command was typed in: short styled text + the 21 command
+        buttons. If the send with buttons fails, fall back to the
+        plain text panel so پنل never comes back empty."""
+        try:
+            return await self._reply(event, PANEL_TEXT, buttons=_panel_keyboard())
+        except Exception as e:
+            log("panel send failed, falling back to text:", e)
+        try:
+            return await self._reply(event, COMMANDS_TEXT)
+        except Exception as e:
+            log("panel fallback failed:", e)
+            return None
+
+    async def on_panel_callback(self, event):
+        """Edit 40 — a tap on the self's panel buttons (Telethon
+        CallbackQuery on the self's own message). Only the owner's
+        taps are handled; anyone else tapping the menu in a group is
+        ignored (after answering, so their button stops spinning).
+        hp:<n> edits to that command's guide text with ONLY a back
+        button; hp:menu restores the short panel + full menu. The
+        handler is registered for every callback query the account
+        receives, so it ignores anything that is not our hp: data."""
+        try:
+            data = (getattr(event, "data", b"") or b"").decode("utf-8", "replace")
+            if not data.startswith("hp:"):
+                return
+            try:
+                await event.answer()
+            except Exception:
+                pass
+            if getattr(event, "sender_id", None) != self.owner_id:
+                return
+            if data == "hp:menu":
+                await event.edit(PANEL_TEXT, parse_mode="html", buttons=_panel_keyboard())
+                return
+            m = re.match(r"^hp:(\d+)$", data)
+            if not m:
+                return
+            text = GUIDE_MAP.get(int(m.group(1)))
+            if text is None:
+                return
+            await event.edit(text, parse_mode="html", buttons=_back_keyboard())
+        except Exception as e:
+            log("panel callback failed:", e)
 
     async def _notify(self, event, text, is_manager=False):
         """Edit 35 — a short confirmation goes INTO the command
@@ -2266,11 +2487,12 @@ class SelfBot:
                 # The link message is already deleted, so a reply to
                 # it would fail — send the error as a plain message.
                 # Edit 35 — short, plain, no emoji. Edit 39 — a
-                # Shorts failure carries the brief reason ("یوتیوب
-                # جواب نداد"); other links keep the plain notice.
+                # Shorts failure carries the brief reason; Edit 40 —
+                # the SPECIFIC reason (the old hardcoded "یوتیوب
+                # جواب نداد" blamed YouTube for every failure).
                 notice = "دانلود نشد"
                 if is_shorts_url(link) and fail_reason:
-                    notice = "دانلود نشد: یوتیوب جواب نداد"
+                    notice = _shorts_fail_notice(fail_reason)
                 try:
                     sent = await self.client.send_message(
                         chat_id, notice, parse_mode=None)
@@ -2536,22 +2758,12 @@ class SelfBot:
         """Run one parsed command. `is_manager` = a manager's
         dot-prefixed command (only MANAGER_COMMANDS may run)."""
         if key == "panel":
-            # Edit 38 — with a helper bot set, the panel goes through
-            # the helper (a glass menu with one button per command);
-            # without one, or when the helper send fails, it is the
-            # plain text panel from the self as before.
-            # Edit 39 — the fallback is unconditional now: a helper
-            # failure (403, blocked, an exception) falls back to the
-            # text panel, and a failure of the text send itself is
-            # logged instead of dying silently.
+            # Edit 40 — the panel comes from the SELF, in the same
+            # chat, short + buttons. The helper bot is inline-only
+            # now and is never used to send the panel (a bot sending
+            # to a user id always lands in the bot's own PV).
             try:
-                try:
-                    via_helper = await self._send_panel_via_helper(event)
-                except Exception as e:
-                    log("panel via helper failed:", e)
-                    via_helper = False
-                if not via_helper:
-                    await self._reply(event, COMMANDS_TEXT)
+                await self.send_panel(event)
             except Exception as e:
                 log("panel failed:", e)
         elif key == "guide":
@@ -3532,43 +3744,14 @@ class SelfBot:
 
     # ----- helper bot: ست هلپر (command 20) + panel via helper -----
 
-    async def _send_panel_via_helper(self, event):
-        """Send the panel through the helper bot (Edit 38): the same
-        COMMANDS_TEXT, with one inline button per command
-        (callback_data hp:<n>, 3 per row). Returns True when the
-        helper sent it; False (no helper, or the send failed) means
-        the caller falls back to the self text panel."""
-        helper = get_helper(self.owner_id)
-        if not helper or not helper.get("token"):
-            return False
-        labels = [
-            "پنل", "راهنما", "پینگ", "نصب اتکرها", "ساعت", "ساعت بیو",
-            "ریسنت", "دانلود", "اسپم", "دشمن", "آپدیت", "ساخت استیکر",
-            "تبدیل به گیف", "مدیر", "دانلودر", "مشخصات", "آیدی",
-            "تبدیل به ویدیو مسیج", "سیو", "ست هلپر", "تبدیل ویدیو به لینک",
-        ]
-        keyboard = []
-        row = []
-        for i, label in enumerate(labels, start=1):
-            row.append({"text": label, "callback_data": "hp:%d" % i})
-            if len(row) == 3:
-                keyboard.append(row)
-                row = []
-        if row:
-            keyboard.append(row)
-        res = _bot_api(helper["token"], "sendMessage", {
-            "chat_id": getattr(event, "chat_id", None),
-            "text": COMMANDS_TEXT,
-            "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": keyboard},
-        })
-        return bool(res and res.get("ok"))
-
     async def set_helper_command(self, token, event):
         """ست هلپر <token> (command 20): validate the token with
         getMe, store it, set the webhook to /helper.php (inline +
-        callbacks need it; the panel-via-helper send does not).
-        The token is never logged. A bad token gets a short reply."""
+        callbacks need it). The token is never logged. A bad token
+        gets a short reply. Edit 40 — the helper is INLINE-ONLY
+        now: the panel command no longer uses it (the panel comes
+        from the self, in the same chat); the helper only answers
+        inline queries and the callbacks of messages it inserted."""
         res = _bot_api(token, "getMe", {})
         if not res or not res.get("ok"):
             await self._reply(event, "توکن هلپر درست نیست")
@@ -3587,16 +3770,14 @@ class SelfBot:
                 "allowed_updates": ["message", "callback_query", "inline_query"],
             })
         else:
-            # The token is still stored: panel-via-helper works
-            # (sendMessage needs no webhook); only inline/callbacks
-            # need the webhook, so they wait for the domain.
+            # The token is still stored: only inline/callbacks need
+            # the webhook, so they wait for the domain.
             log("set_helper: RAILWAY_PUBLIC_DOMAIN is not set — webhook skipped")
         await self._notify(
             event,
-            # Edit 39 — a bot cannot message someone who never
-            # started it: the old note never said /start, so every
-            # panel attempt 403ed and silently fell back to text.
-            "هلپر ست شد: @%s — اول ربات رو /start کن، بعد اینلاین مود رو توی BotFather روشن کن (/setinline)"
+            # Edit 40 — the panel comes from the self with the پنل
+            # command; the helper only powers the inline panel.
+            "هلپر ست شد: @%s — اول ربات رو /start کن، بعد /setinline؛ پنل با دستور پنل از طرف سلف میاد"
             % username,
         )
 
