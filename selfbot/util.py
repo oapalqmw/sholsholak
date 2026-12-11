@@ -214,6 +214,27 @@ def strip_bio_clock_prefix(about):
 
 SPAM_MAX = 1000  # the most messages one self-spam may send.
 
+# Persian/Arabic digits -> ASCII (a panel count reply may be typed
+# in Persian digits: "۵۰۰" is 500).
+_PANEL_DIGITS = str.maketrans(
+    "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def parse_panel_spam_count(text):
+    """A panel spam-count reply: a bare integer (Persian/Arabic
+    digits are fine), or None when the text is not a clean integer.
+    The 5..1000 range is checked by the caller (it owns the panel
+    note for an out-of-range number)."""
+    if not isinstance(text, str):
+        return None
+    t = text.strip().translate(_PANEL_DIGITS)
+    if not re.match(r"^\d+$", t):
+        return None
+    try:
+        return int(t)
+    except ValueError:
+        return None
+
 
 def parse_spam_command(text):
     """Parse a self-spam command.

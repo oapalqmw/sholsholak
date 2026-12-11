@@ -98,6 +98,7 @@ from util import (  # noqa: E402
     parse_install_command,
     parse_manager_command,
     parse_message_link,
+    parse_panel_spam_count,
     parse_recent_command,
     parse_save_command,
     parse_set_helper_command,
@@ -135,6 +136,7 @@ from telethon.tl.functions.messages import AddChatUserRequest  # noqa: E402
 from telethon.tl.functions.users import GetFullUserRequest  # noqa: E402
 from telethon.tl.types import (  # noqa: E402
     ChatAdminRights,
+    DocumentAttributeAnimated,
     DocumentAttributeSticker,
     InputStickerSetEmpty,
 )  # noqa: E402
@@ -158,6 +160,11 @@ POLL_SECONDS = 5
 HEARTBEAT_SECONDS = 30
 SPAM_BATCH = 5  # normal spam rests 2s after every 5 messages
 SPAM_REST_SECONDS = 2.0
+# Edit 42 — the helper panel (glass menu): the self polls the
+# helper_actions queue this often for panel-driven work.
+HELPER_ACTION_POLL_SECONDS = 2
+PANEL_SPAM_MIN_COUNT = 5  # a panel spam sends 5..1000 messages
+PANEL_SPAM_MAX_COUNT = 1000
 CACHE_MAX_ROWS = 500  # recent cache: at most 500 messages / 7 days
 CACHE_MAX_AGE = 7 * 24 * 3600
 # Edit 38 — the per-file arrival cap is 500 MB now (it was 50 MB:
@@ -888,6 +895,283 @@ def delete_helper_row(user_id=None, path=None):
     except Exception as e:
         log("helper delete failed:", e)
         return False
+
+
+# ---- Edit 42: the helper panel state + actions (glass menu) ----
+# The panel message (chat_id, message_id) is recorded here by the
+# self at summon time AND by helper.php on every callback; the
+# reply capture and the action executors edit THAT message via the
+# helper Bot API. helper_actions is the queue the helper writes
+# (via PHP) and the self polls (helper_action_loop, every ~2s).
+# `awaiting` values: '' | spam_text | spam_count | download_link |
+# update_user | enemy_set | enemy_del | manager_set | manager_del |
+# save_link | media_sticker | media_gif | media_videonote |
+# media_videolink. `spam_text_kind`: '' | text | sticker | gif.
+_PANEL_STATE_FIELDS = (
+    "panel_chat_id", "panel_message_id", "page", "spam_mode",
+    "spam_text_kind", "spam_text", "spam_media_path", "spam_count",
+    "awaiting", "spam_running", "spam_job_id", "updated_at",
+)
+_PANEL_STATE_DEFAULTS = {
+    "panel_chat_id": 0, "panel_message_id": 0, "page": "menu",
+    "spam_mode": "", "spam_text_kind": "", "spam_text": "",
+    "spam_media_path": "", "spam_count": 0, "awaiting": "",
+    "spam_running": 0, "spam_job_id": 0, "updated_at": 0,
+}
+_PANEL_STATE_INT_FIELDS = (
+    "panel_chat_id", "panel_message_id", "spam_count",
+    "spam_running", "spam_job_id",
+)
+
+
+def _ensure_panel_tables(path=None):
+    """The Edit 42 panel tables (the same DDL as
+    ensure_selfbot_schema above, functions.php ensureSelfbotSchema
+    and setup_database.php)."""
+    with db(path) as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS helper_panel_state"
+            "(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, "
+            "panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', "
+            "spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', "
+            "spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', "
+            "spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', "
+            "spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, "
+            "updated_at INTEGER DEFAULT 0)"
+        )
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS helper_actions"
+            "(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+            "action TEXT NOT NULL, payload TEXT DEFAULT '{}', "
+            "status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)"
+        )
+
+
+def get_panel_state(user_id=None, path=None):
+    """The helper panel state for one account (defaults when no row
+    exists yet). user_id defaults to this process's account."""
+    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            r = c.execute(
+                "SELECT * FROM helper_panel_state WHERE user_id = ?", (uid,)
+            ).fetchone()
+            state = dict(_PANEL_STATE_DEFAULTS)
+            if r:
+                for k in _PANEL_STATE_FIELDS:
+                    if k in r.keys() and r[k] is not None:
+                        state[k] = r[k]
+            return state
+    except Exception as e:
+        log("panel state read failed:", e)
+        return dict(_PANEL_STATE_DEFAULTS)
+
+
+def set_panel_state(user_id=None, path=None, **fields):
+    """Upsert panel state fields for one account (user_id defaults
+    to this process's account). Unknown fields are ignored."""
+    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
+    fields = {k: v for k, v in fields.items() if k in _PANEL_STATE_FIELDS}
+    if not fields:
+        return
+    for k in _PANEL_STATE_INT_FIELDS:
+        if k in fields:
+            try:
+                fields[k] = int(fields[k])
+            except (TypeError, ValueError):
+                fields[k] = 0
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            cols = list(fields.keys())
+            placeholders = ", ".join("?" for _ in cols)
+            sets = ", ".join(
+                "%s = excluded.%s" % (k, k) for k in cols + ["updated_at"]
+            )
+            c.execute(
+                "INSERT INTO helper_panel_state (user_id, %s, updated_at) "
+                "VALUES (?, %s, ?) ON CONFLICT(user_id) DO UPDATE SET %s"
+                % (", ".join(cols), placeholders, sets),
+                [uid] + [fields[k] for k in cols] + [int(time.time())],
+            )
+    except Exception as e:
+        log("panel state write failed:", e)
+
+
+def clear_panel_spam(user_id=None, path=None):
+    """Reset the panel spam flow (mode/text/kind/path/count +
+    awaiting + the running flag/job). The running task owns
+    spam_running while it runs — callers must not clear it under a
+    live task (summon_helper_panel skips the clear while one runs)."""
+    set_panel_state(
+        user_id, path, spam_mode="", spam_text_kind="", spam_text="",
+        spam_media_path="", spam_count=0, awaiting="",
+        spam_running=0, spam_job_id=0,
+    )
+
+
+def queue_helper_action(user_id, action, payload=None, path=None):
+    """Insert one helper_actions row (the panel flow + tests; the
+    PHP side writes its own rows directly). Returns the row id."""
+    _ensure_panel_tables(path)
+    with db(path) as c:
+        cur = c.execute(
+            "INSERT INTO helper_actions "
+            "(user_id, action, payload, status, created_at) "
+            "VALUES (?, ?, ?, 'pending', ?)",
+            (int(user_id), action,
+             json.dumps(payload or {}, ensure_ascii=False), int(time.time())),
+        )
+        return cur.lastrowid
+
+
+def take_pending_helper_actions(user_id, path=None):
+    """Pending helper_actions rows for one user, oldest first."""
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            return [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM helper_actions WHERE user_id = ? "
+                    "AND status = 'pending' ORDER BY id ASC",
+                    (int(user_id),),
+                ).fetchall()
+            ]
+    except Exception as e:
+        log("helper actions read failed:", e)
+        return []
+
+
+def mark_helper_action(action_id, status, path=None):
+    """Mark one helper_actions row done/failed."""
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            c.execute(
+                "UPDATE helper_actions SET status = ? WHERE id = ?",
+                (status, int(action_id)),
+            )
+    except Exception as e:
+        log("helper action mark failed:", e)
+
+
+def _panel_button(text, callback_data, style=None):
+    """One inline button (Bot API 9.4 inline-button "style":
+    "primary" = blue, "danger" = red — the same styles helper.php
+    uses for its panel)."""
+    b = {"text": text, "callback_data": callback_data}
+    if style:
+        b["style"] = style
+    return b
+
+
+def panel_count_keyboard():
+    """The spam count page: 50/100/150/200 (primary) + back to the
+    spam page (danger)."""
+    return [
+        [_panel_button("50", "hs:count:50", "primary"),
+         _panel_button("100", "hs:count:100", "primary")],
+        [_panel_button("150", "hs:count:150", "primary"),
+         _panel_button("200", "hs:count:200", "primary")],
+        [_panel_button("بازگشت", "hm:spam", "danger")],
+    ]
+
+
+def panel_start_keyboard():
+    """The spam start page: start (primary) + back to the count
+    page (danger)."""
+    return [
+        [_panel_button("شروع اسپم", "hs:start", "primary")],
+        [_panel_button("بازگشت", "hs:back", "danger")],
+    ]
+
+
+def panel_running_keyboard():
+    """The running spam page: only the stop button (danger)."""
+    return [[_panel_button("استپ اسپم", "hs:stop", "danger")]]
+
+
+def panel_back_keyboard():
+    """A lone back-to-menu button (danger) for outcome edits."""
+    return [[_panel_button("بازگشت", "hm:menu", "danger")]]
+
+
+def panel_spam_summary(state):
+    """The spam subject line for the panel pages: «متن: ...» for
+    text, «استیکر» / «گیف» for media (user text HTML-escaped)."""
+    state = state or {}
+    kind = state.get("spam_text_kind") or ""
+    if kind == "sticker":
+        return "استیکر"
+    if kind == "gif":
+        return "گیف"
+    return "متن: %s" % html.escape(state.get("spam_text") or "")
+
+
+def panel_spam_count_text(state):
+    """The count page: the subject + the reply-a-number note."""
+    return "%s\n\nیا عدد رو به همین پیام ریپلای کن (۵ تا ۱۰۰۰)" % (
+        panel_spam_summary(state))
+
+
+def panel_spam_start_text(state, note=""):
+    """The start page: an optional outcome line, then the subject,
+    the count and the mode."""
+    state = state or {}
+    mode = "سرعتی" if (state.get("spam_mode") or "") == "fast" else "معمولی"
+    lines = []
+    if note:
+        lines.append(note)
+        lines.append("")
+    lines.append(panel_spam_summary(state))
+    lines.append("تعداد: %d" % int(state.get("spam_count") or 0))
+    lines.append("حالت: %s" % mode)
+    return "\n".join(lines)
+
+
+def _split_panel_text(text, limit=4096):
+    """Split a long panel text into chunks of at most `limit` chars,
+    on line boundaries (the specs executor sends the overflow as
+    follow-up messages). A single overlong line is hard-split."""
+    if len(text) <= limit:
+        return [text]
+    chunks = []
+    cur = ""
+    for line in text.split("\n"):
+        add = line + "\n"
+        if cur and len(cur) + len(add) > limit:
+            chunks.append(cur.rstrip("\n"))
+            cur = ""
+        while len(add) > limit:
+            chunks.append(add[:limit])
+            add = add[limit:]
+        cur += add
+    if cur.strip():
+        chunks.append(cur.rstrip("\n"))
+    return chunks or [text]
+
+
+def _helper_bot_api(token, method, data):
+    """One helper-bot Bot API call (POST JSON, requests, 15s).
+    Returns the parsed payload dict, or None on any failure. The
+    token — and the URL carrying it — is NEVER logged. Module-level
+    so tests can monkeypatch it (like _bot_api)."""
+    url = "https://api.telegram.org/bot%s/%s" % (token, method)
+    try:
+        if requests is not None:
+            r = requests.post(url, json=data or {}, timeout=15)
+            return r.json()
+        body = json.dumps(data or {}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as e:
+        log("helper api %s failed: %s" % (method, e.__class__.__name__))
+        return None
 
 
 def _bot_api(token, method, data):
@@ -1643,6 +1927,10 @@ def ensure_selfbot_schema(path=None):
         ensure_recent_table(path)
         ensure_self_lists(path)
         ensure_helper_table(path)
+        # Edit 42 — the helper panel state + actions (the DDL is
+        # identical in functions.php ensureSelfbotSchema and
+        # setup_database.php; they live in the SELF's own DB).
+        _ensure_panel_tables(path)
 
 
 def _is_tiktok_url(url):
@@ -2052,6 +2340,40 @@ WELCOME_TEXT = (
 )
 
 
+# Edit 42 — a minimal event stand-in for panel-driven cores
+# that reply into a chat (install): the panel action has no
+# command message of its own, so reply() sends a real message
+# into that chat via the client.
+class _PanelChatEvent:
+    def __init__(self, bot, chat_id):
+        self._bot = bot
+        self.chat_id = int(chat_id)
+        self.is_private = int(chat_id) > 0
+        self.message = _PanelChatMessage(int(chat_id))
+
+    async def reply(self, text, parse_mode=None, buttons=None):
+        sent = await self._bot.client.send_message(
+            self.chat_id, text, parse_mode=parse_mode)
+        self._bot._mark_own(sent)
+        return sent
+
+
+class _PanelChatMessage:
+    """The message half of _PanelChatEvent (id 0: no real message)."""
+
+    def __init__(self, chat_id):
+        self.id = 0
+        self.chat_id = chat_id
+        self.text = ""
+        self.reply_to = None
+
+    async def delete(self):
+        return None
+
+    async def edit(self, text, parse_mode=None, buttons=None):
+        return self
+
+
 class SelfBot:
     def __init__(self, owner_id=None):
         # The account this instance acts as: Ali by default; a
@@ -2083,6 +2405,11 @@ class SelfBot:
         # on_deleted waits for the one it needs before deciding the
         # media is unrecoverable.
         self._recent_downloads = {}
+        # Edit 42 — the panel spam task (one at a time): the task,
+        # its job id (the helper_actions row id) and its stop flag.
+        self._panel_spam_task = None
+        self._panel_spam_job_id = 0
+        self._panel_spam_stop = None
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -2247,13 +2574,86 @@ class SelfBot:
         if target is None:
             target = results[0]
         try:
-            await target.click(event.chat_id)
+            clicked = await target.click(event.chat_id)
         except Exception as e:
             log("helper summon: click failed:", e)
             return False
+        # Edit 42 — record the panel identity (best effort): the
+        # reply capture and the action executors edit THIS message
+        # via the helper Bot API. click() returns the inserted
+        # Message (or None when the server does not echo it); the
+        # PHP side records it on the first callback either way.
+        try:
+            msg_id = getattr(clicked, "id", None)
+            chat_id = getattr(clicked, "chat_id", None) or event.chat_id
+            if msg_id:
+                running = (
+                    self._panel_spam_task is not None
+                    and not self._panel_spam_task.done()
+                )
+                set_panel_state(
+                    self.owner_id, panel_chat_id=int(chat_id),
+                    panel_message_id=int(msg_id), page="menu")
+                if not running:
+                    clear_panel_spam(self.owner_id)
+        except Exception as e:
+            log("helper summon: panel record failed:", e)
         log("helper summon: panel clicked into chat %s via @%s"
             % (event.chat_id, username))
         return True
+
+    def helper_api(self, method, data):
+        """A Bot API call as the HELPER bot (the self's OWN helper
+        row — never log the token). Returns the parsed JSON, or None
+        when no helper is set or the call fails. The panel is the
+        helper's message, so it is edited through this — never
+        through the Telethon client."""
+        helper = get_helper(self.owner_id)
+        token = (helper or {}).get("token") or ""
+        if not token:
+            return None
+        return _helper_bot_api(token, method, data)
+
+    def edit_panel(self, text, keyboard=None):
+        """Edit the recorded panel message via the helper Bot API.
+        Returns True when Telegram accepted the edit. Never raises
+        (a failed edit is logged and the handler continues). When
+        keyboard is None the message keeps its current buttons."""
+        state = get_panel_state(self.owner_id)
+        chat_id = int(state.get("panel_chat_id") or 0)
+        message_id = int(state.get("panel_message_id") or 0)
+        if not chat_id or not message_id:
+            return False
+        data = {"chat_id": chat_id, "message_id": message_id,
+                "text": text, "parse_mode": "HTML"}
+        if keyboard is not None:
+            data["reply_markup"] = {"inline_keyboard": keyboard}
+        try:
+            res = self.helper_api("editMessageText", data)
+        except Exception as e:
+            log("panel edit failed:", e)
+            return False
+        if not res or not res.get("ok"):
+            log("panel edit rejected")
+            return False
+        return True
+
+    def send_panel_message(self, text):
+        """Send a new message into the panel's chat via the helper
+        Bot API (the specs overflow). Returns True on success."""
+        state = get_panel_state(self.owner_id)
+        chat_id = int(state.get("panel_chat_id") or 0)
+        if not chat_id:
+            return False
+        try:
+            res = self.helper_api(
+                "sendMessage",
+                {"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+            )
+        except Exception as e:
+            log("panel send failed:", e)
+            return False
+        return bool(res and res.get("ok"))
 
     async def _notify(self, event, text, is_manager=False):
         """Edit 35 — a short confirmation goes INTO the command
@@ -2342,13 +2742,7 @@ class SelfBot:
         if not target_id:
             await self._notify(event, "روی پیام طرف ریپلای کن", is_manager)
             return
-        who = (first_name or ("@" + username if username else str(target_id))).strip()
-        if action == "set":
-            add_self_enemy(target_id, username, first_name)
-            note = "دشمن تنظیم شد: %s" % who
-        else:
-            remove_self_enemy(target_id)
-            note = "دشمن حذف شد: %s" % who
+        note = self._enemy_apply(action, target_id, username, first_name)
         # Delete the command message (nothing stays in the group
         # chat) and note it in Saved Messages. A manager's message
         # cannot always be deleted (no rights in this chat) — the
@@ -2364,6 +2758,17 @@ class SelfBot:
             self._mark_own(sent)
         except Exception as e:
             log("enemy: note to Saved Messages failed:", e)
+
+    @staticmethod
+    def _enemy_apply(action, target_id, username, first_name):
+        """Set/remove one enemy by explicit id (the DB write + the
+        note text). The command path and the panel path share it."""
+        who = (first_name or ("@" + username if username else str(target_id))).strip()
+        if action == "set":
+            add_self_enemy(target_id, username, first_name)
+            return "دشمن تنظیم شد: %s" % who
+        remove_self_enemy(target_id)
+        return "دشمن حذف شد: %s" % who
 
     async def enemy_auto_reply(self, event):
         """An enemy sent a message: reply to it with a saved attacker
@@ -2414,20 +2819,30 @@ class SelfBot:
         if not target_id:
             await self._notify(event, "روی پیام طرف ریپلای کن", is_manager)
             return
+        await self._notify(
+            event,
+            self._manager_apply(action, target_id, username, first_name),
+            is_manager,
+        )
+
+    @staticmethod
+    def _manager_apply(action, target_id, username, first_name):
+        """Set/remove one manager by explicit id (the DB write + the
+        note text). The command path and the panel path share it."""
         who = (first_name or ("@" + username if username else str(target_id))).strip()
         if action == "set":
             add_self_manager(target_id, username, first_name)
-            note = "مدیر تنظیم شد: %s — دستور با نقطه (.پینگ)" % who
-        else:
-            remove_self_manager(target_id)
-            note = "مدیر حذف شد: %s" % who
-        await self._notify(event, note, is_manager)
+            return "مدیر تنظیم شد: %s — دستور با نقطه (.پینگ)" % who
+        remove_self_manager(target_id)
+        return "مدیر حذف شد: %s" % who
 
     # ----- specs / id / video_note (commands 15-17, Edit 34) -----
 
-    async def specs_command(self, event):
+    async def build_specs_text(self):
         """مشخصات (command 16): the self's specs — the account, the
-        command states, and the Railway trial status (used / left)."""
+        command states, and the Railway trial status (used / left).
+        Returns the text (HTML); the command path replies it, the
+        panel action edits it into the panel."""
         me = self.me
         name = ""
         username = ""
@@ -2507,7 +2922,11 @@ class SelfBot:
                 lines.append("\U0001f4c5 روزهای مونده تریال: <b>%d روز</b>" % int(days))
             if is_trial is False:
                 lines.append("\u2139\ufe0f تریال تموم شده — اشتراک فعاله.")
-        await self._reply(event, "\n".join(lines))
+        return "\n".join(lines)
+
+    async def specs_command(self, event):
+        """مشخصات (command 16): reply with the specs text."""
+        await self._reply(event, await self.build_specs_text())
 
     async def id_command(self, event):
         """آیدی (command 17): reply to someone (or a PV peer) ->
@@ -2568,46 +2987,54 @@ class SelfBot:
                 except OSError:
                     pass
 
-    async def video_note_command(self, event):
+    async def video_note_command(self, event, target=None, src_path=None,
+                                 dest_chat_id=None, panel=False):
         """تبدیل به ویدیو مسیج (command 18): reply to a video ->
         convert it to a round video message (square crop, max 60s)
-        and send it."""
-        msg = event.message
-        reply_to = getattr(msg, "reply_to", None)
-        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
-        if not reply_to_msg_id:
-            await self._reply(
-                event,
-                "<b>❌ روی یه ویدیو ریپلای کن</b> — بعد دستور تبدیل به ویدیو مسیج رو بزن.",
-            )
-            return
-        try:
-            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
-        except Exception:
-            target = None
+        and send it. Edit 42 — the panel params work as in
+        make_sticker: the target message + an already-downloaded
+        file, the video message goes to dest_chat_id, the outcome
+        is returned as (ok, text)."""
+        msg = event.message if event is not None else None
         if target is None:
-            await self._reply(event, "<b>❌ پیام ریپلای‌شده پیدا نشد</b>.")
-            return
+            reply_to = getattr(msg, "reply_to", None) if msg is not None else None
+            reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+            if not reply_to_msg_id:
+                err = "<b>❌ روی یه ویدیو ریپلای کن</b> — بعد دستور تبدیل به ویدیو مسیج رو بزن."
+                if not panel:
+                    await self._reply(event, err)
+                return False, err
+            try:
+                target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+            except Exception:
+                target = None
+            if target is None:
+                err = "<b>❌ پیام ریپلای‌شده پیدا نشد</b>."
+                if not panel:
+                    await self._reply(event, err)
+                return False, err
         kind = self._media_kind(target)
         if kind not in ("video", "ttl_video", "video_note"):
-            await self._reply(
-                event,
-                "<b>❌ اون پیام ویدیو نیست</b> — روی یه ویدیو ریپلای کن.",
-            )
-            return
+            err = "<b>❌ اون پیام ویدیو نیست</b> — روی یه ویدیو ریپلای کن."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         if shutil.which("ffmpeg") is None:
-            await self._reply(
-                event, "<b>❌ تبدیل ویدیو مسیج در دسترس نیست</b> — ffmpeg نصب نشده."
-            )
-            return
+            err = "<b>❌ تبدیل ویدیو مسیج در دسترس نیست</b> — ffmpeg نصب نشده."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
+        dest = dest_chat_id if dest_chat_id is not None else (
+            event.chat_id if event is not None else None)
         tag = int(time.time())
-        src = os.path.join(CACHE_DIR, "vn_%d.mp4" % tag)
+        src = src_path or os.path.join(CACHE_DIR, "vn_%d.mp4" % tag)
         out = os.path.join(CACHE_DIR, "vn_%d_round.mp4" % tag)
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
-            got = await target.download_media(file=src)
-            if not got or not os.path.exists(src) or os.path.getsize(src) == 0:
-                raise RuntimeError("download failed")
+            if src_path is None:
+                got = await target.download_media(file=src)
+                if not got or not os.path.exists(src) or os.path.getsize(src) == 0:
+                    raise RuntimeError("download failed")
             res = subprocess.run(
                 ["ffmpeg", "-y", "-i", src, "-vf",
                  "crop=min(iw\\,ih):min(iw\\,ih),scale=480:480",
@@ -2618,14 +3045,17 @@ class SelfBot:
             if res.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
                 raise RuntimeError("ffmpeg failed")
             sent = await self.client.send_file(
-                event.chat_id, out, video_note=True, reply_to=msg.id
+                dest, out, video_note=True,
+                reply_to=(msg.id if msg is not None and not panel else None),
             )
             self._mark_own(sent)
+            return True, "ویدیو مسیج ساخته شد"
         except Exception as e:
             log("video_note failed:", e)
-            await self._reply(
-                event, "<b>❌ ویدیو مسیج ساخته نشد</b> — %s" % str(e)[:80]
-            )
+            err = "<b>❌ ویدیو مسیج ساخته نشد</b> — %s" % str(e)[:80]
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         finally:
             for pth in (src, out):
                 try:
@@ -2813,30 +3243,27 @@ class SelfBot:
 
     # ----- update: recover missed TTL media from a PV's history -----
 
-    async def update_command(self, username, event):
-        """آپدیت [@یوزرنیم] — fetch the PV's recent history and save
+    async def _update_core(self, username, chat_id):
+        """آپدیت [@یوزرنیم] — fetch a PV's recent history and save
         any timed photo/video/voice that is not already in the recent
-        cache (i.e. it arrived while the self-bot was offline)."""
+        cache (i.e. it arrived while the self-bot was offline).
+        `chat_id` is the PV to check (0 = unknown — the username is
+        required then). Returns the outcome text (HTML); the command
+        path replies it, the panel action edits it into the panel."""
         if username:
             try:
                 user = await self.client.get_entity(username)
                 chat_id = int(getattr(user, "id", 0))
             except Exception:
-                await self._reply(event, "<b>❌ اون یوزرنیم پیدا نشد</b>.")
-                return
-        elif getattr(event, "is_private", False):
-            chat_id = int(event.chat_id)
-        else:
-            await self._reply(
-                event,
-                "<b>❌ یوزرنیم رو بده</b> — مثال: <code>آپدیت @kspslmsb</code>",
+                return "<b>❌ اون یوزرنیم پیدا نشد</b>."
+        elif not chat_id:
+            return (
+                "<b>❌ یوزرنیم رو بده</b> — مثال: <code>آپدیت @kspslmsb</code>"
             )
-            return
         try:
             history = await self.client.get_messages(chat_id, limit=50)
         except Exception as e:
-            await self._reply(event, "<b>❌ نتونستم پیوی رو بخونم</b> — %s" % str(e)[:80])
-            return
+            return "<b>❌ نتونستم پیوی رو بخونم</b> — %s" % str(e)[:80]
         saved = 0
         missed = 0
         for m in history or []:
@@ -2885,59 +3312,83 @@ class SelfBot:
                 log("update: recovery failed for", chat_id, m.id, e)
                 missed += 1
         if saved:
-            await self._reply(
-                event,
+            return (
                 "<b>✅ آپدیت تموم شد</b> — %d پیام تایم‌دار سیو شد.%s"
-                % (saved, " (%d تا قابل بازیابی نبود)" % missed if missed else ""),
+                % (saved, " (%d تا قابل بازیابی نبود)" % missed if missed else "")
             )
-        else:
-            await self._reply(
-                event,
-                "<b>✅ آپدیت تموم شد</b> — چیزی برای سیو کردن پیدا نشد.%s"
-                % (" (%d تا قابل بازیابی نبود)" % missed if missed else ""),
-            )
+        return (
+            "<b>✅ آپدیت تموم شد</b> — چیزی برای سیو کردن پیدا نشد.%s"
+            % (" (%d تا قابل بازیابی نبود)" % missed if missed else "")
+        )
+
+    async def update_command(self, username, event):
+        """آپدیت [@یوزرنیم] — the command path: the PV is the chat
+        the command was typed in (when it is a PV)."""
+        chat_id = int(event.chat_id) if getattr(event, "is_private", False) else 0
+        await self._reply(event, await self._update_core(username, chat_id))
 
     # ----- sticker: reply to a photo -> a WebP sticker -----
 
-    async def make_sticker(self, event):
+    async def make_sticker(self, event, target=None, src_path=None,
+                           dest_chat_id=None, panel=False):
         """ساخت استیکر — reply to a photo; it is resized to 512x512
-        WebP and sent back as a sticker."""
-        msg = event.message
-        reply_to = getattr(msg, "reply_to", None)
-        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
-        if not reply_to_msg_id:
-            await self._reply(event, "<b>❌ روی یه عکس ریپلای کن</b> — ساخت استیکر روی عکس کار می‌کنه.")
-            return
-        try:
-            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
-        except Exception:
-            target = None
+        WebP and sent back as a sticker. Edit 42 — the panel path
+        passes the target message (the panel reply itself) and an
+        already-downloaded file, and the sticker goes to
+        dest_chat_id (the panel's chat): then nothing is replied to
+        a command message (there is none) — the outcome is returned
+        as (ok, text). Returns (ok, text) in both paths; the command
+        path still replies its errors itself."""
+        msg = event.message if event is not None else None
+        if target is None:
+            reply_to = getattr(msg, "reply_to", None) if msg is not None else None
+            reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+            if not reply_to_msg_id:
+                err = "<b>❌ روی یه عکس ریپلای کن</b> — ساخت استیکر روی عکس کار می‌کنه."
+                if not panel:
+                    await self._reply(event, err)
+                return False, err
+            try:
+                target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+            except Exception:
+                target = None
         if target is None or self._media_kind(target) != "photo":
-            await self._reply(event, "<b>❌ روی یه عکس ریپلای کن</b> — پیام ریپلای‌شده عکس نیست.")
-            return
+            err = "<b>❌ روی یه عکس ریپلای کن</b> — پیام ریپلای‌شده عکس نیست."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         try:
             from PIL import Image
         except ImportError:
-            await self._reply(event, "<b>❌ ساخت استیکر در دسترس نیست</b> — کتابخانه تصویر نصب نشده.")
-            return
-        src = os.path.join(CACHE_DIR, "stk_%s.jpg" % int(time.time()))
+            err = "<b>❌ ساخت استیکر در دسترس نیست</b> — کتابخانه تصویر نصب نشده."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
+        dest = dest_chat_id if dest_chat_id is not None else (
+            event.chat_id if event is not None else None)
+        src = src_path or os.path.join(CACHE_DIR, "stk_%s.jpg" % int(time.time()))
         out = os.path.join(CACHE_DIR, "stk_%s.webp" % int(time.time()))
         try:
-            got = await target.download_media(file=src)
-            if not got or not os.path.exists(src):
-                raise RuntimeError("download failed")
+            if src_path is None:
+                got = await target.download_media(file=src)
+                if not got or not os.path.exists(src):
+                    raise RuntimeError("download failed")
             img = Image.open(src).convert("RGBA")
             img.thumbnail((512, 512), Image.LANCZOS)
             img.save(out, "WEBP")
             sent = await self.client.send_file(
-                event.chat_id, out,
+                dest, out,
                 attributes=[DocumentAttributeSticker(alt="✨", stickerset=InputStickerSetEmpty())],
-                reply_to=msg.id,
+                reply_to=(msg.id if msg is not None and not panel else None),
             )
             self._mark_own(sent)
+            return True, "استیکر ساخته شد"
         except Exception as e:
             log("make_sticker failed:", e)
-            await self._reply(event, "<b>❌ استیکر ساخته نشد</b> — %s" % str(e)[:80])
+            err = "<b>❌ استیکر ساخته نشد</b> — %s" % str(e)[:80]
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         finally:
             for p in (src, out):
                 try:
@@ -2947,31 +3398,45 @@ class SelfBot:
 
     # ----- gif: reply to a photo or video -> a GIF -----
 
-    async def make_gif(self, event):
-        """تبدیل به گیف — reply to a photo (PIL) or a video (ffmpeg)."""
-        msg = event.message
-        reply_to = getattr(msg, "reply_to", None)
-        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
-        if not reply_to_msg_id:
-            await self._reply(event, "<b>❌ روی یه عکس یا ویدیو ریپلای کن</b> — تبدیل به گیف روی عکس و ویدیو کار می‌کنه.")
-            return
-        try:
-            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
-        except Exception:
-            target = None
+    async def make_gif(self, event, target=None, src_path=None,
+                       dest_chat_id=None, panel=False):
+        """تبدیل به گیف — reply to a photo (PIL) or a video (ffmpeg).
+        Edit 42 — the panel params work as in make_sticker: the
+        target message + an already-downloaded file, the GIF goes to
+        dest_chat_id, the outcome is returned as (ok, text)."""
+        msg = event.message if event is not None else None
         if target is None:
-            await self._reply(event, "<b>❌ پیام ریپلای‌شده پیدا نشد</b>.")
-            return
-        kind = self._media_kind(target)
+            reply_to = getattr(msg, "reply_to", None) if msg is not None else None
+            reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+            if not reply_to_msg_id:
+                err = "<b>❌ روی یه عکس یا ویدیو ریپلای کن</b> — تبدیل به گیف روی عکس و ویدیو کار می‌کنه."
+                if not panel:
+                    await self._reply(event, err)
+                return False, err
+            try:
+                target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+            except Exception:
+                target = None
+            if target is None:
+                err = "<b>❌ پیام ریپلای‌شده پیدا نشد</b>."
+                if not panel:
+                    await self._reply(event, err)
+                return False, err
+        kind = self._media_kind(target) if target is not None else ""
         if kind not in ("photo", "video"):
-            await self._reply(event, "<b>❌ روی یه عکس یا ویدیو ریپلای کن</b> — پیام ریپلای‌شده عکس یا ویدیو نیست.")
-            return
-        src = os.path.join(CACHE_DIR, "gif_%s%s" % (int(time.time()), ".jpg" if kind == "photo" else ".mp4"))
+            err = "<b>❌ روی یه عکس یا ویدیو ریپلای کن</b> — پیام ریپلای‌شده عکس یا ویدیو نیست."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
+        dest = dest_chat_id if dest_chat_id is not None else (
+            event.chat_id if event is not None else None)
+        src = src_path or os.path.join(CACHE_DIR, "gif_%s%s" % (int(time.time()), ".jpg" if kind == "photo" else ".mp4"))
         out = os.path.join(CACHE_DIR, "gif_%s.gif" % int(time.time()))
         try:
-            got = await target.download_media(file=src)
-            if not got or not os.path.exists(src):
-                raise RuntimeError("download failed")
+            if src_path is None:
+                got = await target.download_media(file=src)
+                if not got or not os.path.exists(src):
+                    raise RuntimeError("download failed")
             if kind == "photo":
                 from PIL import Image
                 img = Image.open(src).convert("RGB")
@@ -2979,8 +3444,10 @@ class SelfBot:
                 img.save(out, "GIF")
             else:
                 if shutil.which("ffmpeg") is None:
-                    await self._reply(event, "<b>❌ تبدیل ویدیو به گیف در دسترس نیست</b> — ffmpeg نصب نشده.")
-                    return
+                    err = "<b>❌ تبدیل ویدیو به گیف در دسترس نیست</b> — ffmpeg نصب نشده."
+                    if not panel:
+                        await self._reply(event, err)
+                    return False, err
                 res = subprocess.run(
                     ["ffmpeg", "-y", "-i", src, "-vf",
                      "fps=12,scale=320:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse",
@@ -2989,11 +3456,17 @@ class SelfBot:
                 )
                 if res.returncode != 0 or not os.path.exists(out):
                     raise RuntimeError("ffmpeg failed")
-            sent = await self.client.send_file(event.chat_id, out, reply_to=msg.id)
+            sent = await self.client.send_file(
+                dest, out,
+                reply_to=(msg.id if msg is not None and not panel else None))
             self._mark_own(sent)
+            return True, "گیف ساخته شد"
         except Exception as e:
             log("make_gif failed:", e)
-            await self._reply(event, "<b>❌ گیف ساخته نشد</b> — %s" % str(e)[:80])
+            err = "<b>❌ گیف ساخته نشد</b> — %s" % str(e)[:80]
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         finally:
             for p in (src, out):
                 try:
@@ -3108,10 +3581,351 @@ class SelfBot:
                 self.spam_messages(n, body, fast, event, quiet=True, reply_to=reply_to)
             )
 
+    # ----- Edit 42: the helper panel reply capture -----
+    # A reply to the recorded panel message is panel INPUT, never a
+    # command (and never a media link): the panel is waiting for it
+    # (state.awaiting). Only the exact recorded (chat_id,
+    # message_id) pair counts — a reply to any other message, or a
+    # message with no awaiting value, passes through to normal
+    # dispatch untouched.
+    def _panel_reply_state(self, event):
+        """The panel state when this outgoing message is a reply to
+        the recorded panel message AND the panel is waiting for
+        input; else None."""
+        msg = event.message
+        if msg is None:
+            return None
+        reply_to = getattr(getattr(msg, "reply_to", None), "reply_to_msg_id", None)
+        if not reply_to:
+            return None
+        state = get_panel_state(self.owner_id)
+        if not (state.get("awaiting") or ""):
+            return None
+        panel_msg = int(state.get("panel_message_id") or 0)
+        panel_chat = int(state.get("panel_chat_id") or 0)
+        if not panel_msg or not panel_chat:
+            return None
+        try:
+            if int(reply_to) != panel_msg or int(event.chat_id) != panel_chat:
+                return None
+        except (TypeError, ValueError):
+            return None
+        return state
+
+    async def handle_panel_reply(self, event):
+        """Consume one reply to the panel message, by awaiting value.
+        The input message is deleted ONLY after a successful capture
+        (an invalid count/link keeps it, so the user sees what was
+        wrong). Panel edits use helper_api with the CURRENT panel
+        chat/message from the state; a failed edit is logged and the
+        handler continues — it never crashes."""
+        state = get_panel_state(self.owner_id)
+        awaiting = (state.get("awaiting") or "").strip()
+        if not awaiting:
+            return
+        try:
+            if awaiting == "spam_text":
+                await self._panel_reply_spam_text(event, state)
+            elif awaiting == "spam_count":
+                await self._panel_reply_spam_count(event, state)
+            elif awaiting == "download_link":
+                await self._panel_reply_download_link(event, state)
+            elif awaiting == "update_user":
+                await self._panel_reply_update_user(event, state)
+            elif awaiting in ("enemy_set", "enemy_del"):
+                await self._panel_reply_enemy(
+                    event, state, "set" if awaiting == "enemy_set" else "remove")
+            elif awaiting in ("manager_set", "manager_del"):
+                await self._panel_reply_manager(
+                    event, state, "set" if awaiting == "manager_set" else "remove")
+            elif awaiting == "save_link":
+                await self._panel_reply_save_link(event, state)
+            elif awaiting in ("media_sticker", "media_gif",
+                             "media_videonote", "media_videolink"):
+                await self._panel_reply_media(event, state, awaiting)
+            else:
+                log("panel reply: unknown awaiting value:", awaiting)
+        except Exception as e:
+            log("panel reply failed:", e)
+
+    async def _panel_delete_input(self, event):
+        """Delete the user's panel input message (best effort)."""
+        try:
+            await event.message.delete()
+        except Exception as e:
+            log("panel reply: could not delete the input message:", e)
+
+    async def _panel_reply_spam_text(self, event, state):
+        """awaiting=spam_text: capture the text, or a sticker/GIF
+        (downloaded NOW into CACHE_DIR — the input message is
+        deleted right after capture). Then the count page."""
+        msg = event.message
+        text = (getattr(msg, "text", None) or "").strip()
+        kind = self._media_kind(msg)
+        spam_kind = ""
+        spam_text = ""
+        spam_path = ""
+        if text:
+            spam_kind = "text"
+            spam_text = text
+        elif kind == "sticker":
+            spam_kind = "sticker"
+        elif kind == "gif":
+            spam_kind = "gif"
+        else:
+            self.edit_panel("متن یا استیکر یا گیف بفرست",
+                            keyboard=panel_back_keyboard())
+            return
+        if spam_kind in ("sticker", "gif"):
+            ext = ""
+            try:
+                ext = getattr(getattr(msg, "file", None), "ext", "") or ""
+            except Exception:
+                pass
+            if not ext:
+                ext = ".webp" if spam_kind == "sticker" else ".mp4"
+            if not ext.startswith("."):
+                ext = "." + ext
+            spam_path = os.path.join(
+                CACHE_DIR, "panel_spam_%s_%s%s"
+                % (int(time.time()), getattr(msg, "id", 0), ext))
+            try:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                got = await msg.download_media(file=spam_path)
+                if not got or not os.path.exists(spam_path) \
+                        or os.path.getsize(spam_path) == 0:
+                    raise RuntimeError("download failed")
+            except Exception as e:
+                log("panel spam media download failed:", e)
+                self.edit_panel("دانلود رسانه نشد — دوباره بفرست",
+                                keyboard=panel_back_keyboard())
+                return
+        set_panel_state(
+            self.owner_id, spam_text_kind=spam_kind, spam_text=spam_text,
+            spam_media_path=spam_path, awaiting="spam_count",
+            page="spam_count")
+        await self._panel_delete_input(event)
+        self.edit_panel(
+            panel_spam_count_text(get_panel_state(self.owner_id)),
+            keyboard=panel_count_keyboard())
+
+    async def _panel_reply_spam_count(self, event, state):
+        """awaiting=spam_count: a typed number (5..1000) -> the
+        start page. An invalid number keeps the input AND the
+        awaiting value, and the panel says so."""
+        text = (getattr(event.message, "text", None) or "").strip()
+        n = parse_panel_spam_count(text)
+        if n is None or n < PANEL_SPAM_MIN_COUNT or n > PANEL_SPAM_MAX_COUNT:
+            self.edit_panel(
+                "عدد باید بین ۵ و ۱۰۰۰ باشه — دوباره بفرست",
+                keyboard=panel_count_keyboard())
+            return
+        set_panel_state(
+            self.owner_id, spam_count=n, awaiting="", page="spam_start")
+        await self._panel_delete_input(event)
+        self.edit_panel(
+            panel_spam_start_text(get_panel_state(self.owner_id)),
+            keyboard=panel_start_keyboard())
+
+    async def _panel_reply_download_link(self, event, state):
+        """awaiting=download_link: a t.me message link -> download
+        it to Saved Messages (the download core) and edit the panel
+        with the outcome. An invalid link keeps awaiting."""
+        link = (getattr(event.message, "text", None) or "").strip()
+        if not parse_message_link(link):
+            self.edit_panel("لینک درست نیست — یه لینک t.me بفرست",
+                            keyboard=panel_back_keyboard())
+            return
+        set_panel_state(self.owner_id, awaiting="")
+        await self._panel_delete_input(event)
+        self.edit_panel("⏳ در حال دانلود...")
+        _ok, outcome = await self._download_message_core(link)
+        self.edit_panel(outcome, keyboard=panel_back_keyboard())
+
+    async def _panel_reply_update_user(self, event, state):
+        """awaiting=update_user: @username, or empty (= the panel's
+        chat when it is a PV). Runs the update core and edits the
+        panel with the outcome."""
+        text = (getattr(event.message, "text", None) or "").strip()
+        username = text.lstrip("@").strip() or None
+        panel_chat = int(state.get("panel_chat_id") or 0)
+        set_panel_state(self.owner_id, awaiting="")
+        await self._panel_delete_input(event)
+        self.edit_panel("⏳ در حال بررسی...")
+        outcome = await self._update_core(
+            username, panel_chat if panel_chat > 0 else 0)
+        self.edit_panel(outcome, keyboard=panel_back_keyboard())
+
+    async def _panel_resolve_user(self, text):
+        """Resolve a panel user input (@username or a numeric id) to
+        (target_id, username, first_name); (None, '', '') when it
+        cannot be resolved. A numeric id is used as-is (the name is
+        looked up best-effort); a username must resolve."""
+        target = (text or "").strip()
+        if not target:
+            return None, "", ""
+        if re.match(r"^-?\d+$", target):
+            target_id = int(target)
+            try:
+                user = await self.client.get_entity(target_id)
+                return (target_id,
+                        getattr(user, "username", "") or "",
+                        getattr(user, "first_name", "") or "")
+            except Exception:
+                return target_id, "", ""
+        uname = target.lstrip("@")
+        if not re.match(r"^[\w]{3,32}$", uname):
+            return None, "", ""
+        try:
+            user = await self.client.get_entity(uname)
+            target_id = int(getattr(user, "id", 0) or 0)
+            if not target_id:
+                return None, "", ""
+            return (target_id,
+                    getattr(user, "username", "") or uname,
+                    getattr(user, "first_name", "") or "")
+        except Exception:
+            return None, "", ""
+
+    async def _panel_reply_enemy(self, event, state, action):
+        """awaiting=enemy_set/enemy_del: @username or id -> the enemy
+        core, then the panel confirmation."""
+        text = (getattr(event.message, "text", None) or "").strip()
+        target_id, username, first_name = await self._panel_resolve_user(text)
+        if not target_id:
+            self.edit_panel("اون کاربر پیدا نشد",
+                            keyboard=panel_back_keyboard())
+            return
+        note = self._enemy_apply(action, target_id, username, first_name)
+        set_panel_state(self.owner_id, awaiting="")
+        await self._panel_delete_input(event)
+        self.edit_panel("<b>%s</b>" % html.escape(note),
+                        keyboard=panel_back_keyboard())
+
+    async def _panel_reply_manager(self, event, state, action):
+        """awaiting=manager_set/manager_del: @username or id -> the
+        manager core, then the panel confirmation."""
+        text = (getattr(event.message, "text", None) or "").strip()
+        target_id, username, first_name = await self._panel_resolve_user(text)
+        if not target_id:
+            self.edit_panel("اون کاربر پیدا نشد",
+                            keyboard=panel_back_keyboard())
+            return
+        note = self._manager_apply(action, target_id, username, first_name)
+        set_panel_state(self.owner_id, awaiting="")
+        await self._panel_delete_input(event)
+        self.edit_panel("<b>%s</b>" % html.escape(note),
+                        keyboard=panel_back_keyboard())
+
+    async def _panel_reply_save_link(self, event, state):
+        """awaiting=save_link: a t.me message link -> fetch it and
+        forward it to Saved Messages (the save core), then the panel
+        outcome. An invalid link keeps awaiting."""
+        link = (getattr(event.message, "text", None) or "").strip()
+        parsed = parse_message_link(link)
+        if not parsed:
+            self.edit_panel("لینک درست نیست — یه لینک t.me بفرست",
+                            keyboard=panel_back_keyboard())
+            return
+        chat_ref, msg_id = parsed
+        try:
+            target_msg = await self.client.get_messages(chat_ref, ids=msg_id)
+        except Exception as e:
+            log("panel save: get_messages failed:", e)
+            target_msg = None
+        if target_msg is None:
+            self.edit_panel("پیام پیدا نشد",
+                            keyboard=panel_back_keyboard())
+            return
+        set_panel_state(self.owner_id, awaiting="")
+        await self._panel_delete_input(event)
+        _ok, note = await self._save_message(target_msg, "me")
+        self.edit_panel("<b>%s</b>" % html.escape(note),
+                        keyboard=panel_back_keyboard())
+
+    async def _panel_reply_media(self, event, state, awaiting):
+        """awaiting=media_sticker/media_gif/media_videonote/
+        media_videolink: the reply itself must carry the media
+        (photo for a sticker, photo/video for a GIF, video for a
+        video message/link, document for a link). The media is
+        downloaded to a temp file, the input is deleted, the
+        conversion core runs on the file, its RESULT goes to the
+        panel's chat, and the panel gets the outcome (for a link:
+        the copyable link + size)."""
+        kinds = {
+            "media_sticker": ("photo",),
+            "media_gif": ("photo", "video"),
+            "media_videonote": ("video", "ttl_video", "video_note"),
+            "media_videolink": ("video", "ttl_video", "video_note", "document"),
+        }
+        msg = event.message
+        kind = self._media_kind(msg)
+        if kind not in kinds.get(awaiting, ()):
+            self.edit_panel("روی یه عکس/ویدیو ریپلای کن",
+                            keyboard=panel_back_keyboard())
+            return
+        ext = ""
+        try:
+            ext = getattr(getattr(msg, "file", None), "ext", "") or ""
+        except Exception:
+            pass
+        if not ext:
+            ext = ".jpg" if kind == "photo" else ".mp4"
+        if not ext.startswith("."):
+            ext = "." + ext
+        tmp = os.path.join(
+            CACHE_DIR, "panel_media_%s_%s%s"
+            % (int(time.time()), getattr(msg, "id", 0), ext))
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            got = await msg.download_media(file=tmp)
+            if not got or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
+                raise RuntimeError("download failed")
+        except Exception as e:
+            log("panel media download failed:", e)
+            self.edit_panel("دانلود رسانه نشد — دوباره بفرست",
+                            keyboard=panel_back_keyboard())
+            return
+        panel_chat = int(state.get("panel_chat_id") or 0)
+        set_panel_state(self.owner_id, awaiting="")
+        await self._panel_delete_input(event)
+        try:
+            if awaiting == "media_sticker":
+                _ok, outcome = await self.make_sticker(
+                    None, target=msg, src_path=tmp,
+                    dest_chat_id=panel_chat, panel=True)
+            elif awaiting == "media_gif":
+                _ok, outcome = await self.make_gif(
+                    None, target=msg, src_path=tmp,
+                    dest_chat_id=panel_chat, panel=True)
+            elif awaiting == "media_videonote":
+                _ok, outcome = await self.video_note_command(
+                    None, target=msg, src_path=tmp,
+                    dest_chat_id=panel_chat, panel=True)
+            else:  # media_videolink
+                _ok, outcome = await self.video_link_command(
+                    None, target=msg, src_path=tmp,
+                    dest_chat_id=panel_chat, panel=True)
+        finally:
+            # The cores delete their src file too; a leftover (an
+            # early return) must not linger in the cache dir.
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        self.edit_panel(outcome, keyboard=panel_back_keyboard())
+
     async def on_command_message(self, event):
         msg = event.message
         if msg is None or self._is_own(
                 getattr(event, "chat_id", None), getattr(msg, "id", 0) or 0):
+            return
+        # Edit 42 — a reply to the recorded panel message is panel
+        # input (handle_panel_reply), never a command and never a
+        # media link. This runs BEFORE parse_command, and before the
+        # empty-text return (a media reply has no text).
+        if self._panel_reply_state(event) is not None:
+            await self.handle_panel_reply(event)
             return
         text = (msg.text or "").strip()
         if not text:
@@ -3905,26 +4719,27 @@ class SelfBot:
                 log("recent save failed:", e)
 
     # ----- download: fetch a linked message into Saved Messages -----
-    async def download_message(self, link, event):
+    async def _download_message_core(self, link):
+        """Fetch a linked message and save it to Saved Messages
+        (download the media — never just forward — video messages
+        and timed photos only exist if grabbed). Returns
+        (ok, text): the outcome line (HTML). The command path
+        replies it, the panel action edits it into the panel."""
         parsed = parse_message_link(link)
         if not parsed:
-            await self._reply(
-                event,
-                "<b>❌ لینک درست نیست</b> — لینک باید به یه پیام باشه (t.me/.../123).",
+            return False, (
+                "<b>❌ لینک درست نیست</b> — لینک باید به یه پیام باشه (t.me/.../123)."
             )
-            return
         chat_ref, msg_id = parsed
         try:
             msg = await self.client.get_messages(chat_ref, ids=msg_id)
         except Exception as e:
             log("download get_messages failed:", e)
-            await self._reply(event, "<b>❌ نتونستم پیام رو بگیرم</b> — " + str(e)[:100])
-            return
+            return False, "<b>❌ نتونستم پیام رو بگیرم</b> — " + str(e)[:100]
         if not msg:
-            await self._reply(
-                event, "<b>❌ پیام پیدا نشد</b> — شاید توی اون چنل/گروه نیستی."
+            return False, (
+                "<b>❌ پیام پیدا نشد</b> — شاید توی اون چنل/گروه نیستی."
             )
-            return
         text = (getattr(msg, "text", "") or "").strip()
         kind = self._media_kind(msg)
         try:
@@ -3986,9 +4801,14 @@ class SelfBot:
                 self._mark_own(sent)
         except Exception as e:
             log("download save failed:", e)
-            await self._reply(event, "<b>❌ دانلود نشد</b> — " + str(e)[:100])
-            return
-        await self._reply(event, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>")
+            return False, "<b>❌ دانلود نشد</b> — " + str(e)[:100]
+        return True, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>"
+
+    async def download_message(self, link, event):
+        """دانلود <link>: the command path — save the linked message
+        and reply with the outcome."""
+        _ok, text = await self._download_message_core(link)
+        await self._reply(event, text)
 
     async def save_command(self, event, target=None):
         """Command 19 — سیو (Edit 36, Edit 37 adds [آیدی]): reply to
@@ -4013,9 +4833,23 @@ class SelfBot:
         if target_msg is None:
             return
         dest = target if target is not None else "me"
+        await self._save_message(target_msg, dest)
+        # Delete the command message either way — nothing may show
+        # in the friend's chat, success or failure.
+        try:
+            await event.message.delete()
+        except Exception as e:
+            log("save: could not delete the command message:", e)
+
+    async def _save_message(self, target_msg, dest="me"):
+        """Forward one message to dest (Saved Messages by default).
+        Returns (ok, note): the plain outcome line. A forward
+        failure is reported to Saved Messages, as before. The
+        command path and the panel path share it."""
         try:
             sent = await self.client.forward_messages(dest, target_msg)
             self._mark_own(sent)
+            return True, "سیو شد"
         except Exception as e:
             log("save: forward failed:", e)
             try:
@@ -4027,12 +4861,7 @@ class SelfBot:
                 self._mark_own(sent)
             except Exception as e2:
                 log("save: error notice failed:", e2)
-        # Delete the command message either way — nothing may show
-        # in the friend's chat, success or failure.
-        try:
-            await event.message.delete()
-        except Exception as e:
-            log("save: could not delete the command message:", e)
+            return False, "سیو نشد"
 
     # ----- helper bot: ست هلپر (command 20) + panel via helper -----
 
@@ -4076,66 +4905,82 @@ class SelfBot:
             % username,
         )
 
+    async def _delete_helper_core(self):
+        """Remove the helper: the webhook first (while the token is
+        still known), then the stored row. Returns (deleted, note).
+        The command path and the panel action share it."""
+        helper = get_helper(self.owner_id)
+        if not helper or not helper.get("token"):
+            return False, "هلپر تنظیم نشده"
+        res = _bot_api(helper["token"], "setWebhook", {"url": ""})
+        if not res or not res.get("ok"):
+            log("delete_helper: webhook removal failed (continuing)")
+        delete_helper_row(self.owner_id)
+        return True, "هلپر حذف شد — پنل دوباره متنی میاد"
+
     async def delete_helper_command(self, event):
         """Edit 39 — ست هلپر حذف (command 20, second form): remove
         the helper. The webhook is removed FIRST, while the token
         is still known; a failed removal is logged but the row is
         still deleted. With no row, the panel falls back to the
         plain text panel on its own."""
-        helper = get_helper(self.owner_id)
-        if not helper or not helper.get("token"):
-            await self._notify(event, "هلپر تنظیم نشده")
-            return
-        res = _bot_api(helper["token"], "setWebhook", {"url": ""})
-        if not res or not res.get("ok"):
-            log("delete_helper: webhook removal failed (continuing)")
-        delete_helper_row(self.owner_id)
-        await self._notify(event, "هلپر حذف شد — پنل دوباره متنی میاد")
+        _deleted, note = await self._delete_helper_core()
+        await self._notify(event, note)
 
     # ----- video to link: تبدیل ویدیو به لینک (command 21) -----
 
-    async def video_link_command(self, event):
+    async def video_link_command(self, event, target=None, src_path=None,
+                                 dest_chat_id=None, panel=False):
         """تبدیل ویدیو به لینک: reply to a video or a file/document
         -> download it into dl/ (php -S serves it from the web root)
         and reply with a copyable download link + the file size.
         The link exposes the Railway public domain to whoever
         receives it — inherent to the feature. Subscribers: 500 MB
         per conversion; the main owner: no limit. Files live 7 days
-        (prune_dl_dir, hourly in run()). No reply -> silent."""
-        msg = event.message
-        reply_to = getattr(msg, "reply_to", None)
-        reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
-        if not reply_to_msg_id:
-            return
-        try:
-            target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
-        except Exception:
-            target = None
+        (prune_dl_dir, hourly in run()). No reply -> silent.
+        Edit 42 — the panel params work as in make_sticker: the
+        target message + an already-downloaded file (moved into dl/
+        under its final name), the link + size is the returned
+        outcome text (the panel edits it in); the command path
+        still replies it itself."""
+        msg = event.message if event is not None else None
         if target is None:
-            await self._reply(event, "<b>❌ پیام ریپلای‌شده پیدا نشد</b>.")
-            return
+            reply_to = getattr(msg, "reply_to", None) if msg is not None else None
+            reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+            if not reply_to_msg_id:
+                return False, ""
+            try:
+                target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+            except Exception:
+                target = None
+            if target is None:
+                err = "<b>❌ پیام ریپلای‌شده پیدا نشد</b>."
+                if not panel:
+                    await self._reply(event, err)
+                return False, err
         kind = self._media_kind(target)
         if kind not in ("video", "ttl_video", "video_note", "document"):
-            await self._reply(
-                event,
-                "<b>❌ روی یه ویدیو یا فایل ریپلای کن</b> — تبدیل به لینک روی ویدیو و فایل کار می‌کنه.",
-            )
-            return
+            err = "<b>❌ روی یه ویدیو یا فایل ریپلای کن</b> — تبدیل به لینک روی ویدیو و فایل کار می‌کنه."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         size = 0
         try:
             size = int(getattr(getattr(target, "file", None), "size", 0) or 0)
         except Exception:
             pass
         if not self.is_owner and size > VIDEO_LINK_MAX_BYTES:
-            await self._reply(event, "حجم ویدیو بیشتر از ۵۰۰ مگابایته")
-            return
+            err = "حجم ویدیو بیشتر از ۵۰۰ مگابایته"
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
         if not domain:
             log("video_link: RAILWAY_PUBLIC_DOMAIN is not set — cannot build the link")
-            await self._reply(
-                event, "<b>❌ لینک ساخته نشد</b> — دامین عمومی تنظیم نشده."
-            )
-            return
+            err = "<b>❌ لینک ساخته نشد</b> — دامین عمومی تنظیم نشده."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         # Filename: a file keeps its ORIGINAL name; a video gets a
         # clean name (video_<id>.mp4). Sanitized, and unique in dl/.
         raw_name = ""
@@ -4155,27 +5000,38 @@ class SelfBot:
             os.makedirs(dl_dir, exist_ok=True)
         except OSError as e:
             log("video_link: could not create dl/:", e)
-            await self._reply(event, "<b>❌ لینک ساخته نشد</b> — پوشه دانلود در دسترس نیست.")
-            return
+            err = "<b>❌ لینک ساخته نشد</b> — پوشه دانلود در دسترس نیست."
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         path = unique_dl_path(dl_dir, filename)
         try:
-            got = await target.download_media(file=path)
-            if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
-                raise RuntimeError("download failed")
+            if src_path is None:
+                got = await target.download_media(file=path)
+                if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                    raise RuntimeError("download failed")
+            else:
+                # Already downloaded by the panel handler: move it
+                # into dl/ under its final name (no second download).
+                shutil.move(src_path, path)
+                if not os.path.exists(path) or os.path.getsize(path) == 0:
+                    raise RuntimeError("download failed")
         except Exception as e:
             log("video_link download failed:", e)
-            await self._reply(event, "<b>❌ دانلود نشد</b> — %s" % str(e)[:80])
+            err = "<b>❌ دانلود نشد</b> — %s" % str(e)[:80]
+            if not panel:
+                await self._reply(event, err)
             try:
                 os.remove(path)
             except OSError:
                 pass
-            return
+            return False, err
         url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(os.path.basename(path))
         size_text = format_file_size(os.path.getsize(path))
-        await self._reply(
-            event,
-            "<code>%s</code>\nحجم: %s" % (html.escape(url), size_text),
-        )
+        outcome = "<code>%s</code>\nحجم: %s" % (html.escape(url), size_text)
+        if not panel:
+            await self._reply(event, outcome)
+        return True, outcome
 
     # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
     async def spam_messages(self, n, body, fast, event, quiet=False, reply_to=None):
@@ -4221,6 +5077,265 @@ class SelfBot:
             return
         if not quiet:
             await self._reply(event, "<b>✅ اسپم تموم شد</b> — %d پیام فرستاده شد." % sent_count)
+
+    # ----- Edit 42: the helper panel action queue + panel spam -----
+    async def helper_action_loop(self):
+        """Poll helper_actions every ~2s and execute the pending
+        ones for this account. One action's exception never kills
+        the loop (or the process)."""
+        while True:
+            try:
+                for row in take_pending_helper_actions(self.owner_id):
+                    try:
+                        await self.execute_helper_action(row)
+                    except Exception as e:
+                        log("helper action %s failed:"
+                            % (row.get("action") or ""), e)
+                        try:
+                            mark_helper_action(row["id"], "failed")
+                        except Exception:
+                            pass
+            except Exception as e:
+                log("helper action poll failed:", e)
+            await asyncio.sleep(HELPER_ACTION_POLL_SECONDS)
+
+    async def execute_helper_action(self, row):
+        """Run one pending helper_actions row, then mark it done
+        (or failed). The row's payload is JSON: chat_id, message_id
+        plus the action's data."""
+        row = row or {}
+        row_id = row.get("id")
+        if not row_id:
+            log("helper action: a row without an id cannot run")
+            return
+        action = row.get("action") or ""
+        try:
+            payload = json.loads(row.get("payload") or "{}")
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        try:
+            if action == "spam_start":
+                await self._exec_action_spam_start(payload, row)
+            elif action == "spam_stop":
+                await self._exec_action_spam_stop(payload)
+            elif action == "ping":
+                await self._exec_action_ping(payload)
+            elif action == "install":
+                await self._exec_action_install(payload)
+            elif action == "specs":
+                await self._exec_action_specs(payload)
+            elif action == "helper_delete":
+                await self._exec_action_helper_delete(payload)
+            else:
+                log("helper action: unknown action:", action)
+        except Exception as e:
+            log("helper action %s failed:" % action, e)
+            mark_helper_action(row_id, "failed")
+            return
+        mark_helper_action(row_id, "done")
+
+    async def _exec_action_spam_start(self, payload, row):
+        """spam_start: start the panel spam task (the task itself
+        reports completion/failure to the panel). A second start
+        while one runs is refused on the panel — and the stop button
+        stays, so the user can still stop the running spam."""
+        state = get_panel_state(self.owner_id)
+        chat_id = int(payload.get("chat_id") or 0) \
+            or int(state.get("panel_chat_id") or 0)
+        if not chat_id:
+            return
+        if self._panel_spam_task is not None and not self._panel_spam_task.done():
+            self.edit_panel("اسپم در حال اجراست",
+                            keyboard=panel_running_keyboard())
+            return
+        mode = payload.get("mode") or state.get("spam_mode") or "normal"
+        if mode not in ("normal", "fast"):
+            mode = "normal"
+        try:
+            count = int(payload.get("count") or state.get("spam_count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count < PANEL_SPAM_MIN_COUNT or count > PANEL_SPAM_MAX_COUNT:
+            self.edit_panel("عدد باید بین ۵ و ۱۰۰۰ باشه — دوباره بفرست",
+                            keyboard=panel_count_keyboard())
+            return
+        kind = payload.get("kind") or state.get("spam_text_kind") or ""
+        text = payload.get("text") or state.get("spam_text") or ""
+        media_path = payload.get("media_path") or state.get("spam_media_path") or ""
+        if kind not in ("text", "sticker", "gif"):
+            kind = "text"
+        if kind in ("sticker", "gif"):
+            if not media_path or not os.path.exists(media_path):
+                self.edit_panel("رسانه اسپم پیدا نشد — دوباره بفرست",
+                                keyboard=panel_back_keyboard())
+                return
+        if kind == "text" and not text:
+            self.edit_panel("متن اسپم خالیه — دوباره بفرست",
+                            keyboard=panel_back_keyboard())
+            return
+        job_id = int((row or {}).get("id") or 0)
+        set_panel_state(
+            self.owner_id, spam_running=1, spam_job_id=job_id,
+            spam_mode=mode, spam_count=count, spam_text_kind=kind,
+            spam_text=text, spam_media_path=media_path,
+            page="spam_running")
+        self._panel_spam_stop = asyncio.Event()
+        self._panel_spam_job_id = job_id
+        self._panel_spam_task = asyncio.create_task(
+            self.run_panel_spam(chat_id, mode, count, kind, text,
+                                media_path, job_id))
+
+    async def run_panel_spam(self, chat_id, mode, count, kind, text,
+                             media_path, job_id):
+        """The panel spam: send the captured text (send_message) or
+        media file (send_file) `count` times into the panel's chat.
+        Normal mode rests 2s after every 5 sends; fast sends with no
+        rest. The rest is an interruptible wait on the stop event
+        (asyncio.wait_for), so a stop during a rest exits at once —
+        the worst case is one in-flight send. Stopped / finished /
+        FloodWait all edit the panel back to the start page (never
+        leave a stale stop button) and clear spam_running."""
+        fast = mode == "fast"
+        rest = 0.0 if fast else float(
+            os.environ.get("SELFBOT_SPAM_REST", str(SPAM_REST_SECONDS)))
+        batch = 1 if fast else SPAM_BATCH
+        sent_count = 0
+        stopped = False
+        outcome = None  # ("flood", seconds) | ("error", text)
+        # The running page (with the stop button) — the PHP side may
+        # already have shown it; editing again is harmless.
+        self.edit_panel(
+            panel_spam_start_text(get_panel_state(self.owner_id),
+                                  note="⏳ اسپم در حال اجراست..."),
+            keyboard=panel_running_keyboard())
+        try:
+            for i in range(count):
+                if self._panel_spam_stop is not None \
+                        and self._panel_spam_stop.is_set():
+                    stopped = True
+                    break
+                try:
+                    if kind == "sticker":
+                        # A .webp with the sticker attribute goes out
+                        # as a sticker (Telethon merges explicit
+                        # attributes into the auto-detected ones).
+                        msg = await self.client.send_file(
+                            chat_id, media_path,
+                            attributes=[DocumentAttributeSticker(
+                                alt="✨", stickerset=InputStickerSetEmpty())])
+                    elif kind == "gif":
+                        # An .mp4 with the animated attribute goes
+                        # out as a GIF.
+                        msg = await self.client.send_file(
+                            chat_id, media_path,
+                            attributes=[DocumentAttributeAnimated()])
+                    else:
+                        msg = await self.client.send_message(chat_id, text)
+                except FloodWaitError as e:
+                    outcome = ("flood", int(getattr(e, "seconds", 0) or 0))
+                    break
+                self._mark_own(msg)
+                sent_count += 1
+                if not fast and (i + 1) % batch == 0 and i + 1 < count:
+                    stop_ev = self._panel_spam_stop
+                    if stop_ev is None:
+                        await asyncio.sleep(rest)
+                    else:
+                        try:
+                            hit = await asyncio.wait_for(
+                                stop_ev.wait(), timeout=rest)
+                        except asyncio.TimeoutError:
+                            hit = False
+                        if hit:
+                            stopped = True
+                            break
+        except FloodWaitError as e:
+            outcome = ("flood", int(getattr(e, "seconds", 0) or 0))
+        except Exception as e:
+            log("panel spam failed:", e)
+            outcome = ("error", str(e)[:100])
+        finally:
+            try:
+                set_panel_state(self.owner_id, spam_running=0, spam_job_id=0)
+            except Exception:
+                pass
+            if self._panel_spam_job_id == job_id:
+                self._panel_spam_task = None
+                self._panel_spam_job_id = 0
+            # Back to the start page — never leave a stale stop
+            # button after the spam is gone.
+            if outcome and outcome[0] == "flood":
+                note = ("❌ اسپم نصفه موند — تلگرام محدود کرد (%d ثانیه صبر کن)؛ "
+                        "%d پیام از %d تا فرستاده شد."
+                        % (outcome[1], sent_count, count))
+            elif outcome and outcome[0] == "error":
+                note = ("❌ اسپم قطع شد — %s؛ %d پیام از %d تا فرستاده شد."
+                        % (outcome[1], sent_count, count))
+            elif stopped:
+                note = "⏸ اسپم متوقف شد"
+            else:
+                note = "✅ اسپم تموم شد"
+            self.edit_panel(
+                panel_spam_start_text(get_panel_state(self.owner_id), note=note),
+                keyboard=panel_start_keyboard())
+
+    async def _exec_action_spam_stop(self, payload):
+        """spam_stop: set the stop flag for the running panel spam —
+        only when the job_id matches the running one (a missing
+        job_id stops the one running spam — there is only ever one).
+        The spam loop's finally edits the panel back."""
+        try:
+            job_id = int(payload.get("job_id") or 0)
+        except (TypeError, ValueError):
+            job_id = 0
+        if self._panel_spam_task is None or self._panel_spam_task.done():
+            return
+        if job_id and job_id != self._panel_spam_job_id:
+            return
+        if self._panel_spam_stop is not None:
+            self._panel_spam_stop.set()
+
+    async def _exec_action_ping(self, payload):
+        """ping: measure one real round trip and edit the panel."""
+        ms = await self.measure_ping()
+        text = "پینگ: %dms" % ms if ms is not None else "پینگ اندازه‌گیری نشد"
+        self.edit_panel(text, keyboard=panel_back_keyboard())
+
+    async def _exec_action_install(self, payload):
+        """install: edit the panel that the install started, then run
+        install_attackers (all relays) into the payload's chat. The
+        install's own replies go to the chat as today (via a minimal
+        fake event) — the install runs as a task so a slow promote
+        cannot stall the action poll."""
+        try:
+            chat_id = int(payload.get("chat_id") or 0)
+        except (TypeError, ValueError):
+            chat_id = 0
+        if not chat_id:
+            return
+        self.edit_panel("⏳ نصب شروع شد")
+        asyncio.create_task(
+            self.install_attackers(None, _PanelChatEvent(self, chat_id)))
+
+    async def _exec_action_specs(self, payload):
+        """specs: build the specs text and edit the panel with it
+        (+ back). Over 4096 chars it is split like the guide: the
+        first chunk edits the panel, the rest go as new messages
+        via the helper Bot API."""
+        text = await self.build_specs_text()
+        chunks = _split_panel_text(text)
+        self.edit_panel(chunks[0], keyboard=panel_back_keyboard())
+        for chunk in chunks[1:]:
+            if not self.send_panel_message(chunk):
+                break
+
+    async def _exec_action_helper_delete(self, payload):
+        """helper_delete: edit the panel FIRST (while the token is
+        still stored), THEN remove the webhook + the row."""
+        self.edit_panel("هلپر حذف شد — پنل دوباره متنی میاد")
+        await self._delete_helper_core()
 
     async def poll_login(self):
         """Drive the mini-app login state machine (one row, id=1)."""
@@ -4566,7 +5681,18 @@ class SelfBot:
             prune_dl_dir()
         except Exception as e:
             log("prune failed:", e)
+        # Edit 42 — a restart leaves a stale spam_running=1 behind
+        # (the in-memory task is gone): clear it, so the panel does
+        # not think a spam is still running. A spam is never
+        # auto-resumed after a restart.
+        try:
+            set_panel_state(self.owner_id, spam_running=0, spam_job_id=0)
+        except Exception as e:
+            log("panel spam stale-clear failed:", e)
         asyncio.create_task(self.clock_loop())
+        # Edit 42 — the helper panel action queue (spam/ping/
+        # install/specs/helper_delete from the glass menu).
+        asyncio.create_task(self.helper_action_loop())
         last_beat = 0
         last_prune = time.time()
         last_supervise = 0
