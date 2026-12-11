@@ -901,19 +901,24 @@ def delete_helper_row(user_id=None, path=None):
 # The panel message (chat_id, message_id) is recorded here by the
 # self at summon time AND by helper.php on every callback; the
 # reply capture and the action executors edit THAT message via the
-# helper Bot API. helper_actions is the queue the helper writes
+# helper Bot API. Edit 44 — inline_message_id: the panel is sent
+# via inline mode, so its taps carry inline_message_id (no
+# message) and edits must use it; helper.php records it on the
+# first callback, the self clears it on re-summon.
 # (via PHP) and the self polls (helper_action_loop, every ~2s).
 # `awaiting` values: '' | spam_text | spam_count | download_link |
 # update_user | enemy_set | enemy_del | manager_set | manager_del |
 # save_link | media_sticker | media_gif | media_videonote |
 # media_videolink. `spam_text_kind`: '' | text | sticker | gif.
 _PANEL_STATE_FIELDS = (
-    "panel_chat_id", "panel_message_id", "page", "spam_mode",
+    "panel_chat_id", "panel_message_id", "inline_message_id", "page",
+    "spam_mode",
     "spam_text_kind", "spam_text", "spam_media_path", "spam_count",
     "awaiting", "spam_running", "spam_job_id", "updated_at",
 )
 _PANEL_STATE_DEFAULTS = {
-    "panel_chat_id": 0, "panel_message_id": 0, "page": "menu",
+    "panel_chat_id": 0, "panel_message_id": 0, "inline_message_id": "",
+    "page": "menu",
     "spam_mode": "", "spam_text_kind": "", "spam_text": "",
     "spam_media_path": "", "spam_count": 0, "awaiting": "",
     "spam_running": 0, "spam_job_id": 0, "updated_at": 0,
@@ -927,18 +932,30 @@ _PANEL_STATE_INT_FIELDS = (
 def _ensure_panel_tables(path=None):
     """The Edit 42 panel tables (the same DDL as
     ensure_selfbot_schema above, functions.php ensureSelfbotSchema
-    and setup_database.php)."""
+    and setup_database.php). Edit 44 — inline_message_id: the panel
+    is sent via inline mode, so its taps carry inline_message_id
+    (no message) and edits must use it; helper.php records it on
+    the first callback. The ALTER below migrates live DBs whose
+    table was created in Edit 42 without the column (CREATE TABLE
+    IF NOT EXISTS alone never adds it); it is a no-op once the
+    column exists, the same pattern as heartbeat/ensure_recent_table."""
     with db(path) as c:
         c.execute(
             "CREATE TABLE IF NOT EXISTS helper_panel_state"
             "(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, "
-            "panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', "
+            "panel_message_id INTEGER DEFAULT 0, "
+            "inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', "
             "spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', "
             "spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', "
             "spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', "
             "spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, "
             "updated_at INTEGER DEFAULT 0)"
         )
+        try:
+            c.execute("ALTER TABLE helper_panel_state "
+                      "ADD COLUMN inline_message_id TEXT DEFAULT ''")
+        except Exception:
+            pass
         c.execute(
             "CREATE TABLE IF NOT EXISTS helper_actions"
             "(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
@@ -2598,7 +2615,15 @@ class SelfBot:
                 )
                 set_panel_state(
                     self.owner_id, panel_chat_id=int(chat_id),
-                    panel_message_id=int(msg_id), page="menu")
+                    panel_message_id=int(msg_id), page="menu",
+                    # Edit 44 — a re-summon is a NEW panel with a
+                    # new inline id: clear the stale one (the PHP
+                    # side records the real one on the first
+                    # callback). The chat/message ids stay: the
+                    # reply capture keys on that pair, and the
+                    # panel message DOES have a normal message id
+                    # in its chat.
+                    inline_message_id="")
                 if not running:
                     clear_panel_spam(self.owner_id)
         except Exception as e:
@@ -2623,14 +2648,24 @@ class SelfBot:
         """Edit the recorded panel message via the helper Bot API.
         Returns True when Telegram accepted the edit. Never raises
         (a failed edit is logged and the handler continues). When
-        keyboard is None the message keeps its current buttons."""
+        keyboard is None the message keeps its current buttons.
+        Edit 44 — the panel was sent via inline mode, so its taps
+        carry inline_message_id (no message) and the message must
+        be edited BY that id: when the state has one, the call is
+        editMessageText with inline_message_id and NO chat_id /
+        message_id keys; otherwise the old chat_id+message_id form."""
         state = get_panel_state(self.owner_id)
+        inline_id = state.get("inline_message_id") or ""
         chat_id = int(state.get("panel_chat_id") or 0)
         message_id = int(state.get("panel_message_id") or 0)
-        if not chat_id or not message_id:
+        if inline_id:
+            data = {"inline_message_id": inline_id,
+                    "text": text, "parse_mode": "HTML"}
+        elif chat_id and message_id:
+            data = {"chat_id": chat_id, "message_id": message_id,
+                    "text": text, "parse_mode": "HTML"}
+        else:
             return False
-        data = {"chat_id": chat_id, "message_id": message_id,
-                "text": text, "parse_mode": "HTML"}
         if keyboard is not None:
             data["reply_markup"] = {"inline_keyboard": keyboard}
         try:
@@ -5315,7 +5350,14 @@ class SelfBot:
         fake event) — the install runs as a task so a slow promote
         cannot stall the action poll."""
         try:
-            chat_id = int(payload.get("chat_id") or 0)
+            # Edit 44 — the state chat_id is the fallback, exactly
+            # like _exec_action_spam_start: the PHP side sends the
+            # state chat_id in the payload for inline-form
+            # callbacks, but the executor must not die when the
+            # payload lacks it.
+            chat_id = int(payload.get("chat_id") or 0) \
+                or int(get_panel_state(self.owner_id)
+                       .get("panel_chat_id") or 0)
         except (TypeError, ValueError):
             chat_id = 0
         if not chat_id:
