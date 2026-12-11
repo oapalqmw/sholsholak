@@ -3423,6 +3423,13 @@ function ensureSelfbotSchema($pdo)
     $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_recent(chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, sender_name TEXT, sender_username TEXT, date INTEGER, text TEXT, media_type TEXT, media_path TEXT, is_ttl INTEGER DEFAULT 0, PRIMARY KEY (chat_id, msg_id))");
     $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_enemies(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_managers(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)");
+    // Edit 42 — helper panel state + action queue (shared contract
+    // with selfbot/main.py; identical DDL in setup_database.php,
+    // selfBackupTableDDL() and the Python ensure_selfbot_schema).
+    // Lives in the SELF's own db: main db for Ali, selfbot_<uid>.db
+    // for a subscriber (PHP reaches it via selfDbFor($uid)).
+    $pdo->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
 }
 function selfDbFor($uid)
 {
@@ -4042,6 +4049,7 @@ function selfBackupMainTables()
     return [
         "admin_permissions", "admin_states", "admins", "bot_tokens",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
+        "helper_actions", "helper_panel_state",
         "known_chats", "known_users", "owners", "panel_sessions",
         "pending_admins", "pending_enemies", "pending_imports",
         "pending_owners", "pending_spam_targets", "processed_updates",
@@ -4068,6 +4076,8 @@ function selfBackupTableDDL()
         "enemies" => "CREATE TABLE IF NOT EXISTS enemies(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, first_name TEXT, delay INTEGER DEFAULT 1, last_reply INTEGER DEFAULT 0, reply_count INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, added_by INTEGER, created_at INTEGER)",
         "enemy_texts" => "CREATE TABLE IF NOT EXISTS enemy_texts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)",
         "group_attackers" => "CREATE TABLE IF NOT EXISTS group_attackers(chat_id INTEGER, bot_id INTEGER, active INTEGER DEFAULT 1, joined INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, bot_id))",
+        "helper_actions" => "CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)",
+        "helper_panel_state" => "CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)",
         "hidden_groups" => "CREATE TABLE IF NOT EXISTS hidden_groups(chat_id INTEGER PRIMARY KEY, hidden_by INTEGER, hidden_at INTEGER)",
         "known_chats" => "CREATE TABLE IF NOT EXISTS known_chats(chat_id INTEGER PRIMARY KEY, title TEXT, type TEXT, username TEXT, member_count INTEGER DEFAULT 0, updated_at INTEGER)",
         "known_users" => "CREATE TABLE IF NOT EXISTS known_users(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)",
@@ -4122,6 +4132,8 @@ function selfBackupTableLabel($table)
         "panel_sessions" => "پنل‌ها",
         "admin_permissions" => "دسترسی‌ها",
         "group_attackers" => "اتکرهای گروه‌ها",
+        "helper_actions" => "اقدام‌های هلپر",
+        "helper_panel_state" => "وضعیت پنل هلپر",
         "hidden_groups" => "گروه‌های مخفی",
         "user_attackers" => "اتکرهای کاربران",
         "user_settings" => "تنظیمات کاربران",
@@ -4510,6 +4522,225 @@ function selfHelperToken($uid)
     $row = selfHelperRow($uid);
     $t = trim((string)($row["token"] ?? ""));
     return $t !== "" ? $t : null;
+}
+
+// ---- Edit 42 — helper panel state + action queue ----
+// The full glass-menu panel (helper.php) keeps its per-user state
+// here, in the SELF's own db (main db for Ali, selfbot_<uid>.db
+// for a subscriber, reached via selfDbFor($uid) — NEVER the main
+// $db for a subscriber's panel state). The Python side reads the
+// same two tables (same DDL, same column names) and polls
+// helper_actions for its own user_id only. Awaiting values:
+// '' | spam_text | spam_count | download_link | update_user |
+// enemy_set | enemy_del | manager_set | manager_del | save_link |
+// media_sticker | media_gif | media_videonote | media_videolink.
+// helper_actions.action: spam_start | spam_stop | ping | install |
+// specs | helper_delete. Payload JSON carries chat_id, message_id
+// plus the action data; status: pending | done | failed.
+function helperPanelStateColumns()
+{
+    return ["panel_chat_id", "panel_message_id", "page", "spam_mode", "spam_text_kind", "spam_text", "spam_media_path", "spam_count", "awaiting", "spam_running", "spam_job_id", "updated_at"];
+}
+function helperPanelState($uid)
+{
+    $defaults = [
+        "user_id" => (int)$uid, "panel_chat_id" => 0, "panel_message_id" => 0,
+        "page" => "menu", "spam_mode" => "", "spam_text_kind" => "",
+        "spam_text" => "", "spam_media_path" => "", "spam_count" => 0,
+        "awaiting" => "", "spam_running" => 0, "spam_job_id" => 0,
+        "updated_at" => 0,
+    ];
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return $defaults;
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        $stmt = $pdo->prepare("SELECT * FROM helper_panel_state WHERE user_id = ?");
+        $stmt->execute([(int)$uid]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return $defaults;
+        }
+        foreach ($defaults as $k => $v) {
+            if (!array_key_exists($k, $row) || $row[$k] === null) {
+                $row[$k] = $v;
+            }
+        }
+        $row["user_id"] = (int)$row["user_id"];
+        $row["panel_chat_id"] = (int)$row["panel_chat_id"];
+        $row["panel_message_id"] = (int)$row["panel_message_id"];
+        $row["spam_count"] = (int)$row["spam_count"];
+        $row["spam_running"] = (int)$row["spam_running"];
+        $row["spam_job_id"] = (int)$row["spam_job_id"];
+        $row["updated_at"] = (int)$row["updated_at"];
+        return $row;
+    } catch (Exception $e) {
+        return $defaults;
+    }
+}
+function helperPanelSetState($uid, $fields)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return false;
+    }
+    $fields = array_intersect_key((array)$fields, array_flip(helperPanelStateColumns()));
+    unset($fields["updated_at"]); // always stamped by this function
+    if (!$fields) {
+        return false;
+    }
+    // Two steps, not an UPSERT (same fresh-row reason as
+    // selfLoginSet): ensure the row, then UPDATE only the given
+    // fields, so untouched columns keep their stored values.
+    try {
+        ensureSelfbotSchema($pdo);
+        $pdo->prepare("INSERT OR IGNORE INTO helper_panel_state (user_id, updated_at) VALUES (?, ?)")->execute([(int)$uid, time()]);
+        $cols = [];
+        $vals = [];
+        foreach ($fields as $k => $v) {
+            $cols[] = $k . " = ?";
+            $vals[] = in_array($k, ["panel_chat_id", "panel_message_id", "spam_count", "spam_running", "spam_job_id"], true) ? (int)$v : (string)$v;
+        }
+        $cols[] = "updated_at = ?";
+        $vals[] = time();
+        $vals[] = (int)$uid;
+        $pdo->prepare("UPDATE helper_panel_state SET " . implode(", ", $cols) . " WHERE user_id = ?")->execute($vals);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function helperPanelClearSpam($uid)
+{
+    // Reset the whole spam flow (mode/text/kind/media/count/
+    // awaiting/running). spam_job_id is deliberately KEPT: it is a
+    // monotonic counter, and a stop action still needs the last id.
+    return helperPanelSetState($uid, [
+        "spam_mode" => "", "spam_text_kind" => "", "spam_text" => "",
+        "spam_media_path" => "", "spam_count" => 0, "awaiting" => "",
+        "spam_running" => 0,
+    ]);
+}
+function helperActionAdd($uid, $action, $payloadArray)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return 0;
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        $stmt = $pdo->prepare("INSERT INTO helper_actions (user_id, action, payload, status, created_at) VALUES (?, ?, ?, 'pending', ?)");
+        $stmt->execute([(int)$uid, (string)$action, json_encode((array)$payloadArray, JSON_UNESCAPED_UNICODE), time()]);
+        return (int)$pdo->lastInsertId();
+    } catch (Exception $e) {
+        return 0;
+    }
+}
+// The 8 toggle states for THIS user, read from THEIR db via
+// selfDbFor — selfToggles() reads selfDb() ($GLOBALS['selfDb']
+// or the main db), which is NOT this user's db for a subscriber.
+// Same defaults as selfToggles() (video_link_on/helper_on on).
+function helperPanelToggles($uid)
+{
+    $out = [];
+    foreach (selfToggleKeys() as $k) {
+        $out[$k] = in_array($k, ["video_link_on", "helper_on"], true);
+    }
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return $out;
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        $rows = $pdo->query("SELECT key, value FROM selfbot_state")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            if (in_array($r["key"], selfToggleKeys(), true)) {
+                $out[$r["key"]] = ((string)$r["value"] === "1");
+            }
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+// Flip a toggle for THIS user through the ONE selfSetToggle code
+// path (clock/font linkage included): point $GLOBALS['selfDb']
+// at the user's db first, so the linkage logic is reused, NOT
+// duplicated. Restores the previous global afterwards.
+function helperPanelSetToggle($uid, $key, $on)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return false;
+    }
+    $prev = $GLOBALS["selfDb"] ?? null;
+    $hadPrev = array_key_exists("selfDb", $GLOBALS);
+    $GLOBALS["selfDb"] = $pdo;
+    try {
+        return selfSetToggle($key, (bool)$on);
+    } finally {
+        if ($hadPrev) {
+            $GLOBALS["selfDb"] = $prev;
+        } else {
+            unset($GLOBALS["selfDb"]);
+        }
+    }
+}
+function helperPanelEnemies($uid)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return [];
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        return $pdo->query("SELECT user_id, username, first_name, added_at FROM selfbot_enemies ORDER BY added_at ASC, user_id ASC")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return [];
+    }
+}
+function helperPanelManagers($uid)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return [];
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        return $pdo->query("SELECT user_id, username, first_name, added_at FROM selfbot_managers ORDER BY added_at ASC, user_id ASC")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return [];
+    }
+}
+function helperPanelClearEnemies($uid)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return 0;
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        $stmt = $pdo->prepare("DELETE FROM selfbot_enemies");
+        $stmt->execute();
+        return (int)$stmt->rowCount();
+    } catch (Exception $e) {
+        return 0;
+    }
+}
+function helperPanelClearManagers($uid)
+{
+    $pdo = selfDbFor((int)$uid);
+    if (!$pdo) {
+        return 0;
+    }
+    try {
+        ensureSelfbotSchema($pdo);
+        $stmt = $pdo->prepare("DELETE FROM selfbot_managers");
+        $stmt->execute();
+        return (int)$stmt->rowCount();
+    } catch (Exception $e) {
+        return 0;
+    }
 }
 
 function getAdminPermissions($adminId)

@@ -584,6 +584,26 @@ function migrateSelfHelperTable($pdo, $uid)
     }
 }
 migrateSelfHelperTable($db, 8966326173); // OWNER_ID (Ali) — config.php is not loaded here
+
+// (Edit 42) Helper panel state + action queue: the self's own db
+// holds them — the main db for Ali, each selfbot_<uid>.db for a
+// subscriber. Same DDL as ensureSelfbotSchema() in functions.php
+// (and the Python ensure_selfbot_schema); created here so a fresh
+// setup_database run puts them in every db on disk at once.
+$db->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+$db->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+foreach (glob(dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db")) . "/selfbot_*.db") ?: [] as $userDbFile42) {
+    if (!preg_match("/selfbot_(\d+)\.db$/", $userDbFile42, $m42)) {
+        continue;
+    }
+    try {
+        $updo42 = new PDO("sqlite:" . $userDbFile42);
+        $updo42->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $updo42->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+        $updo42->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+    } catch (Exception $e) {
+    }
+}
 // Every per-user db on disk gets the same migration (its id=1 row,
 // if any, becomes that subscriber's row).
 $dbDir = dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db"));
