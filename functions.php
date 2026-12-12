@@ -3428,13 +3428,20 @@ function ensureSelfbotSchema($pdo)
     // selfBackupTableDDL() and the Python ensure_selfbot_schema).
     // Lives in the SELF's own db: main db for Ali, selfbot_<uid>.db
     // for a subscriber (PHP reaches it via selfDbFor($uid)).
-    $pdo->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, panel_photo_file_id TEXT DEFAULT '', panel_photo_pending INTEGER DEFAULT 0, panel_kind TEXT DEFAULT 'text')");
     // Edit 44 — inline_message_id migration for dbs created before
     // Edit 44 (CREATE TABLE IF NOT EXISTS is a no-op on them, same
     // try/catch pattern as setup_database.php and the Python side).
     try {
         $pdo->exec("ALTER TABLE helper_panel_state ADD COLUMN inline_message_id TEXT DEFAULT ''");
     } catch (Exception $e) {
+    }
+    // Edit 46 — the photo panel columns, same migration pattern.
+    foreach (["panel_photo_file_id TEXT DEFAULT ''", "panel_photo_pending INTEGER DEFAULT 0", "panel_kind TEXT DEFAULT 'text'"] as $col46) {
+        try {
+            $pdo->exec("ALTER TABLE helper_panel_state ADD COLUMN " . $col46);
+        } catch (Exception $e) {
+        }
     }
     $pdo->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
 }
@@ -4084,7 +4091,7 @@ function selfBackupTableDDL()
         "enemy_texts" => "CREATE TABLE IF NOT EXISTS enemy_texts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)",
         "group_attackers" => "CREATE TABLE IF NOT EXISTS group_attackers(chat_id INTEGER, bot_id INTEGER, active INTEGER DEFAULT 1, joined INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, bot_id))",
         "helper_actions" => "CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)",
-        "helper_panel_state" => "CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)",
+        "helper_panel_state" => "CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, panel_photo_file_id TEXT DEFAULT '', panel_photo_pending INTEGER DEFAULT 0, panel_kind TEXT DEFAULT 'text')",
         "hidden_groups" => "CREATE TABLE IF NOT EXISTS hidden_groups(chat_id INTEGER PRIMARY KEY, hidden_by INTEGER, hidden_at INTEGER)",
         "known_chats" => "CREATE TABLE IF NOT EXISTS known_chats(chat_id INTEGER PRIMARY KEY, title TEXT, type TEXT, username TEXT, member_count INTEGER DEFAULT 0, updated_at INTEGER)",
         "known_users" => "CREATE TABLE IF NOT EXISTS known_users(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)",
