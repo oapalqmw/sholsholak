@@ -3574,6 +3574,38 @@ function selfLoginRow()
         return ["state" => "idle", "phone" => "", "error" => ""];
     }
 }
+function selfLoginStatus($uid = null)
+{
+    // Edit 51 — reconcile the stored login state with reality
+    // before the mini app sees it:
+    //  - a stale 'active' whose session/process is not actually
+    //    live reports as 'idle' (the poller used to treat it as a
+    //    fresh login and flash «درحال ورود به اکانت» when the user
+    //    merely tapped the phone box);
+    //  - an in-progress request unanswered for 10 minutes (child
+    //    never came up) expires to 'failed' instead of sticking in
+    //    «در حال راه‌اندازی» forever. The session itself is never
+    //    touched here — a kept session may still reconnect.
+    $uid = $uid === null ? (int)($GLOBALS["selfUid"] ?? OWNER_ID) : (int)$uid;
+    $row = selfLoginRow();
+    $state = (string)($row["state"] ?? "idle");
+    if ($state === "active" && !selfIsActive($uid)) {
+        return ["state" => "idle", "phone" => "", "error" => "",
+                "process_up" => selfbotProcessUp()];
+    }
+    $age = time() - (int)($row["updated_at"] ?? 0);
+    if (in_array($state, ["code_requested", "code_sent", "verifying",
+                          "needs_password", "verifying_password"], true)
+        && $age > 600) {
+        $err = "سلف‌بات بالا نیومد — دوباره تلاش کن.";
+        selfLoginSet("failed", ["error" => $err, "code" => "", "password" => ""]);
+        return ["state" => "failed", "phone" => "", "error" => $err,
+                "process_up" => selfbotProcessUp()];
+    }
+    return ["state" => $state, "phone" => (string)($row["phone"] ?? ""),
+            "error" => (string)($row["error"] ?? ""),
+            "process_up" => selfbotProcessUp()];
+}
 function selfLoginSet($state, $fields = [])
 {
     // Two steps, not an UPSERT: the INSERT of an UPSERT only sets the
@@ -3699,20 +3731,21 @@ function selfSendCode($rawPhone, $prefix = "+98", $uid = null)
     if (!selfbotConfigured()) {
         return ["ok" => false, "error" => "سلف‌بات هنوز تنظیم نشده — API ID و API Hash رو وارد کن.", "need_api" => true];
     }
-    // Edit 39 — a fresh beat means the process is UP even when
-    // connected=0 (logged out / expired, waiting for a login):
-    // re-login is instant then. Only a stale beat means the
-    // process is really down — and the message says so (restarting,
-    // retry in ~30s), not "چند ثانیه" with no bound.
-    if (!selfbotProcessUp()) {
-        return ["ok" => false, "error" => "سلف‌بات در حال راه‌اندازیه — حدود ۳۰ ثانیه دیگه دوباره تلاش کن."];
-    }
     $phone = normalizePhone($rawPhone, $prefix);
     if ($phone === "") {
         return ["ok" => false, "error" => "شماره درست نیست — با پیش‌شماره کامل واردش کن."];
     }
+    // Edit 51 — a stale heartbeat used to REFUSE the login with
+    // «در حال راه‌اندازیه — ۳۰ ثانیه دیگه» forever when the child
+    // process was never started (the supervisor adopted a recycled
+    // pid and spawned nothing). Now the request is QUEUED: the
+    // supervisor (re)starts the child within ~30s and the child
+    // consumes code_requested on startup. selfLoginStatus()
+    // expires a request that stays unanswered for 10 minutes, so
+    // nothing sticks forever either.
+    $starting = !selfbotProcessUp();
     selfLoginSet("code_requested", ["phone" => $phone, "code" => "", "password" => "", "phone_code_hash" => "", "error" => ""]);
-    return ["ok" => true, "phone" => $phone];
+    return ["ok" => true, "phone" => $phone, "starting" => $starting];
 }
 function selfVerifyCode($code)
 {

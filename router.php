@@ -9,7 +9,7 @@ at all: a download manager (ADM) sends Range requests for pause /
 resume / multi-connection, gets no 206 back, and reports "server
 doesn't support pause and simultaneous download" — large files
 never start. This router adds Range support for /dl/ files only
-(command 21, تبدیل ویدیو به لینک).
+(command 21, تبدیل به لینک).
 
 - Any path NOT starting with /dl/ -> `return false`, so php -S
   does its normal handling (static files, index.php webhook,

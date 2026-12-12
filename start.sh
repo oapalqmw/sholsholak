@@ -2,6 +2,12 @@
 # Sholsholak start: PHP webhook bot + Telethon self attacker (Edit 27).
 # Railway gives the port in $PORT; default 8080 for local runs.
 for f in *.php; do php -l "$f" > /dev/null || exit 1; done
+# Edit 51 — storage self-heal BEFORE setup_database.php writes to
+# /data: expired/oversized dl/ links, stale temp downloads and
+# over-cap recent caches are pruned, so a full volume (the Errno 28
+# on تبدیل به لینک) recovers on deploy instead of failing setup.
+# Best-effort: a cleanup failure never blocks startup.
+python3 -c "import sys; sys.path.insert(0, 'selfbot'); import main; main.cleanup_storage()" || true
 php setup_database.php
 # Self attacker in the background: it stays idle until
 # TELETHON_API_ID / TELETHON_API_HASH are set, and restarts itself
