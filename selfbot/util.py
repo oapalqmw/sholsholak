@@ -792,7 +792,22 @@ def parse_command(text):
     ok, _none = parse_video_link_command(t)
     if ok:
         return ("video_link", None)
+    # Edit 49 — سرگرمی: exact match only («تاس بنداز» is not a
+    # command). NOT one of the numbered 21 commands.
+    if t in FUN_COMMANDS:
+        return ("fun", FUN_COMMANDS[t])
     return (None, None)
+
+
+# Edit 49 — سرگرمی (the entertainment page): typed word -> the
+# animated emoji Telegram renders when it is sent on its own.
+FUN_COMMANDS = {
+    "تاس": "🎲",
+    "فوتبال": "⚽",
+    "دارت": "🎯",
+    "بولینگ": "🎳",
+}
+FUN_EMOJIS = ["🎲", "⚽", "🎯", "🎳"]
 
 
 # Commands a self-bot manager (مدیر) may use (dot-prefixed):

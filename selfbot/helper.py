@@ -128,7 +128,7 @@ _KNOWN_PAGES = (
     "home", "menu", "profile", "recent", "downloader", "spam", "enemy",
     "manager", "ping", "install", "download", "update", "sticker",
     "gif", "videonote", "save", "videolink", "specs", "id", "sethelper",
-    "selfstatus",
+    "selfstatus", "fun",
 )
 _TOGGLE_PAGES = {
     "clock_on": "profile", "font_clock_on": "profile",
@@ -435,9 +435,9 @@ def main_menu_keyboard(token=""):
         [btn("نصب اتکرها", "hm:install", "primary"), btn("مدیر", "hm:manager", "primary")],
         [btn("دانلود", "hm:download", "success"), btn("آپدیت", "hm:update", "success")],
         [btn("ساخت استیکر", "hm:sticker", "primary"), btn("تبدیل به گیف", "hm:gif", "primary")],
-        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("سیو", "hm:save", "danger")],
-        [btn("ست هلپر", "hm:sethelper", "danger"), btn("تبدیل ویدیو به لینک", "hm:videolink", "danger")],
-        [btn("وضعیت سلف", "hm:selfstatus", "danger")],
+        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("تبدیل ویدیو به لینک", "hm:videolink", "danger")],
+        [btn("سرگرمی", "hm:fun", "primary"), btn("سیو", "hm:save", "danger"), btn("ست هلپر", "hm:sethelper", "danger")],
+        [btn("وضعیت سلف", "hm:selfstatus", "primary")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
@@ -565,6 +565,20 @@ def render_page(uid, page, state, extra=None, db_path=None):
             [btn("وضعیت سلف: روشن" if on else "وضعیت سلف: خاموش",
                  "ht:self_enabled", "success" if on else "danger")],
             [btn("بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "fun":
+        # Edit 49 — سرگرمی: the four copyable commands + one row of
+        # four emoji buttons; a tap queues a "fun" action and the
+        # SELF sends the animated emoji into the panel chat.
+        text = ("<b>🎮 سرگرمی:</b>\n\n"
+                "<code>تاس</code>\n<code>فوتبال</code>\n"
+                "<code>دارت</code>\n<code>بولینگ</code>\n\n"
+                "روی ایموجی بزن تا سلف همون رو بفرسته، یا خودت دستورش رو تایپ کن.")
+        kb = [
+            [btn("🎲", "hf:dice", "primary"), btn("⚽", "hf:football", "primary"),
+             btn("🎯", "hf:dart", "primary"), btn("🎳", "hf:bowling", "primary")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
     if page == "profile":
@@ -1332,6 +1346,22 @@ def handle_callback(uid, token, cb, db_path=None):
                                              chat_id=chat_id, message_id=msg_id,
                                              extra="stopped"))
             answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hs: action")
+            return True
+
+        # Edit 49 — سرگرمی emoji buttons: queue a "fun" action; the
+        # self sends the animated emoji into the panel chat. The
+        # panel itself stays as it is (answer only, no edit).
+        if data.startswith("hf:"):
+            emoji = {"dice": "🎲", "football": "⚽",
+                     "dart": "🎯", "bowling": "🎳"}.get(data[3:])
+            if emoji is None:
+                answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hf: action")
+                return True
+            payload = _action_target(uid, chat_id, msg_id, is_inline,
+                                     db_path=db_path, instance=instance)
+            payload["emoji"] = emoji
+            M.queue_helper_action(uid, "fun", payload, path=db_path)
+            answer_ok()
             return True
 
         # Edit 46/47 — مینی اپ on panels already in chats: the

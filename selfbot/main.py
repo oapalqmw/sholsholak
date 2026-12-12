@@ -78,6 +78,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from util import (  # noqa: E402
     CLOCK_FONTS,
     find_media_link,
+    FUN_COMMANDS,
+    FUN_EMOJIS,
     format_file_size,
     is_guide_command,
     is_panel_command,
@@ -123,6 +125,7 @@ from util import (  # noqa: E402
 
 from telethon import TelegramClient, events  # noqa: E402
 from telethon.errors import (  # noqa: E402
+    AuthKeyDuplicatedError,
     AuthKeyUnregisteredError,
     ChatAdminRequiredError,
     FloodWaitError,
@@ -343,6 +346,78 @@ def clear_session(path=None):
             c.execute("DELETE FROM self_accounts")
     except Exception as e:
         log("session clear failed:", e)
+
+
+# Edit 49 — the single-instance lease (the 02:02 logout). During a
+# Railway deploy the OLD and NEW containers overlap, and both used
+# to connect the SAME Telethon session: Telegram then duplicates/
+# revokes the auth key, one process saw "not authorized" and
+# clear_session() DELETED the stored session — the user had to log
+# in again with phone+code. The lease makes that impossible: one
+# row in the account's OWN db (shared /data volume, so it works
+# across containers), claimed atomically, renewed while running,
+# taken over only after it expires (the holder died). A process
+# that cannot claim it WAITS — it never connects the session.
+SESSION_LEASE_TTL = 20  # seconds; renewed every run-loop pass (5s)
+
+
+def _ensure_lease_table(c):
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS self_lease"
+        "(id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT, "
+        "expires_at INTEGER)"
+    )
+
+
+def acquire_session_lease(token, ttl=SESSION_LEASE_TTL, now=None,
+                          path=None):
+    """Claim (or renew, when token already holds it) the lease.
+    True when this process may connect the session. Atomic via
+    BEGIN IMMEDIATE so two containers cannot both win."""
+    now = int(time.time()) if now is None else int(now)
+    try:
+        conn = db(path)
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_lease_table(conn)
+            row = conn.execute(
+                "SELECT token, expires_at FROM self_lease WHERE id = 1"
+            ).fetchone()
+            if row and row[0] and row[0] != token \
+                    and int(row[1] or 0) > now:
+                conn.execute("ROLLBACK")
+                return False
+            conn.execute(
+                "INSERT INTO self_lease (id, token, expires_at) "
+                "VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "token = excluded.token, "
+                "expires_at = excluded.expires_at",
+                (str(token), now + int(ttl)),
+            )
+            conn.execute("COMMIT")
+            return True
+        finally:
+            conn.close()
+    except Exception as e:
+        # A lease read/write failure must not wedge the self
+        # forever; log loudly and let the caller retry next pass
+        # (False = do not connect yet).
+        log("session lease failed:", e)
+        return False
+
+
+def release_session_lease(token, path=None):
+    """Give the lease up (clean exit) — only our own token."""
+    try:
+        with db(path) as c:
+            _ensure_lease_table(c)
+            c.execute(
+                "DELETE FROM self_lease WHERE id = 1 AND token = ?",
+                (str(token),),
+            )
+    except Exception as e:
+        log("session lease release failed:", e)
 
 
 def get_group_and_relays(path=None):
@@ -1238,6 +1313,23 @@ PANEL_BG_PATH = os.path.join(PANEL_ASSETS_DIR, "panel_bg.png")
 # needs libraqm, which the official Pillow wheels bundle.
 PANEL_FONT_700 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-700.ttf")
 PANEL_FONT_900 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-900.ttf")
+# Edit 49 — bundled fallback fonts for the styled clock digits
+# (util.CLOCK_FONTS): Vazirmatn has none of them, so the old
+# composer DROPPED the clock time from the name entirely (Ali:
+# owner with clock on showed plain «Rudi», no time). clock-digits
+# covers the math-bold / double-struck / sans / sans-bold /
+# monospace ranges + circled + super/subscript digits;
+# clock-fullwidth covers the fullwidth digits. Subsets of Noto
+# Sans Math / Symbols / Sans / Sans CJK (OFL), ~21 KB total.
+PANEL_FONT_CLOCK = os.path.join(PANEL_ASSETS_DIR, "clock-digits.ttf")
+PANEL_FONT_FULLWIDTH = os.path.join(
+    PANEL_ASSETS_DIR, "clock-fullwidth.ttf")
+# Codepoints the clock fonts use, split by which fallback draws
+# them (plain digits + ':' stay in Vazirmatn).
+_CLOCK_DIGIT_CPS = frozenset(
+    ord(ch) for font in CLOCK_FONTS[1:6] + CLOCK_FONTS[7:]
+    for ch in font)
+_FULLWIDTH_DIGIT_CPS = frozenset(ord(ch) for ch in CLOCK_FONTS[6])
 # How long the self waits for the helper to store the file_id.
 PANEL_PHOTO_WAIT_SECONDS = 10.0
 # The pending flag is honoured by the helper only this long (a
@@ -1246,17 +1338,38 @@ PANEL_PHOTO_PENDING_TTL = 30
 
 
 def _panel_name_clean(name):
-    """The display name as the panel font can actually draw it:
-    Vazirmatn covers Latin + Arabic script, so emoji/symbols in a
-    Telegram name (very common) would render as tofu boxes — drop
-    characters outside the covered ranges, collapse the gaps."""
+    """The display name as the panel fonts can actually draw it:
+    Vazirmatn covers Latin + Arabic script, and (Edit 49) the
+    bundled clock-digit fallback fonts cover every styled clock
+    digit — so the clock time in the name is KEPT and drawn
+    faithfully, never dropped. Emoji/symbols outside every
+    covered range would render as tofu boxes — drop those,
+    collapse the gaps."""
     kept = []
     for ch in str(name or ""):
         o = ord(ch)
         if o < 0x250 or 0x600 <= o <= 0x6FF or 0xFB50 <= o <= 0xFDFF \
-                or 0xFE70 <= o <= 0xFEFF or o == 0x200C:
+                or 0xFE70 <= o <= 0xFEFF or o == 0x200C \
+                or o in _CLOCK_DIGIT_CPS or o in _FULLWIDTH_DIGIT_CPS:
             kept.append(ch)
     return " ".join("".join(kept).split()) or "سلف اتکر"
+
+
+def _panel_name_runs(name):
+    """Split the cleaned name into (text, kind) runs for drawing:
+    kind 'main' (Vazirmatn), 'clock' (clock-digits fallback) or
+    'full' (fullwidth fallback). Consecutive same-kind characters
+    stay one run, so Persian shaping inside a run is untouched."""
+    runs = []
+    for ch in str(name or ""):
+        o = ord(ch)
+        kind = ("clock" if o in _CLOCK_DIGIT_CPS
+                else "full" if o in _FULLWIDTH_DIGIT_CPS else "main")
+        if runs and runs[-1][1] == kind:
+            runs[-1][0] += ch
+        else:
+            runs.append([ch, kind])
+    return [(t, k) for t, k in runs]
 
 
 def subscription_box_value(uid, row, now=None):
@@ -1403,19 +1516,88 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         # cleaned to what the font covers — no emoji tofu — and
         # the font shrinks until a long name fits the image).
         name_y = cy + diameter // 2 + 52
+        # Edit 49 — draw the name in font runs (Vazirmatn for the
+        # name itself, the bundled fallbacks for styled clock
+        # digits), laid out right-to-left: the first logical run
+        # is the rightmost. The clock time is part of the name
+        # exactly as Telegram shows it — never stripped, never tofu.
+        runs = _panel_name_runs(name)
+
+        def _run_font(kind, size):
+            path = (PANEL_FONT_CLOCK if kind == "clock"
+                    else PANEL_FONT_FULLWIDTH if kind == "full"
+                    else PANEL_FONT_700)
+            return ImageFont.truetype(path, size)
+
+        def _runs_width(size):
+            return sum(
+                draw.textlength(t, font=_run_font(k, size),
+                                direction="rtl", language="fa")
+                for t, k in runs)
+
         name_size = 58
-        while name_size > 30:
-            name_font = ImageFont.truetype(PANEL_FONT_700, name_size)
-            if draw.textlength(name, font=name_font,
-                               direction="rtl", language="fa") <= 1100:
-                break
+        while name_size > 30 and _runs_width(name_size) > 1100:
             name_size -= 4
-        draw.text(
-            (cx, name_y), name,
-            font=name_font,
-            fill=(255, 255, 255), anchor="mm",
-            direction="rtl", language="fa",
-            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        # Layout: a Latin name reads left-to-right exactly as
+        # Telegram shows it ("Rudi 12:50"); a Persian name reads
+        # right-to-left, with any Latin/digit segment (the clock
+        # time) kept in its own left-to-right order inside.
+        def _is_arabic(text):
+            return any(0x600 <= ord(c) <= 0x6FF for c in text)
+
+        segments = []  # (is_arabic, [(text, kind), ...])
+        for text, kind in runs:
+            ar = _is_arabic(text)
+            if segments and segments[-1][0] == ar:
+                segments[-1][1].append((text, kind))
+            else:
+                segments.append((ar, [(text, kind)]))
+
+        def _seg_width(seg, size):
+            return sum(draw.textlength(t, font=_run_font(k, size),
+                                       direction="rtl", language="fa")
+                       for t, k in seg[1])
+
+        total_w = _runs_width(name_size)
+        rtl_layout = bool(segments) and segments[0][0]
+        if rtl_layout:
+            x = cx + total_w / 2.0
+            for seg in segments:
+                sw = _seg_width(seg, name_size)
+                # Inside the segment, runs go left-to-right for a
+                # Latin/digit segment, right-to-left for Persian.
+                rx = x - sw if not seg[0] else x
+                for text, kind in seg[1]:
+                    font = _run_font(kind, name_size)
+                    w = draw.textlength(text, font=font,
+                                        direction="rtl", language="fa")
+                    if seg[0]:
+                        draw.text(
+                            (rx, name_y), text, font=font,
+                            fill=(255, 255, 255), anchor="rm",
+                            direction="rtl", language="fa",
+                            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+                        rx -= w
+                    else:
+                        draw.text(
+                            (rx, name_y), text, font=font,
+                            fill=(255, 255, 255), anchor="lm",
+                            direction="ltr", language="en",
+                            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+                        rx += w
+                x -= sw
+        else:
+            x = cx - total_w / 2.0
+            for text, kind in runs:
+                font = _run_font(kind, name_size)
+                w = draw.textlength(text, font=font,
+                                    direction="rtl", language="fa")
+                draw.text(
+                    (x, name_y), text, font=font,
+                    fill=(255, 255, 255), anchor="lm",
+                    direction="ltr", language="en",
+                    stroke_width=2, stroke_fill=(5, 2, 12, 255))
+                x += w
         # Edit 48 — «id: N» very small + gray under the name, then
         # آنلاین (green neon) / آفلاین (dark gray, neon) under that.
         status_y = name_y + 68
@@ -2763,6 +2945,15 @@ class SelfBot:
         self._panel_spam_task = None
         self._panel_spam_job_id = 0
         self._panel_spam_stop = None
+        # Edit 49 — single-instance lease token (unique per process)
+        # + auth-failure backoff. The stored session is NEVER
+        # cleared on an auth error any more (see connect_with_session).
+        self._lease_token = "%d-%d-%s" % (
+            os.getpid(), int(time.time() * 1000),
+            "".join(random.choice("0123456789abcdef") for _ in range(12)))
+        self._lease_held = False
+        self._auth_retry_after = 0.0
+        self._auth_backoff = 60.0
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -2820,22 +3011,27 @@ class SelfBot:
         except Exception as e:
             log("connect failed:", e)
             return False
+        # Edit 49 — NEVER clear the stored session here. The old
+        # code deleted it on "not authorized" / AuthKeyUnregistered,
+        # and Telethon's is_user_authorized() returns False on ANY
+        # RPC error (a transient network/DC error included) — one
+        # bad moment during a deploy overlap (old+new container on
+        # the same session -> AUTH_KEY_DUPLICATED) permanently
+        # logged the user out («همون باگ تکرار شد», 02:02). Now:
+        # keep the session, disconnect, back off, retry. Only the
+        # explicit mini-app logout (poll_login) clears a session.
         try:
             if not await self.client.is_user_authorized():
-                log("stored session is not authorized; clearing it")
-                clear_session()
-                await self.client.disconnect()
-                self.client = None
-                return False
-        except AuthKeyUnregisteredError:
-            log("stored session is dead; clearing it")
-            clear_session()
-            try:
-                await self.client.disconnect()
-            except Exception:
-                pass
-            self.client = None
-            return False
+                log("stored session not authorized right now; "
+                    "keeping it and retrying later")
+                return await self._auth_failed()
+        except (AuthKeyUnregisteredError, AuthKeyDuplicatedError) as e:
+            log("session auth error (%s); keeping the stored "
+                "session and retrying later" % type(e).__name__)
+            return await self._auth_failed()
+        except Exception as e:
+            log("authorization check failed:", e)
+            return await self._auth_failed()
         # Edit 39 — get_me() used to be UNWRAPPED: any network/auth
         # error here killed the child before its first heartbeat,
         # and the supervisor respawned it into the same crash every
@@ -2850,12 +3046,32 @@ class SelfBot:
                 pass
             self.client = None
             return False
+        self._auth_backoff = 60.0
+        self._auth_retry_after = 0.0
         log("connected as", self.me.first_name, "@" + (self.me.username or ""))
         # A fresh client object needs fresh handlers: the flag from
         # a previous (dead) client must not skip registering them.
         self.handler_registered = False
         self.register_watcher()
         return True
+
+    async def _auth_failed(self):
+        """Edit 49 — an auth/authorization failure at connect time:
+        disconnect, keep the stored session, and schedule the next
+        attempt with backoff (60s doubling to 10 min). Returns
+        False for connect_with_session."""
+        try:
+            await self.client.disconnect()
+        except Exception:
+            pass
+        self.client = None
+        self.me = None
+        self.handler_registered = False
+        self._auth_retry_after = time.time() + self._auth_backoff
+        log("next session connect attempt in %ds"
+            % int(self._auth_backoff))
+        self._auth_backoff = min(600.0, self._auth_backoff * 2)
+        return False
 
     def register_watcher(self):
         if self.handler_registered or not self.client:
@@ -2898,20 +3114,19 @@ class SelfBot:
 
     def _panel_display_name(self):
         """The account display name drawn on the photo panel: the
-        account's REAL Telethon name (first + last), with any
-        clock-time suffix stripped from the first name. Edit 47 —
-        this used to read the clock_base_name state first, a store
-        written only when the clock is turned on and never updated
-        on rename: Ali's own account showed «Rudi» by luck, the
-        subscriber's panel showed the stale «سلف اتکر» instead of
-        the account's real name. The live `me` is the only source
-        now, for every account."""
+        account's REAL name (first + last) EXACTLY as Telegram has
+        it — Edit 49: the clock time is NOT stripped any more
+        (Ali: with the clock on, the photo must show the time with
+        the name, like the account itself; Edit 48 stripping it
+        showed plain «Rudi»). _panel_photo_handoff refreshes `me`
+        with a live get_me() right before composing, for EVERY
+        account (owner and subscribers alike), so this is never a
+        stored/cached name."""
         first = ""
         last = ""
         if self.me is not None:
             first = getattr(self.me, "first_name", "") or ""
             last = getattr(self.me, "last_name", "") or ""
-        first = strip_clock_suffix(first) or first
         name = (first + " " + last).strip()
         return name or "سلف اتکر"
 
@@ -4294,6 +4509,14 @@ class SelfBot:
                 return
             # Edit 38 — تبدیل ویدیو به لینک (command 21).
             asyncio.create_task(self.video_link_command(event))
+        elif key == "fun":
+            # Edit 49 — سرگرمی typed command (تاس/فوتبال/دارت/
+            # بولینگ): delete the command, send the animated emoji.
+            try:
+                await event.message.delete()
+            except Exception as e:
+                log("fun: could not delete the command:", e)
+            await self.send_fun_emoji(event.chat_id, payload)
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -4999,6 +5222,18 @@ class SelfBot:
                 if flood_until > time.time():
                     delay = min(delay,
                                 max(0.05, flood_until - time.time() + 0.05))
+                # Edit 49 — pre-boundary adoption check: ~2s before
+                # the minute flips, fetch the account fresh so a
+                # manual rename/bio edit is adopted as the new base
+                # BEFORE the tick writes. The tick itself then
+                # writes from local state at the boundary with no
+                # network round-trip in front of it (the lag fix).
+                if delay > 3.0 and self.client and self_is_on() \
+                        and (clock_is_on() or bio_clock_is_on()):
+                    await asyncio.sleep(delay - 2.0)
+                    await self._adopt_manual_profile_edits(
+                        clock_is_on(), bio_clock_is_on())
+                    delay = seconds_until_next_minute(epsilon=0.15)
                 await asyncio.sleep(delay)
                 # Early-wake guard: still in the last half-second of
                 # the minute -> wait out the remainder + epsilon
@@ -5027,20 +5262,39 @@ class SelfBot:
         self back on resumes the clocks)."""
         if not self.client:
             return
+        # Edit 49 — the minute is read FIRST, before any network
+        # call. The old order (get_me + GetFullUser, THEN compute
+        # and write) put two round-trips between the boundary and
+        # the profile write every minute; combined with Telegram's
+        # own propagation that is the ~1-minute lag Ali sees. Now
+        # the common tick writes from local state alone: our own
+        # last-applied name/bio are known exactly, so no fetch is
+        # needed to flip the minute. A fresh fetch happens only
+        # when local state cannot prove what the account shows
+        # (first tick after connect, or the stored last-applied
+        # value is missing) — and a manual rename/bio edit is
+        # still adopted then, never reverted.
+        hhmm = tehran_hhmm()
         self_on = self_is_on()
         name_on = clock_is_on() and self_on
         bio_on = bio_clock_is_on() and self_on
-        # Fresh account + current bio, fetched together.
-        if bio_on:
-            _me, cur_about = await asyncio.gather(
-                self._refresh_me(), self._get_current_about())
-        else:
+        cur_name = (self.me.first_name or "") if self.me else ""
+        last_name = get_state("clock_last_name", "")
+        last_about = get_state("bio_clock_last", "")
+        need_me = not self.me or (name_on and cur_name != last_name
+                                  and not last_name)
+        cur_about = last_about if bio_on else None
+        if bio_on and not last_about:
+            # No known last-applied bio: read the real one (first
+            # tick / fresh enable). Failure -> None (unknown): the
+            # bio is left untouched this tick instead of being
+            # treated as a manual edit to "".
+            cur_about = await self._get_current_about()
+        if need_me:
             await self._refresh_me()
-            cur_about = None
-        if not self.me:
-            return
-        cur_name = self.me.first_name or ""
-        hhmm = tehran_hhmm()
+            if not self.me:
+                return
+            cur_name = self.me.first_name or ""
         tz = datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
         minute = datetime.datetime.now(tz).minute
         kwargs = {}
@@ -5076,8 +5330,7 @@ class SelfBot:
             if font_clock_is_on() and not clock_is_on():
                 set_state("font_clock_on", "0")
         # --- bio clock ---
-        if bio_on:
-            last_about = get_state("bio_clock_last", "")
+        if bio_on and cur_about is not None:
             base_bio = get_state("bio_clock_base", None)
             if base_bio is None:
                 base_bio = strip_bio_clock_prefix(cur_about or "")
@@ -5099,13 +5352,20 @@ class SelfBot:
                 kwargs["about"] = want_about
             elif cur_about == want_about and last_about != want_about:
                 set_state("bio_clock_last", want_about)
-        else:
+        elif not bio_on:
             if get_state("bio_clock_last", ""):
                 kwargs["about"] = get_state("bio_clock_base", "") or ""
             if font_bio_clock_is_on() and not bio_clock_is_on():
                 set_state("font_bio_clock_on", "0")
-        if not kwargs:
-            return
+        if kwargs:
+            await self._profile_write(kwargs, name_on, bio_on)
+        # Edit 49 — AFTER the flip is written, check for a manual
+        # rename/bio edit and adopt it as the new base for the
+        # next minute (the fetch no longer delays the flip).
+        if name_on or bio_on:
+            await self._adopt_manual_profile_edits(name_on, bio_on)
+
+    async def _profile_write(self, kwargs, name_on, bio_on):
         try:
             await self.client(UpdateProfileRequest(**kwargs))
             self._profile_flood_until = 0
@@ -5124,21 +5384,55 @@ class SelfBot:
         except Exception as e:
             log("profile clock tick failed:", e)
 
+    async def _adopt_manual_profile_edits(self, name_on, bio_on):
+        """Edit 49 — post-flip adoption: fetch the account fresh;
+        a first name whose base differs from the stored clock base
+        (and is not our own last-applied name) is a manual rename
+        — adopt it so the next tick writes NEWBASE + time instead
+        of reverting the user. Same for the bio."""
+        try:
+            if name_on:
+                fresh = await self.client.get_me()
+                if fresh is not None:
+                    self.me = fresh
+                    cur = fresh.first_name or ""
+                    candidate = strip_clock_suffix(cur)
+                    base = get_state("clock_base_name", "")
+                    if candidate and candidate != base \
+                            and cur != get_state("clock_last_name", ""):
+                        set_state("clock_base_name", candidate)
+                        log("clock: manual rename adopted as base: %r"
+                            % candidate)
+            if bio_on:
+                cur_about = await self._get_current_about()
+                if cur_about is not None:
+                    adopted = strip_bio_clock_prefix(cur_about)
+                    if adopted != get_state("bio_clock_base", "") \
+                            and cur_about != get_state(
+                                "bio_clock_last", ""):
+                        set_state("bio_clock_base", adopted)
+                        log("bio clock: manual edit adopted as base")
+        except Exception as e:
+            log("profile adoption check failed:", e)
+
     # ----- bio clock (ساعت بیو, command 6, Edit 37) -----
     async def _get_current_about(self):
-        """The account's current bio (about), or '' on failure."""
+        """The account's current bio (about), or None when it could
+        not be read (Edit 49 — '' used to mean both "empty bio"
+        and "fetch failed", and a failed fetch was then adopted
+        as a manual edit that wiped the stored bio base)."""
         try:
             res = await self.client(GetFullUserRequest(self.me if self.me else "me"))
             full = getattr(res, "full_user", None)
             return getattr(full, "about", "") or ""
         except Exception as e:
             log("bio: could not read the current bio:", e)
-            return ""
+            return None
 
     async def set_bio_clock(self, on, event, is_manager=False):
         await self._refresh_me()
         if on:
-            base = strip_bio_clock_prefix(await self._get_current_about())
+            base = strip_bio_clock_prefix(await self._get_current_about() or "")
             set_state("bio_clock_base", base)
             set_state("bio_clock_on", "1")
             await self.profile_clock_tick()
@@ -5146,7 +5440,7 @@ class SelfBot:
         else:
             set_state("bio_clock_on", "0")
             set_state("font_bio_clock_on", "0")
-            cur = await self._get_current_about()
+            cur = await self._get_current_about() or ""
             if cur and cur != get_state("bio_clock_last", ""):
                 base = strip_bio_clock_prefix(cur)  # manual edit wins
             else:
@@ -5165,7 +5459,7 @@ class SelfBot:
         """Font bio clock (Edit 41 linkage, like the name clock)."""
         if on and not bio_clock_is_on():
             await self._refresh_me()
-            base = strip_bio_clock_prefix(await self._get_current_about())
+            base = strip_bio_clock_prefix(await self._get_current_about() or "")
             set_state("bio_clock_base", base)
             set_state("bio_clock_on", "1")
         set_state("font_bio_clock_on", "1" if on else "0")
@@ -5196,7 +5490,7 @@ class SelfBot:
         if bio_clock_is_on() or font_bio_clock_is_on():
             base = get_state("bio_clock_base", "")
             if not base:
-                base = strip_bio_clock_prefix(await self._get_current_about())
+                base = strip_bio_clock_prefix(await self._get_current_about() or "")
             kwargs["about"] = base
         set_state("clock_on", "0")
         set_state("font_clock_on", "0")
@@ -5920,6 +6214,13 @@ class SelfBot:
                 await self._exec_action_panel_home(payload)
             elif action == "panel_close":
                 await self._exec_action_panel_close(payload)
+            elif action == "fun":
+                # Edit 49 — سرگرمی panel button: the self sends the
+                # animated emoji into the panel chat.
+                chat_id = int(payload.get("chat_id") or 0)
+                if chat_id:
+                    await self.send_fun_emoji(
+                        chat_id, str(payload.get("emoji") or ""))
             else:
                 log("helper action: unknown action:", action)
         except Exception as e:
@@ -5927,6 +6228,20 @@ class SelfBot:
             mark_helper_action(row_id, "failed")
             return
         mark_helper_action(row_id, "done")
+
+    async def send_fun_emoji(self, chat_id, emoji):
+        """Edit 49 — send one سرگرمی animated emoji (🎲 ⚽ 🎯 🎳)
+        as its own message; Telegram animates it. Only the four
+        known emojis are ever sent."""
+        if emoji not in FUN_EMOJIS or not self.client:
+            return None
+        try:
+            msg = await self.client.send_message(chat_id, emoji)
+            self._mark_own(msg)
+            return msg
+        except Exception as e:
+            log("fun emoji send failed:", e)
+            return None
 
     async def _exec_action_spam_start(self, payload, row):
         """spam_start: start the panel spam task (the task itself
@@ -6470,6 +6785,19 @@ class SelfBot:
             heartbeat(connected=False)
         except Exception as e:
             log("pre-connect heartbeat failed:", e)
+        # Edit 49 — single-instance lease: during a deploy overlap
+        # the old container may still hold it; wait (heartbeating
+        # connected=False) instead of connecting the same session
+        # twice and getting it revoked. Takeover happens only
+        # after the lease expires (holder gone, <=20s).
+        while not acquire_session_lease(self._lease_token):
+            log("session lease held by another process; waiting")
+            try:
+                heartbeat(connected=False)
+            except Exception:
+                pass
+            await asyncio.sleep(5)
+        self._lease_held = True
         try:
             await self.connect_with_session()
         except Exception as e:
@@ -6497,6 +6825,31 @@ class SelfBot:
         last_reconnect_check = 0
         while True:
             now = time.time()
+            # Edit 49 — renew the lease every pass; if it was taken
+            # over (we were presumed dead), disconnect at once and
+            # wait to re-acquire rather than double-connecting.
+            if self._lease_held and not acquire_session_lease(
+                    self._lease_token):
+                log("session lease lost; disconnecting and waiting")
+                self._lease_held = False
+                self.me = None
+                self.handler_registered = False
+                try:
+                    await self.client.disconnect()
+                except Exception:
+                    pass
+                self.client = None
+            if not self._lease_held:
+                if acquire_session_lease(self._lease_token):
+                    self._lease_held = True
+                    log("session lease acquired")
+                    try:
+                        await self.connect_with_session()
+                    except Exception as e:
+                        log("connect after lease failed:", e)
+                else:
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
             if now - last_beat >= HEARTBEAT_SECONDS:
                 # Edit 37 — the beat carries the real connection
                 # state, so the mini app can tell a live self from
@@ -6507,6 +6860,25 @@ class SelfBot:
             # a dropped client left self.me set, so the heartbeat
             # kept reporting connected=1 for a dead self. Reconnect
             # when the client drops (at most once every 30s).
+            # Edit 49 — a failed initial/auth connect used to leave
+            # me=None forever (no retry until restart/login): the
+            # self looked logged out. Retry with the kept session,
+            # respecting the auth backoff and never fighting a
+            # manual login or an expired subscription.
+            if not self.me and now - last_reconnect_check >= 30 \
+                    and now >= self._auth_retry_after \
+                    and not self.expired:
+                login_state = ((get_login_row() or {}).get("state")
+                               or "idle")
+                if login_state not in (
+                        "code_requested", "code_sent", "verifying",
+                        "needs_password", "verifying_password",
+                        "logged_out") and get_session():
+                    last_reconnect_check = now
+                    try:
+                        await self.connect_with_session()
+                    except Exception as e:
+                        log("session reconnect failed:", e)
             if self.me and self.client and now - last_reconnect_check >= 30:
                 last_reconnect_check = now
                 try:
@@ -6567,6 +6939,9 @@ def main():
         # rejects dead pids).
         if not bot.is_owner:
             _remove_pidfile(bot.owner_id)
+        # Edit 49 — clean exit frees the lease so the next process
+        # connects at once instead of waiting out the TTL.
+        release_session_lease(bot._lease_token)
 
 
 if __name__ == "__main__":
