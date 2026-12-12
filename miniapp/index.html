@@ -1014,7 +1014,7 @@
       self_cmd_video_note: "تبدیل به ویدیو مسیج — روی یه ویدیو ریپلای کن",
       self_cmd_save: "سیو — پیام ریپلای‌شده می‌ره توی سیو مسیج (با آیدی: به همون آیدی فور می‌شه)",
       self_cmd_set_helper: "ست هلپر [توکن] — توکن ربات هلپر رو بزن؛ هلپر برای پنله: با @یوزرنیم ربات می‌تونی پنل رو هرجا صدا بزنی (اینلاین باید روشن باشه: /setinline)؛ خود دستور پنل هلپر رو همون‌جا احضار می‌کنه و پنل ربات همونجا میاد (اگه هلپر نباشه پنل متنی میاد)؛ برای حذف: ست هلپر حذف",
-      self_cmd_video_link: "تبدیل ویدیو به لینک — روی یه ویدیو یا فایل ریپلای کن (تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر)",
+      self_cmd_video_link: "تبدیل به لینک — روی یه ویدیو یا فایل ریپلای کن (تا ۵۰۰ مگابایت برای سابسکرایبر، بدون محدودیت برای اونر)",
       backup_title: "بکاپ کامل",
       backup_save: "سیو بکاپ کامل",
       backup_import: "وارد کردن بکاپ",
@@ -1036,7 +1036,7 @@
       self_ctl_clock: "ساعت", self_ctl_font_clock: "فونت ساعت",
       self_ctl_bio_clock: "ساعت بیو", self_ctl_font_bio_clock: "فونت ساعت بیو",
       self_ctl_recent: "ریسنت", self_ctl_downloader: "دانلودر",
-      self_ctl_video_link: "تبدیل ویدیو به لینک", self_ctl_helper: "هلپر",
+      self_ctl_video_link: "تبدیل به لینک", self_ctl_helper: "هلپر",
       self_ctl_on: "روشن", self_ctl_off: "خاموش",
       self_ctl_reset: "ریست سلف",
       self_reset_q: "مطمئنی سلف ریست بشه؟ دشمن‌ها، مدیرها، ریسنت و همه گزینه‌ها پاک می‌شن — ولی لاگ اوت نمی‌زنی.",
@@ -1052,7 +1052,7 @@
       selfmaker_removed: "حذف شد.",
       self_activated: "وارد اکانت شدی ✅", self_logged_out: "از حساب خارج شدی",
       self_phone_title: "ورود با شماره", self_phone_sub: "شماره اکانت سلف رو وارد کن — کد تلگرام براش فرستاده می‌شه.",
-      self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد",
+      self_phone_ph: "مثال: 9123456789", self_send_code: "ارسال کد", self_starting: "سلف‌بات در حال راه‌اندازیه — کد تا چند ثانیه دیگه فرستاده می‌شه.",
       self_code_title: "کد رو وارد کن", self_code_sub: "کد ۵ رقمی که تلگرام فرستاد رو بنویس.",
       self_code_ph: "۱۲۳۴۵", self_verify_code: "تایید کد",
       self_pass_title: "رمز دومرحله‌ای", self_pass_sub: "این اکانت رمز دومرحله‌ای داره — رمزش رو وارد کن.",
@@ -1227,7 +1227,7 @@
       selfmaker_removed: "Removed.",
       self_activated: "Logged into your account ✅", self_logged_out: "Logged out",
       self_phone_title: "Log in with your number", self_phone_sub: "Enter the self account's number — Telegram will send it a code.",
-      self_phone_ph: "e.g. 9123456789", self_send_code: "Send code",
+      self_phone_ph: "e.g. 9123456789", self_send_code: "Send code", self_starting: "The self-bot is starting — the code will be sent in a few seconds.",
       self_code_title: "Enter the code", self_code_sub: "Enter the 5-digit code Telegram sent.",
       self_code_ph: "12345", self_verify_code: "Verify code",
       self_pass_title: "Two-step password", self_pass_sub: "This account has two-step verification — enter its password.",
@@ -2436,21 +2436,29 @@
      only once (a re-render would wipe what he is typing). */
   var selfLoginTimer = null;
   var selfLoginStep = "";
+  /* Edit 51 — the poller is ARMED only by a real user submit
+     (send code / verify). It used to react to whatever stale
+     state the server held, so merely opening the login view and
+     tapping the phone box flashed «درحال ورود به اکانت» from a
+     leftover 'active' row — a login attempt nobody made. */
+  var selfLoginArmed = false;
   function stopSelfLoginPoll(){ if (selfLoginTimer) { clearInterval(selfLoginTimer); selfLoginTimer = null; } }
   function startSelfLoginPoll(){
     stopSelfLoginPoll();
     selfLoginTimer = setInterval(function(){
+      if (!selfLoginArmed) return;
       api("self_login_status", {}).then(function(res){
-        if (!res || !res.ok) return;
+        if (!res || !res.ok || !selfLoginArmed) return;
         var st = res.state || "idle";
         if (st === "code_sent") renderSelfCodeStep();
         else if (st === "needs_password") renderSelfPasswordStep();
         else if (st === "active") {
+          selfLoginArmed = false;
           stopSelfLoginPoll();
           selfActive = true;
           showSelfLoadingThen(function(){ toast("✅ " + t("self_activated")); haptic("success"); openSelfPage(); });
         }
-        else if (st === "failed") { stopSelfLoginPoll(); toast("❌ " + (res.error || t("err_generic")), true); renderSelfPhoneStep(); }
+        else if (st === "failed") { selfLoginArmed = false; stopSelfLoginPoll(); toast("❌ " + (res.error || t("err_generic")), true); selfLoginStep = ""; renderSelfPhoneStep(); }
       }).catch(function(){});
     }, 2000);
   }
@@ -2461,6 +2469,8 @@
     setTimeout(function(){ ov.classList.remove("show"); cb(); }, 3000);
   }
   function openSelfLogin(){
+    selfLoginArmed = false;
+    selfLoginStep = "";
     renderSelfPhoneStep();
     $("view-home").style.display = "none";
     $("view-section").style.display = "none";
@@ -2530,7 +2540,12 @@
   function sendSelfCode(btn){
     api("self_send_code", {phone: selfLoginPhone, prefix: selfLoginPrefix}).then(function(res){
       if (btn) btn.disabled = false;
-      if (res && res.ok) { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
+      if (res && res.ok) {
+        selfLoginArmed = true;
+        startSelfLoginPoll();
+        if (res.starting) { toast(t("self_starting")); }
+        else { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
+      }
       else if (res && res.need_api) { renderSelfApiStep(); }
       else toast("❌ " + ((res && res.error) || t("err_generic")), true);
     }).catch(function(){ if (btn) btn.disabled = false; toast("❌ " + t("err_conn"), true); });
@@ -2586,6 +2601,8 @@
       var v = (code.value || "").replace(/\D/g, "");
       if (v.length !== 5) { toast(t("write_first"), true); return; }
       btn.disabled = true;
+      selfLoginArmed = true;
+      startSelfLoginPoll();
       api("self_verify_code", {code: v}).then(function(res){
         btn.disabled = false;
         if (!(res && res.ok)) toast("❌ " + ((res && res.error) || t("err_generic")), true);
@@ -2608,6 +2625,8 @@
       var v = pw.value || "";
       if (!v) { toast(t("write_first"), true); return; }
       btn.disabled = true;
+      selfLoginArmed = true;
+      startSelfLoginPoll();
       api("self_verify_password", {password: v}).then(function(res){
         btn.disabled = false;
         if (!(res && res.ok)) toast("❌ " + ((res && res.error) || t("err_generic")), true);
@@ -2616,11 +2635,15 @@
     host.appendChild(box);
   }
   $("selfLoginBackBtn").addEventListener("click", function(){
+    selfLoginArmed = false;
+    selfLoginStep = "";
     stopSelfLoginPoll();
     var os = ownerSection();
     if (os && myRole === "main_owner") openSection(os); else showHome();
   });
   function openSelfPage(){
+    selfLoginArmed = false;
+    selfLoginStep = "";
     renderSelfPage();
     stopSelfLoginPoll();
     $("view-home").style.display = "none";
@@ -2672,7 +2695,7 @@
       [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
       [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
       [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
-      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل ویدیو به لینک", t("self_cmd_video_link")]]]
+      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]]
     ];
     cmdGroups.forEach(function(g){
       var gb = document.createElement("div");
@@ -2856,7 +2879,7 @@
   /* Edit 37 — the control page (کنترل گزینه‌ها): neon toggle
      boxes (green on / red off) that read the real state from the
      server and flip it on tap, plus ریست سلف with a confirm.
-     Edit 41 — two new toggles (تبدیل ویدیو به لینک, هلپر), and
+     Edit 41 — two new toggles (تبدیل به لینک, هلپر), and
      EVERY toggle is its own separated block (its own .ctl-item
      wrapper with its own divider), not one continuous list. */
   var selfControlsList = [
@@ -2931,6 +2954,9 @@
     api("self_logout", {}).then(function(res){
       if (res && res.ok) {
         selfActive = false;
+        selfLoginArmed = false;
+        selfLoginStep = "";
+        stopSelfLoginPoll();
         toast("✅ " + t("self_logged_out")); haptic("success");
         var os = ownerSection();
         if (os && myRole === "main_owner") openSection(os); else showHome();

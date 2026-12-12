@@ -726,7 +726,7 @@ switch ($action) {
         if ($prefix === "" || $prefix[0] !== "+") $prefix = "+98";
         $r = selfSendCode((string)($input["phone"] ?? ""), $prefix, $uid);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا.", "need_api" => !empty($r["need_api"])], 400);
-        apiOut(["ok" => true, "phone" => $r["phone"]]);
+        apiOut(["ok" => true, "phone" => $r["phone"], "starting" => !empty($r["starting"])]);
 
     case "self_save_api":
         // Edit 28 — API ID/Hash entered in the mini app (masked).
@@ -742,8 +742,8 @@ switch ($action) {
 
     case "self_login_status":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
-        $row = selfLoginRow();
-        apiOut(["ok" => true, "state" => $row["state"] ?? "idle", "phone" => $row["phone"] ?? "", "error" => $row["error"] ?? ""]);
+        $st = selfLoginStatus($uid);
+        apiOut(["ok" => true, "state" => $st["state"], "phone" => $st["phone"], "error" => $st["error"], "process_up" => $st["process_up"]]);
 
     case "self_verify_code":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
