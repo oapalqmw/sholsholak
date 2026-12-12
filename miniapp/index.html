@@ -90,6 +90,19 @@
     transition:opacity .6s ease,visibility .6s;
   }
   #loader.hide{opacity:0;visibility:hidden}
+  /* Edit 47 — the access gate: a user with no subscription (not
+     owner, not admin, not an active subscriber) sees exactly
+     «شما دسترسی ندارید» and nothing of the app. The مینی اپ panel
+     button is a plain URL button now, so the gate lives here. */
+  #deniedScreen{
+    position:fixed;inset:0;z-index:101;display:none;flex-direction:column;align-items:center;justify-content:center;gap:22px;
+    background:
+      linear-gradient(rgba(var(--bg-rgb),.38),rgba(var(--bg-rgb),.65)),
+      url("terror-bg.jpg") center/cover no-repeat;
+  }
+  #deniedScreen.show{display:flex}
+  .denied-text{color:#fff;font-size:22px;font-weight:800;
+    text-shadow:0 0 24px rgba(var(--acc),.8)}
   /* The logo PNG is truly transparent (black removed) — it floats
      cleanly on the castle bg, no blend-mode tricks. */
   .loader-logo-img{
@@ -782,6 +795,12 @@
   <div class="loader-text" id="loaderText">در حال بارگذاری مینی اپ...</div>
 </div>
 
+<!-- Edit 47: access gate — no subscription, no app -->
+<div id="deniedScreen">
+  <div class="loader-logo-img"></div>
+  <div class="denied-text">شما دسترسی ندارید</div>
+</div>
+
 <!-- app -->
 <div id="app">
   <header>
@@ -915,6 +934,7 @@
   var myRole = "user"; // main_owner | owner | admin | user
   var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
   var selfAllowed = false; // Edit 33 — Ali or an active subscriber (me.self_allowed)
+  var accessDenied = false; // Edit 47 — no subscription: «شما دسترسی ندارید»
   var meData = null; // full user object from the server (photo + names)
 
   /* ---------- i18n + appearance settings (Edit 17) ---------- */
@@ -3623,6 +3643,9 @@
       var wait = Math.max(0, 10000 - (Date.now() - started));
       setTimeout(function(){
         $("loader").classList.add("hide");
+        // Edit 47 — a denied user never sees the app, not even
+        // after the loader's minimum time.
+        if (accessDenied) { $("deniedScreen").classList.add("show"); return; }
         $("app").classList.add("show");
       }, wait);
     }
@@ -3630,6 +3653,18 @@
       api("me", {}).then(function(res){
         if (res && res.ok) {
           myRole = res.role || "user";
+          selfAllowed = !!res.self_allowed; // Edit 33
+          // Edit 47 — the access gate: not owner, not admin, not
+          // an active subscriber -> exactly «شما دسترسی ندارید»,
+          // shown at once (no 10s loader for a denied user) and
+          // nothing else loads. Owner/admin/active-subscriber
+          // flows are untouched.
+          if (myRole === "user" && !selfAllowed) {
+            accessDenied = true;
+            $("loader").classList.add("hide");
+            $("deniedScreen").classList.add("show");
+            return;
+          }
           // Edit 23: the home was already rendered with the
           // default "user" role — re-render so role-gated cards
           // (the owner-only groups card) actually appear.
