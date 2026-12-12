@@ -940,6 +940,13 @@
     return "";
   }
   var startParam = readStartParam();
+  // Edit 50 — the main owner's id (same constant as the server):
+  // with ?startapp=self he lands in بخش سلف اتکر IMMEDIATELY at
+  // boot, without waiting for api "me" — Edit 49 still landed him
+  // on the main page, so the landing must not depend on one
+  // request resolving in time (or at all). The server answer then
+  // only refreshes the page (or drops to the login step).
+  var MAIN_OWNER_ID = 8966326173;
   var meData = null; // full user object from the server (photo + names)
 
   /* ---------- i18n + appearance settings (Edit 17) ---------- */
@@ -3641,10 +3648,39 @@
         if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();
       } catch(e){}
     }
+    // Edit 50 — re-read the Telegram objects at boot: in some
+    // clients initData/start_param populate after the page script
+    // first ran, and the stale empty read lost the deep link.
+    try {
+      var tgNow = (window.Telegram && window.Telegram.WebApp)
+        ? window.Telegram.WebApp : null;
+      if (tgNow) {
+        if (!tg) tg = tgNow;
+        if (!initData && tgNow.initData) initData = tgNow.initData;
+        if (!tgUser && tgNow.initDataUnsafe && tgNow.initDataUnsafe.user)
+          tgUser = tgNow.initDataUnsafe.user;
+      }
+    } catch (e) {}
+    if (!startParam) startParam = readStartParam();
     renderCommands();
     renderProfile();
     var started = Date.now();
     var navDecided = startParam !== "self";
+    var selfNavigated = false;
+    function navigateSelf(){
+      if (selfNavigated) return;
+      selfNavigated = true;
+      navDecided = true;
+      if (selfActive) openSelfPage(); else openSelfLogin();
+    }
+    // Edit 50 — main-owner fast path: navigate NOW (the loader
+    // still covers the screen, so no main-page flash), api "me"
+    // refreshes/corrects when it lands.
+    if (startParam === "self" && tgUser
+        && Number(tgUser.id) === MAIN_OWNER_ID) {
+      selfActive = true; // provisional; "me" corrects to login
+      navigateSelf();
+    }
     function reveal(){
       // Edit 49 — with ?startapp=self the loader stays until the
       // self-section navigation has been decided (api "me"
@@ -3683,8 +3719,23 @@
               setPhoto($("avatar"), res.user.photo_url, ($("avatar").textContent || "T"));
             }
           }
+          // Edit 50 — last-chance start_param read + eligibility:
+          // owner/admin/active subscriber -> بخش سلف اتکر; plain
+          // user -> main page. If the main-owner fast path already
+          // navigated, refresh the page with the real state (or
+          // drop to the login step when not active).
+          if (!startParam) startParam = readStartParam();
           if (startParam === "self" && (selfAllowed || myRole !== "user")) {
-            if (selfActive) openSelfPage(); else openSelfLogin();
+            if (selfNavigated) {
+              if (selfActive) openSelfPage(); else openSelfLogin();
+            } else {
+              navigateSelf();
+            }
+          } else if (selfNavigated) {
+            // Fast path fired but the server says no access:
+            // back to the main page.
+            selfNavigated = false;
+            showHome();
           }
           navDecided = true;
           loadStats();
