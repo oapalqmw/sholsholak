@@ -4283,6 +4283,23 @@ function selfBackupRestoreRows($pdo, $table, $rows, $helperOwnerId = null)
                 continue;
             }
         }
+        // Edit 49 — a backup import must NEVER overwrite a live
+        // session with the backup's (older, possibly revoked)
+        // one: that is a forced logout. When the live row already
+        // holds a session_string, keep it; the backup session is
+        // restored only into an empty/missing live row.
+        if ($table === "self_accounts" && isset($r["user_id"])) {
+            try {
+                $live = $pdo->prepare(
+                    "SELECT session_string FROM self_accounts WHERE user_id = ?");
+                $live->execute([(int)$r["user_id"]]);
+                $liveSession = $live->fetchColumn();
+                if (is_string($liveSession) && $liveSession !== "") {
+                    $r["session_string"] = $liveSession;
+                }
+            } catch (Exception $e) {
+            }
+        }
         if ($r) {
             $keep[] = $r;
         }

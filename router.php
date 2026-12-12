@@ -61,6 +61,26 @@ function router_dl_mime($name)
 }
 
 $uri = parse_url($_SERVER["REQUEST_URI"] ?? "/", PHP_URL_PATH);
+// Edit 49 — the mini-app page must NEVER come from a stale WebView
+// cache: Ali kept landing on the main page because his client
+// served an old index.html without the startapp=self handling
+// (php -S sends no cache headers, so heuristic caching kept it).
+// Serve it ourselves with no-cache so every open is fresh.
+if ($uri === "/miniapp/" || $uri === "/miniapp/index.html"
+    || $uri === "/miniapp") {
+    $file = __DIR__ . "/miniapp/index.html";
+    if (is_file($file)) {
+        header("Content-Type: text/html; charset=utf-8");
+        header("Cache-Control: no-cache, no-store, must-revalidate");
+        header("Pragma: no-cache");
+        header("Expires: 0");
+        header("Content-Length: " . filesize($file));
+        if (strtoupper($_SERVER["REQUEST_METHOD"] ?? "GET") !== "HEAD") {
+            readfile($file);
+        }
+        return true;
+    }
+}
 if ($uri === false || $uri === null) {
     $uri = "/";
 }
