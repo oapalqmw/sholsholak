@@ -34,7 +34,7 @@ How it works:
   (with the font/clock linkage, ported from PHP selfSetToggle),
   spam state machine writes into helper_panel_state /
   helper_actions. The SELF still consumes helper_actions
-  (helper_action_loop, every 2s) and still captures replies to
+  (helper_action_loop, every 0.5s) and still captures replies to
   the panel message — this process never touches those paths.
 - Idempotency: the per-token update offset is persisted in the
   main db (helper_poll_offsets), and every processed update_id
@@ -55,6 +55,20 @@ How it works:
   editMessageCaption for photo panels (1024-char caption, the
   guide/specs overflow as follow-up messages), editMessageText
   for text panels.
+- Edit 47 — Ali phone-tested Edit 46: the مینی اپ callback +
+  answerCallbackQuery(url=...) opened NOTHING in his client, so
+  مینی اپ is now a plain URL button (t.me link only) and the
+  «شما دسترسی ندارید» gate lives in the mini app itself (the
+  ha:miniapp handler stays for panels already in chats). And the
+  photo must not stay visible in the options: گزینه ها from the
+  photo home queues a panel_menu action (the self deletes the
+  photo message and summons the menu as a TEXT article — inline
+  query 'گزینه ها'), بازگشت from the menu queues panel_home
+  (delete + FRESH photo summon), بستن پنل never leaves the photo
+  (deleteMessage in message form, else a panel_close action for
+  the self to delete — no «پنل بسته شد» caption). panel_kind
+  'menu' marks the text menu reached from the photo; the 'text'
+  article fallback keeps editing in place.
 - The token is never logged. Bot API calls go through bot_api()
   (requests first, urllib fallback — the same style as the
   self's _helper_bot_api); the token — and the URL carrying it —
@@ -388,6 +402,16 @@ def btn(text, data, style=None):
     return b
 
 
+def url_btn(text, url, style=None):
+    """One URL inline button (Edit 47 — مینی اپ: one tap opens
+    the t.me deep link; a callback + answerCallbackQuery(url=...)
+    opened nothing in Ali's client)."""
+    b = {"text": text, "url": url}
+    if style is not None:
+        b["style"] = style
+    return b
+
+
 def main_menu_keyboard():
     """The OPTIONS MENU (exact layout — Edit 44 order, Edit 46
     colors + بازگشت row): پروفایل FIRST, راهنما second-to-last,
@@ -414,11 +438,14 @@ def main_menu_keyboard():
 def home_keyboard():
     """Edit 46 — the PHOTO panel home: three glass buttons, one per
     row. گزینه ها opens the options menu, مینی اپ opens the Mini
-    App (a CALLBACK, not a URL button — the subscription check runs
-    first), بستن پنل deletes the panel message."""
+    App, بستن پنل deletes the panel message. Edit 47 — مینی اپ is
+    a URL button (the t.me deep link ONLY, never the Railway
+    domain): the Edit 46 callback + answerCallbackQuery(url=...)
+    opened nothing in Ali's client, and the «شما دسترسی ندارید»
+    gate now lives in the mini app itself."""
     return [
         [btn("گزینه ها", "hm:menu", "success")],
-        [btn("مینی اپ", "ha:miniapp", "primary")],
+        [url_btn("مینی اپ", MINIAPP_URL, "primary")],
         [btn("بستن پنل", "ha:close", "danger")],
     ]
 
@@ -731,10 +758,10 @@ def render_page(uid, page, state, extra=None, db_path=None):
 
 def answer(token, cb_id, text=None, alert=False, url=None):
     """answerCallbackQuery (empty on success, a visible alert on
-    failure — never a silent exit). Edit 46 — `url` opens a link in
-    the tapper's client (the مینی اپ button: the Bot API docs allow
-    t.me/your_bot?start=XXXX links here; ?startapp is the Mini App
-    form of the same deep link)."""
+    failure — never a silent exit). `url` is only for the legacy
+    ha:miniapp callback on panels already in chats (Edit 47 made
+    مینی اپ a URL button: this url answer opened nothing in Ali's
+    client)."""
     d = {"callback_query_id": cb_id}
     if text is not None:
         d["text"] = text
@@ -853,17 +880,37 @@ def handle_inline_query(uid, token, query, db_path=None):
     caption + the three glass buttons; without a file_id (handoff
     failed / timed out) it falls back to the Edit 44/45 text
     article with the options menu, so the panel still appears.
-    The PHP helper sends `results` as a JSON-encoded STRING
-    (botWithToken json-encodes the whole payload, so Telegram
-    receives results as a string) — and the panel demonstrably
-    arrives on Ali's phone, so the Python helper sends the same
-    wire shape instead of a bare array: identical bytes, zero
-    behavioural delta."""
+    Edit 47 — the query TEXT tells the two summons apart: 'پنل'
+    is the photo home (or its text fallback), 'گزینه ها' is the
+    options menu as a TEXT article (the گزینه ها swap: the photo
+    must not stay visible in the options), anything else gets no
+    results. The PHP helper sends `results` as a JSON-encoded
+    STRING (botWithToken json-encodes the whole payload, so
+    Telegram receives results as a string) — and the panel
+    demonstrably arrives on Ali's phone, so the Python helper
+    sends the same wire shape instead of a bare array: identical
+    bytes, zero behavioural delta."""
     qid = str(query.get("id") or "")
     from_id = int((query.get("from") or {}).get("id") or 0)
-    if from_id != int(uid):
+    qtext = str(query.get("query") or "").strip()
+    if from_id != int(uid) or qtext not in ("پنل", "گزینه ها"):
         return bot_api(token, "answerInlineQuery", {
             "inline_query_id": qid, "cache_time": 0, "results": "[]",
+        })
+    if qtext == "گزینه ها":
+        result = {
+            "type": "article",
+            "id": "menu",
+            "title": "گزینه‌های سلف اتکر",
+            "description": "گزینه‌های سلف اتکر — روی پنل بزن تا بیاد",
+            "input_message_content": {
+                "message_text": MENU_TEXT, "parse_mode": "HTML",
+            },
+            "reply_markup": {"inline_keyboard": main_menu_keyboard()},
+        }
+        return bot_api(token, "answerInlineQuery", {
+            "inline_query_id": qid, "cache_time": 0,
+            "results": json.dumps([result], ensure_ascii=False),
         })
     state = M.get_panel_state(uid, path=db_path)
     file_id = str(state.get("panel_photo_file_id") or "")
@@ -933,6 +980,21 @@ def handle_message(uid, token, message, db_path=None):
     except Exception as e:
         log("helper message handling failed:", e)
         return False
+
+
+def _queue_panel_swap(uid, action, payload, db_path=None):
+    """Queue one Edit 47 home<->menu swap / close action for the
+    self, unless the same action is already pending (a double-tap
+    on گزینه ها must not delete the freshly summoned menu and
+    summon it again). Returns True when queued."""
+    try:
+        pending = M.take_pending_helper_actions(uid, path=db_path)
+    except Exception:
+        pending = []
+    if any((r.get("action") or "") == action for r in pending):
+        return False
+    M.queue_helper_action(uid, action, payload, path=db_path)
+    return True
 
 
 def is_active_subscriber(user_id):
@@ -1009,9 +1071,11 @@ def handle_callback(uid, token, cb, db_path=None):
         return True
 
     if from_id != int(uid):
-        # Edit 46 — the ONE button a non-owner may use: مینی اپ,
-        # and only with an active subscription (Ali's rule). Every
-        # other non-owner tap: an alert, and NO edit (and no
+        # Edit 46/47 — the ONE button a non-owner may use: مینی اپ
+        # (a URL button now, so this only fires for panels already
+        # in chats), and only with an active subscription (Ali's
+        # rule; the main owner is never denied). Every other
+        # non-owner tap: an alert, and NO edit (and no
         # panel-identity record — their tap must not hijack the
         # owner's panel).
         if data == "ha:miniapp":
@@ -1063,6 +1127,41 @@ def handle_callback(uid, token, cb, db_path=None):
             if page not in _KNOWN_PAGES:
                 answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hm: page")
                 return True
+            # Edit 47 — the photo must not stay visible in the
+            # options, and بازگشت must bring back the UPDATED
+            # photo: a photo message cannot be edited into a text
+            # one, so home<->menu transitions are swaps executed
+            # by the SELF (delete + inline summon). گزینه ها from
+            # the photo home (kind='photo') queues panel_menu;
+            # بازگشت from the text menu (kind='menu') — or from an
+            # old photo sub-page — queues panel_home (fresh
+            # compose). The 'text' article fallback keeps editing
+            # in place, exactly as before. The callback is answered
+            # at once so the spinner stops; the swap lands ~1s
+            # later (the self polls the queue every 0.5s).
+            if page in ("menu", "home"):
+                kind = (M.get_panel_state(uid, path=db_path)
+                        .get("panel_kind") or "text")
+                if page == "menu" and kind == "photo":
+                    _queue_panel_swap(
+                        uid, "panel_menu",
+                        _action_target(uid, chat_id, msg_id, is_inline,
+                                       db_path=db_path),
+                        db_path=db_path)
+                    M.set_panel_state(uid, path=db_path, page="menu",
+                                      awaiting="")
+                    answer_ok()
+                    return True
+                if page == "home" and kind in ("photo", "menu"):
+                    _queue_panel_swap(
+                        uid, "panel_home",
+                        _action_target(uid, chat_id, msg_id, is_inline,
+                                       db_path=db_path),
+                        db_path=db_path)
+                    M.set_panel_state(uid, path=db_path, page="home",
+                                      awaiting="")
+                    answer_ok()
+                    return True
             if page in _AWAITING_PAGES:
                 M.set_panel_state(uid, path=db_path, page=page,
                                   awaiting=_AWAITING_PAGES[page])
@@ -1152,38 +1251,42 @@ def handle_callback(uid, token, cb, db_path=None):
             answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hs: action")
             return True
 
-        # Edit 46 — the photo-home buttons. مینی اپ: the owner
-        # always has access (a non-owner is handled above, with
-        # the subscription check); answer with the t.me deep link.
+        # Edit 46/47 — مینی اپ on panels already in chats: the
+        # button is a URL button now (one tap opens the t.me deep
+        # link; the gate lives in the mini app), but old panels
+        # still carry the ha:miniapp callback. Keep answering it:
+        # the owner always has access (a non-owner is handled
+        # above, with the subscription check — and Ali, the main
+        # owner, is never denied, even on a subscriber's panel).
         if data == "ha:miniapp":
             answered[0] = True
             answer(token, cb_id, url=MINIAPP_URL)
             return True
-        # بستن پنل: delete the panel message. deleteMessage needs
-        # chat_id+message_id (there is no inline_message_id form),
-        # so use the callback's ids, else the summon-recorded ones;
-        # with neither (or a refused delete) blank the panel
-        # instead — «پنل بسته شد», no buttons.
+        # بستن پنل: the panel message must GO — the photo must not
+        # remain (Edit 47: no «پنل بسته شد» caption fallback; that
+        # is exactly what Ali saw). Message form: deleteMessage
+        # with the callback's own ids (the bot sent that message,
+        # so it can delete it). Inline form: the recorded ids may
+        # point at Saved Messages or a group the bot is not in —
+        # Bot API deleteMessage cannot reach those (and addressing
+        # the owner's id would target the bot's PV, the wrong
+        # chat), so a panel_close action is queued and the SELF
+        # deletes its own inline-sent message via Telethon. A
+        # refused deleteMessage queues the same fallback.
         if data == "ha:close":
-            state = M.get_panel_state(uid, path=db_path)
-            del_chat = chat_id or int(state.get("panel_chat_id") or 0)
-            del_msg = msg_id or int(state.get("panel_message_id") or 0)
             M.set_panel_state(uid, path=db_path, awaiting="")
             closed = False
-            if del_chat and del_msg:
+            if not is_inline and chat_id and msg_id:
                 res = bot_api(token, "deleteMessage",
-                              {"chat_id": del_chat, "message_id": del_msg})
+                              {"chat_id": chat_id, "message_id": msg_id})
                 closed = isinstance(res, dict) and bool(res.get("ok"))
             if not closed:
-                res = edit_panel(token, uid, "<b>پنل بسته شد</b>", [],
-                                 db_path=db_path, chat_id=chat_id,
-                                 message_id=msg_id)
-                closed = isinstance(res, dict) and bool(res.get("ok"))
-            if closed:
-                answer_ok()
-            else:
-                answer_fail("پنل بسته نشد — دوباره تلاش کن",
-                            "data=" + data + " close failed")
+                _queue_panel_swap(
+                    uid, "panel_close",
+                    _action_target(uid, chat_id, msg_id, is_inline,
+                                   db_path=db_path),
+                    db_path=db_path)
+            answer_ok()
             return True
 
         # Fire-and-forget actions (the self runs them and edits the

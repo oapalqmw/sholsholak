@@ -115,6 +115,7 @@ from util import (  # noqa: E402
     style_clock_digits,
     tehran_hhmm,
     tehran_stamp,
+    tehran_weekday_date_fa,
     tehran_weekday_fa,
     to_persian_digits,
     VIDEO_LINK_MAX_BYTES,
@@ -163,8 +164,12 @@ HEARTBEAT_SECONDS = 30
 SPAM_BATCH = 5  # normal spam rests 2s after every 5 messages
 SPAM_REST_SECONDS = 2.0
 # Edit 42 — the helper panel (glass menu): the self polls the
-# helper_actions queue this often for panel-driven work.
-HELPER_ACTION_POLL_SECONDS = 2
+# helper_actions queue this often for panel-driven work. Edit 47 —
+# 2s -> 0.5s: the home<->menu swaps (گزینه ها / بازگشت) and
+# بستن پنل run through this queue, and at 2s the tap felt dead.
+# The poll is one indexed SELECT per process (owner + subscribers)
+# on the local SQLite file — 0.5s is still negligible load.
+HELPER_ACTION_POLL_SECONDS = 0.5
 PANEL_SPAM_MIN_COUNT = 5  # a panel spam sends 5..1000 messages
 PANEL_SPAM_MAX_COUNT = 1000
 CACHE_MAX_ROWS = 500  # recent cache: at most 500 messages / 7 days
@@ -913,8 +918,13 @@ def delete_helper_row(user_id=None, path=None):
 # panel_photo_file_id is the Bot API file_id of the freshly
 # composed image (handed over self -> helper at summon time),
 # panel_photo_pending is the unix time the self started waiting
-# for that handoff (0 = not waiting).
-# (via PHP) and the self polls (helper_action_loop, every ~2s).
+# for that handoff (0 = not waiting). Edit 47 — panel_kind also
+# takes 'menu': the TEXT options menu reached from the photo home
+# (گزینه ها deletes the photo and summons the menu article;
+# بازگشت from there deletes the menu and summons a FRESH photo).
+# 'text' stays the article fallback, whose navigation edits in
+# place. The helper queues the swaps as helper_actions and the
+# self polls (helper_action_loop, every 0.5s).
 # `awaiting` values: '' | spam_text | spam_count | download_link |
 # update_user | enemy_set | enemy_del | manager_set | manager_del |
 # save_link | media_sticker | media_gif | media_videonote |
@@ -1209,6 +1219,10 @@ def _split_panel_text(text, limit=4096):
 # inline result becomes a cached photo with three glass buttons
 # (گزینه ها / مینی اپ / بستن پنل). Any failure in the chain falls
 # back to the Edit 44/45 text article — the panel always appears.
+# Edit 47 — the circle is a touch smaller and lower, the top-right
+# line carries the Jalali date too («شنبه، ۲۱ آذر»), and the empty
+# top-LEFT corner gets the subscription box, mirroring the mini
+# app's «مدت زمان اشتراک» box exactly.
 PANEL_ASSETS_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "assets")
 PANEL_BG_PATH = os.path.join(PANEL_ASSETS_DIR, "panel_bg.png")
@@ -1238,17 +1252,52 @@ def _panel_name_clean(name):
     return " ".join("".join(kept).split()) or "سلف اتکر"
 
 
-def compose_panel_image(photo_path, name, out_path, ts=None):
+def subscription_box_value(uid, row, now=None):
+    """The subscription box VALUE exactly as the mini app renders
+    it (index.html renderSelfBoxes + functions.php selfSummary):
+    the main owner — and anyone with no selfbot_accounts row — is
+    «نامحدود»; an expired subscription is «تموم شده»; under 24h
+    left is the HH:MM:SS countdown (at compose time; the image is
+    static, the next summon recomposes it); otherwise
+    «{days} مونده — تا {Y/M/D}» with days rounded UP and the
+    expiry date in Tehran time. Latin digits, like the mini app.
+    Pure given (uid, row, now) so tests pin every branch."""
+    if now is None:
+        now = int(time.time())
+    if int(uid) == OWNER_ID or not row:
+        return "نامحدود"
+    try:
+        expires = int(row.get("expires_at") or 0)
+    except (TypeError, ValueError, AttributeError):
+        expires = 0
+    left = expires - int(now)
+    if left <= 0:
+        return "تموم شده"
+    if left < 86400:
+        return "%02d:%02d:%02d" % (
+            left // 3600, (left % 3600) // 60, left % 60)
+    days = -(-left // 86400)  # ceil, like the mini app
+    exp = datetime.datetime.fromtimestamp(
+        expires,
+        datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET)))
+    return "%d مونده — تا %d/%d/%d" % (
+        days, exp.year, exp.month, exp.day)
+
+
+def compose_panel_image(photo_path, name, out_path, ts=None,
+                        sub_value=None):
     """Compose the Edit 46 panel photo (1672x941 JPEG) from
     panel_bg.png: profile circle + green online dot in the middle,
     name + green «آنلاین» under it, Tehran time (Persian digits) +
-    Persian weekday top-right. photo_path may be None/missing (a
-    purple placeholder circle with the name's first letter is drawn
-    instead). Returns out_path on success, None on any failure —
-    the caller then summons the text article as before. Persian
-    text is shaped by libraqm (direction="rtl"); without raqm the
-    letters would render disconnected, so that case fails cleanly
-    to the fallback instead of shipping a broken image."""
+    «شنبه، ۲۱ آذر» top-right, and (Edit 47) the subscription box
+    top-left when sub_value is given. photo_path may be
+    None/missing (a purple placeholder circle with the name's
+    first letter is drawn instead). Returns out_path on success,
+    None on any failure — the caller then summons the text article
+    as before. Persian text is shaped by libraqm (direction="rtl");
+    without raqm the letters would render disconnected, so that
+    case fails cleanly to the fallback instead of shipping a
+    broken image."""
     try:
         import math
 
@@ -1261,9 +1310,11 @@ def compose_panel_image(photo_path, name, out_path, ts=None):
         name = _panel_name_clean(name)
         img = bg.convert("RGBA")
         cx = width // 2
-        # Profile circle over the eclipse (the glow becomes its halo).
-        diameter = 300
-        cy = 462
+        # Profile circle over the eclipse (the glow becomes its
+        # halo). Edit 47 — a touch smaller (300 -> 272) and a bit
+        # lower than the middle (cy 462 -> 492), per Ali.
+        diameter = 272
+        cy = 492
         glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         ImageDraw.Draw(glow).ellipse(
             [cx - diameter // 2 - 14, cy - diameter // 2 - 14,
@@ -1301,7 +1352,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None):
             letter = ((name or "").strip()[:1] or "?").upper()
             draw.text(
                 (cx, cy), letter,
-                font=ImageFont.truetype(PANEL_FONT_900, 150),
+                font=ImageFont.truetype(PANEL_FONT_900, 136),
                 fill=(255, 255, 255), anchor="mm",
                 direction="rtl", language="fa")
         # Purple neon ring (the mini-app avatar style).
@@ -1313,7 +1364,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None):
         # dark border so it reads on the dark image.
         gx = cx + (diameter // 2) * math.cos(math.radians(45))
         gy = cy + (diameter // 2) * math.sin(math.radians(45))
-        r = 30
+        r = 28
         draw.ellipse([gx - r - 6, gy - r - 6, gx + r + 6, gy + r + 6],
                      fill=(8, 10, 14, 255))
         draw.ellipse([gx - r, gy - r, gx + r, gy + r],
@@ -1341,7 +1392,8 @@ def compose_panel_image(photo_path, name, out_path, ts=None):
             fill=(52, 240, 130), anchor="mm",
             direction="rtl", language="fa",
             stroke_width=2, stroke_fill=(5, 2, 12, 255))
-        # Tehran time + Persian weekday, top-right corner.
+        # Tehran time + «شنبه، ۲۱ آذر» (weekday + Jalali date,
+        # Edit 47), top-right corner.
         rx = width - 52
         draw.text(
             (rx, 44), to_persian_digits(tehran_hhmm(ts)),
@@ -1350,11 +1402,40 @@ def compose_panel_image(photo_path, name, out_path, ts=None):
             direction="rtl", language="fa",
             stroke_width=2, stroke_fill=(5, 2, 12, 255))
         draw.text(
-            (rx, 132), tehran_weekday_fa(ts),
+            (rx, 132), tehran_weekday_date_fa(ts),
             font=ImageFont.truetype(PANEL_FONT_700, 44),
             fill=(216, 180, 254), anchor="ra",
             direction="rtl", language="fa",
             stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        # Edit 47 — the subscription box in the empty top-LEFT
+        # corner, mirroring the mini app's «مدت زمان اشتراک» box:
+        # the value bold on top, the label under it, in a
+        # semi-transparent rounded box with a purple edge.
+        if sub_value:
+            value_font = ImageFont.truetype(PANEL_FONT_700, 44)
+            label_font = ImageFont.truetype(PANEL_FONT_700, 30)
+            label = "مدت زمان اشتراک"
+            text_w = max(
+                draw.textlength(sub_value, font=value_font,
+                                direction="rtl", language="fa"),
+                draw.textlength(label, font=label_font,
+                                direction="rtl", language="fa"))
+            pad_x, pad_y = 30, 20
+            box_x, box_y = 52, 44
+            box_w = int(text_w) + 2 * pad_x
+            box_h = 58 + 42 + 2 * pad_y
+            draw.rounded_rectangle(
+                [box_x, box_y, box_x + box_w, box_y + box_h],
+                radius=24, fill=(12, 6, 24, 150),
+                outline=(168, 85, 247, 170), width=2)
+            draw.text(
+                (box_x + box_w - pad_x, box_y + pad_y), sub_value,
+                font=value_font, fill=(255, 255, 255), anchor="ra",
+                direction="rtl", language="fa")
+            draw.text(
+                (box_x + box_w - pad_x, box_y + pad_y + 58), label,
+                font=label_font, fill=(216, 180, 254), anchor="ra",
+                direction="rtl", language="fa")
         img.convert("RGB").save(out_path, "JPEG", quality=90)
         return out_path
     except Exception as e:
@@ -2756,16 +2837,23 @@ class SelfBot:
         return sent
 
     def _panel_display_name(self):
-        """The account display name drawn on the photo panel — the
-        same source as the clock: the stored base name, else the
-        current first name with any clock suffix stripped."""
-        base = get_state("clock_base_name", "")
-        if base:
-            return base
+        """The account display name drawn on the photo panel: the
+        account's REAL Telethon name (first + last), with any
+        clock-time suffix stripped from the first name. Edit 47 —
+        this used to read the clock_base_name state first, a store
+        written only when the clock is turned on and never updated
+        on rename: Ali's own account showed «Rudi» by luck, the
+        subscriber's panel showed the stale «سلف اتکر» instead of
+        the account's real name. The live `me` is the only source
+        now, for every account."""
         first = ""
+        last = ""
         if self.me is not None:
             first = getattr(self.me, "first_name", "") or ""
-        return strip_clock_suffix(first) or first or "سلف اتکر"
+            last = getattr(self.me, "last_name", "") or ""
+        first = strip_clock_suffix(first) or first
+        name = (first + " " + last).strip()
+        return name or "سلف اتکر"
 
     async def _panel_photo_handoff(self, username):
         """Edit 46 — compose the panel photo FRESH and hand it to
@@ -2782,6 +2870,14 @@ class SelfBot:
         composed_path = None
         sent = None
         try:
+            # Edit 47 — the name + subscription are read live at
+            # compose time; make sure `me` is there (a summon can
+            # race a reconnect).
+            if self.me is None and self.client is not None:
+                try:
+                    self.me = await self.client.get_me()
+                except Exception:
+                    pass
             os.makedirs(CACHE_DIR, exist_ok=True)
             profile_path = os.path.join(
                 CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
@@ -2796,9 +2892,13 @@ class SelfBot:
                 profile_path = None
             composed_path = os.path.join(
                 CACHE_DIR, "panel_home_%d.jpg" % self.owner_id)
+            # Edit 47 — the subscription box value, fresh from the
+            # selfbot_accounts row (the mini app's exact format).
+            sub_value = subscription_box_value(
+                self.owner_id, get_account_row(self.owner_id))
             if not compose_panel_image(
                     profile_path, self._panel_display_name(),
-                    composed_path):
+                    composed_path, sub_value=sub_value):
                 return False
             # Clear any stale file_id first: only the file_id of
             # THIS summon's image may answer the inline query.
@@ -2834,6 +2934,80 @@ class SelfBot:
                     except OSError:
                         pass
 
+    async def _summon_inline(self, chat_id, query, want_id):
+        """inline_query the helper and click the `want_id` result
+        into chat_id (Edit 41 mechanism, shared by the پنل summon
+        and the Edit 47 home<->menu swaps). Returns the clicked
+        Message (or None when the server does not echo it), or
+        False on any failure. The helper answers 'پنل' with the
+        photo home (or the text article fallback) and 'گزینه ها'
+        with the options-menu article — the query text is how the
+        two summons are told apart."""
+        helper = get_helper(self.owner_id)
+        username = (helper or {}).get("username") or ""
+        if not username:
+            return False
+        try:
+            results = await self.client.inline_query(
+                username, query, entity=chat_id)
+        except Exception as e:
+            log("helper summon: inline query failed:", e)
+            return False
+        if not results:
+            log("helper summon: no inline results from @%s" % username)
+            return False
+        target = None
+        for r in results:
+            if getattr(getattr(r, "result", None), "id", None) == want_id:
+                target = r
+                break
+        if target is None:
+            target = results[0]
+        try:
+            return await target.click(chat_id)
+        except Exception as e:
+            log("helper summon: click failed:", e)
+            return False
+
+    def _record_panel(self, kind, page, chat_id, clicked):
+        """Record the panel identity after a summon/swap (best
+        effort): the reply capture and the action executors edit
+        THIS message via the helper Bot API. click() returns the
+        inserted Message (or None when the server does not echo
+        it); the helper records the inline id on the first callback
+        either way. panel_kind + page are recorded even when the
+        click returns no message: the caption/text dispatch and
+        the navigation depend on them. Edit 47 — kind is 'photo'
+        (photo home), 'menu' (text options reached from the photo)
+        or 'text' (the article fallback)."""
+        try:
+            msg_id = getattr(clicked, "id", None)
+            rec_chat = getattr(clicked, "chat_id", None) or chat_id
+            running = (
+                self._panel_spam_task is not None
+                and not self._panel_spam_task.done()
+            )
+            fields = {
+                "page": page,
+                "panel_kind": kind,
+                # Edit 44 — a re-summon is a NEW panel with a new
+                # inline id: clear the stale one (the helper
+                # records the real one on the first callback). The
+                # chat/message ids stay: the reply capture keys on
+                # that pair, and the panel message DOES have a
+                # normal message id in its chat.
+                "inline_message_id": "",
+                "awaiting": "",
+            }
+            if msg_id:
+                fields["panel_chat_id"] = int(rec_chat)
+                fields["panel_message_id"] = int(msg_id)
+            set_panel_state(self.owner_id, **fields)
+            if not running:
+                clear_panel_spam(self.owner_id)
+        except Exception as e:
+            log("helper summon: panel record failed:", e)
+
     async def summon_helper_panel(self, event):
         """Edit 41 — summon the helper bot's panel into THIS chat
         via inline mode: inline_query the helper, click the panel
@@ -2857,65 +3031,120 @@ class SelfBot:
         if not username:
             return False
         photo_ready = await self._panel_photo_handoff(username)
-        try:
-            results = await self.client.inline_query(
-                username, "پنل", entity=event.chat_id)
-        except Exception as e:
-            log("helper summon: inline query failed:", e)
+        clicked = await self._summon_inline(
+            event.chat_id, "پنل", "panel")
+        if clicked is False:
             return False
-        if not results:
-            log("helper summon: no inline results from @%s" % username)
-            return False
-        target = None
-        for r in results:
-            if getattr(getattr(r, "result", None), "id", None) == "panel":
-                target = r
-                break
-        if target is None:
-            target = results[0]
-        try:
-            clicked = await target.click(event.chat_id)
-        except Exception as e:
-            log("helper summon: click failed:", e)
-            return False
-        # Edit 42 — record the panel identity (best effort): the
-        # reply capture and the action executors edit THIS message
-        # via the helper Bot API. click() returns the inserted
-        # Message (or None when the server does not echo it); the
-        # helper records it on the first callback either way.
-        # Edit 46 — panel_kind + page are recorded even when the
-        # click returns no message: the caption/text dispatch and
-        # the home page depend on them.
-        try:
-            msg_id = getattr(clicked, "id", None)
-            chat_id = getattr(clicked, "chat_id", None) or event.chat_id
-            running = (
-                self._panel_spam_task is not None
-                and not self._panel_spam_task.done()
-            )
-            fields = {
-                "page": "home" if photo_ready else "menu",
-                "panel_kind": "photo" if photo_ready else "text",
-                # Edit 44 — a re-summon is a NEW panel with a new
-                # inline id: clear the stale one (the helper
-                # records the real one on the first callback). The
-                # chat/message ids stay: the reply capture keys on
-                # that pair, and the panel message DOES have a
-                # normal message id in its chat.
-                "inline_message_id": "",
-            }
-            if msg_id:
-                fields["panel_chat_id"] = int(chat_id)
-                fields["panel_message_id"] = int(msg_id)
-            set_panel_state(self.owner_id, **fields)
-            if not running:
-                clear_panel_spam(self.owner_id)
-        except Exception as e:
-            log("helper summon: panel record failed:", e)
+        self._record_panel(
+            "photo" if photo_ready else "text",
+            "home" if photo_ready else "menu",
+            event.chat_id, clicked)
         log("helper summon: panel clicked into chat %s via @%s (%s)"
             % (event.chat_id, username,
                "photo" if photo_ready else "text"))
         return True
+
+    async def _delete_panel_message(self, payload):
+        """Edit 47 — delete the current panel message via Telethon
+        (the inline-sent message is the USER's own message in that
+        chat, so the user account can always delete it — the
+        helper bot often cannot: Saved Messages and groups it is
+        not in are unreachable for it, which is why Edit 46's
+        بستن پنل left the photo behind). Ids come from the action
+        payload, else the recorded state. Returns True when a
+        delete was issued; a failure is logged and the caller
+        proceeds anyway (the message may already be gone)."""
+        state = get_panel_state(self.owner_id)
+        try:
+            chat_id = int((payload or {}).get("chat_id") or 0) \
+                or int(state.get("panel_chat_id") or 0)
+            msg_id = int((payload or {}).get("message_id") or 0) \
+                or int(state.get("panel_message_id") or 0)
+        except (TypeError, ValueError):
+            chat_id = msg_id = 0
+        if not chat_id or not msg_id:
+            log("panel delete: no recorded panel message")
+            return False
+        # Saved Messages is addressed as 'me' (its chat_id is the
+        # account's own id).
+        entity = "me" if chat_id == self.owner_id else chat_id
+        try:
+            await self.client.delete_messages(entity, [msg_id])
+            return True
+        except Exception as e:
+            log("panel delete failed (proceeding):", e)
+            return False
+
+    def _panel_chat_id(self, payload):
+        """The chat the panel lives in (payload, else state)."""
+        state = get_panel_state(self.owner_id)
+        try:
+            return int((payload or {}).get("chat_id") or 0) \
+                or int(state.get("panel_chat_id") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    async def _exec_action_panel_menu(self, payload):
+        """Edit 47 — گزینه ها from the photo home: the photo must
+        NO LONGER be displayed, so the photo message is deleted
+        and the options menu is summoned as a TEXT article (a
+        photo message cannot be edited into a text one, and the
+        helper bot cannot post into Saved Messages / foreign
+        groups — only the self's inline click lands there)."""
+        chat_id = self._panel_chat_id(payload)
+        if not chat_id:
+            log("panel_menu: no panel chat recorded")
+            return
+        helper = get_helper(self.owner_id)
+        if not (helper or {}).get("username"):
+            # No helper to summon from — keep the current panel.
+            log("panel_menu: no helper set, keeping the photo panel")
+            return
+        await self._delete_panel_message(payload)
+        clicked = await self._summon_inline(chat_id, "گزینه ها", "menu")
+        if clicked is False:
+            log("panel_menu: menu summon failed")
+            return
+        self._record_panel("menu", "menu", chat_id, clicked)
+        log("panel_menu: options menu summoned into chat %s" % chat_id)
+
+    async def _exec_action_panel_home(self, payload):
+        """Edit 47 — بازگشت from the options: the UPDATED photo
+        home comes back — delete the text menu, recompose the
+        photo FRESH (profile/name/time/subscription current),
+        hand it to the helper and summon it. A handoff failure
+        summons the text article instead (panel_kind='text'), so
+        the panel always appears."""
+        chat_id = self._panel_chat_id(payload)
+        if not chat_id:
+            log("panel_home: no panel chat recorded")
+            return
+        helper = get_helper(self.owner_id)
+        username = (helper or {}).get("username") or ""
+        if not username:
+            # No helper to summon from — keep the current panel.
+            log("panel_home: no helper set, keeping the menu panel")
+            return
+        await self._delete_panel_message(payload)
+        photo_ready = await self._panel_photo_handoff(username)
+        clicked = await self._summon_inline(chat_id, "پنل", "panel")
+        if clicked is False:
+            log("panel_home: home summon failed")
+            return
+        self._record_panel(
+            "photo" if photo_ready else "text",
+            "home" if photo_ready else "menu",
+            chat_id, clicked)
+        log("panel_home: photo home summoned into chat %s (%s)"
+            % (chat_id, "photo" if photo_ready else "text"))
+
+    async def _exec_action_panel_close(self, payload):
+        """Edit 47 — بستن پنل fallback: the helper could not (or
+        must not) deleteMessage, so the self deletes the panel
+        message itself. The photo must not remain — there is no
+        «پنل بسته شد» caption fallback anymore."""
+        set_panel_state(self.owner_id, awaiting="")
+        await self._delete_panel_message(payload)
 
     def helper_api(self, method, data):
         """A Bot API call as the HELPER bot (the self's OWN helper
@@ -5410,7 +5639,7 @@ class SelfBot:
 
     # ----- Edit 42: the helper panel action queue + panel spam -----
     async def helper_action_loop(self):
-        """Poll helper_actions every ~2s and execute the pending
+        """Poll helper_actions every ~0.5s and execute the pending
         ones for this account. One action's exception never kills
         the loop (or the process)."""
         while True:
@@ -5458,6 +5687,12 @@ class SelfBot:
                 await self._exec_action_specs(payload)
             elif action == "helper_delete":
                 await self._exec_action_helper_delete(payload)
+            elif action == "panel_menu":
+                await self._exec_action_panel_menu(payload)
+            elif action == "panel_home":
+                await self._exec_action_panel_home(payload)
+            elif action == "panel_close":
+                await self._exec_action_panel_close(payload)
             else:
                 log("helper action: unknown action:", action)
         except Exception as e:

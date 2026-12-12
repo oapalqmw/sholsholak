@@ -200,6 +200,67 @@ def tehran_weekday_fa(ts=None):
     return _TEHRAN_WEEKDAYS_FA[dt.weekday()]
 
 
+# Jalali month names (Edit 47 — the photo panel date line).
+_JALALI_MONTHS_FA = (
+    "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+    "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند",
+)
+
+
+def gregorian_to_jalali(gy, gm, gd):
+    """(jy, jm, jd) for a Gregorian date — the standard arithmetic
+    (jalaali) conversion, pure Python: jdatetime is not installed
+    on Railway and the panel must not grow a dependency for one
+    date line (Edit 47). Exact for the whole range the panel will
+    ever see (the 33-year leap cycle approximation only drifts
+    centuries out)."""
+    g_d_m = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+    if gy > 1600:
+        jy = 979
+        gy -= 1600
+    else:
+        jy = 0
+        gy -= 621
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (365 * gy + (gy2 + 3) // 4 - (gy2 + 99) // 100
+            + (gy2 + 399) // 400 - 80 + gd + g_d_m[gm - 1])
+    jy += 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + days // 31
+        jd = 1 + days % 31
+    else:
+        jm = 7 + (days - 186) // 30
+        jd = 1 + (days - 186) % 30
+    return jy, jm, jd
+
+
+def tehran_jalali_fa(ts=None):
+    """The Jalali date in Tehran time as '۲۱ آذر' (Persian digits,
+    month name, no year — Edit 47, drawn next to the weekday on
+    the photo panel: «شنبه، ۲۱ آذر»)."""
+    import datetime
+
+    if ts is None:
+        ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    dt = datetime.datetime.fromtimestamp(
+        ts, datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+    )
+    _jy, jm, jd = gregorian_to_jalali(dt.year, dt.month, dt.day)
+    return "%s %s" % (to_persian_digits(jd), _JALALI_MONTHS_FA[jm - 1])
+
+
+def tehran_weekday_date_fa(ts=None):
+    """«شنبه، ۲۱ آذر» — weekday + Jalali date, the photo panel's
+    second top-right line (Edit 47)."""
+    return "%s، %s" % (tehran_weekday_fa(ts), tehran_jalali_fa(ts))
+
+
 def strip_clock_suffix(name):
     """'Rudi 6:50' -> 'Rudi'; 'Rudi 𝟔:𝟓𝟎' -> 'Rudi' too (a styled
     clock suffix from the font clock). A plain name stays as-is.
