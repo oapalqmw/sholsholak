@@ -440,7 +440,7 @@ def main_menu_keyboard(token=""):
         [btn("نصب اتکرها", "hm:install", "primary"), btn("مدیر", "hm:manager", "primary")],
         [btn("دانلود", "hm:download", "success"), btn("آپدیت", "hm:update", "success")],
         [btn("ساخت استیکر", "hm:sticker", "primary"), btn("تبدیل به گیف", "hm:gif", "primary")],
-        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("تبدیل ویدیو به لینک", "hm:videolink", "danger")],
+        [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("تبدیل به لینک", "hm:videolink", "danger")],
         [btn("سرگرمی", "hm:fun", "danger"), btn("سیو", "hm:save", "success"), btn("ست هلپر", "hm:sethelper", "danger")],
         [btn("وضعیت سلف", "hm:selfstatus", "danger")],
         [btn("حذف", "hm:delete", "primary"), btn("پیوی", "hm:pv", "primary")],
@@ -719,10 +719,10 @@ def render_page(uid, page, state, extra=None, db_path=None):
         ]
         return text, kb
     if page == "videolink":
-        text = ("<b>🔗 تبدیل ویدیو به لینک:</b>\n\n<code>تبدیل ویدیو به لینک</code>\n\n"
+        text = ("<b>🔗 تبدیل به لینک:</b>\n\n<code>تبدیل به لینک</code>\n\n"
                 "ویدیو یا فایل رو به همین پیام ریپلای کن.")
         kb = [
-            [toggle_button("تبدیل ویدیو به لینک", "video_link_on", toggles)],
+            [toggle_button("تبدیل به لینک", "video_link_on", toggles)],
             [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         return text, kb

@@ -460,11 +460,14 @@ def parse_delete_helper_command(text):
 
 
 def parse_video_link_command(text):
-    """Edit 38 — exact "تبدیل ویدیو به لینک" -> (True, None);
-    anything else -> (False, None)."""
+    """Edit 38 — exact "تبدیل به لینک" -> (True, None); anything
+    else -> (False, None). Edit 51 — Ali shortened the command
+    (was «تبدیل ویدیو به لینک»); the old long form stays as a
+    working alias, every display shows the short form."""
     if not isinstance(text, str):
         return (False, None)
-    return (True, None) if text.strip() == "تبدیل ویدیو به لینک" else (False, None)
+    return (True, None) if text.strip() in (
+        "تبدیل به لینک", "تبدیل ویدیو به لینک") else (False, None)
 
 
 def parse_save_command(text):
@@ -869,7 +872,7 @@ def parse_command(text):
         return ("save", target)
     # Edit 38 — ست هلپر needs a token now (a bare "ست هلپر" is
     # silent: there is nothing to do without a token), and
-    # تبدیل ویدیو به لینک is command 21.
+    # تبدیل به لینک is command 21.
     # Edit 39 — "ست هلپر حذف" is the second form of command 20
     # (delete_helper): exact match only, no new command number.
     ok, _none = parse_delete_helper_command(t)

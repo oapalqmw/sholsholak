@@ -150,6 +150,7 @@ from telethon.tl.types import (  # noqa: E402
     ChatAdminRights,
     DocumentAttributeAnimated,
     DocumentAttributeSticker,
+    InputMediaDice,
     InputStickerSetEmpty,
 )  # noqa: E402
 
@@ -211,6 +212,17 @@ ON_DELETED_WAIT_SECONDS = 300
 # Edit 38 — dl/ files (command 21) live 7 days, then prune_dl_dir
 # removes them (hourly in run(), next to prune_cache).
 DL_RETENTION_SECONDS = 7 * 24 * 3600
+# Edit 51 — the /data volume filled up («No space left on device» on
+# a 282 MB conversion): dl/ had NO total cap and every account's
+# recent cache had its own 2 GB cap, so owner + subscribers could
+# jointly blow the volume. Now dl/ is capped in total (oldest links
+# first), ALL recent caches together are capped, stale temp files
+# are swept, and a conversion first cleans up / evicts oldest files
+# until the file fits with headroom — the volume self-heals.
+DL_MAX_BYTES = 2 * 1024 * 1024 * 1024
+CACHE_GLOBAL_MAX_BYTES = 2 * 1024 * 1024 * 1024
+STORAGE_RESERVE_BYTES = 128 * 1024 * 1024
+TEMP_MAX_AGE_SECONDS = 24 * 3600
 # Edit 38 — a restart keeps the stored uptime start when the last
 # heartbeat was this recent (a deploy restart is ~1-2 min).
 UPTIME_RESTART_WINDOW = 600
@@ -571,7 +583,7 @@ def helper_is_on(path=None):
 
 
 def video_link_is_on(path=None):
-    """Edit 41 — the تبدیل ویدیو به لینک toggle (کنترل گزینه‌ها):
+    """Edit 41 — the تبدیل به لینک toggle (کنترل گزینه‌ها):
     when off the command stays silent, like downloader-off.
     Default ON (a missing key = the command works as before)."""
     return get_state("video_link_on", "1", path) == "1"
@@ -763,78 +775,258 @@ def cache_dir_size(cache_dir=None):
     return total
 
 
-def prune_cache(path=None):
-    """Keep the recent cache bounded: 7 days / 500 rows, oldest first.
-    Edit 38 — plus a TOTAL-SIZE cap (2 GB): the cache dir shares the
-    Railway volume with the DB and the dl/ files, so the oldest files
-    go first and their rows' media_path is cleared (a later deletion
-    must not point at a file that is gone)."""
+def _dir_entries(directory):
+    """[(mtime, path, size)] for regular files directly in a dir."""
+    entries = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return entries
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            st = os.stat(path)
+            if os.path.isfile(path):
+                entries.append((st.st_mtime, path, st.st_size))
+        except OSError:
+            pass
+    return entries
+
+
+def _clear_recent_media_path(media_path, db_path):
+    try:
+        with db(db_path) as c:
+            c.execute(
+                "UPDATE selfbot_recent SET media_path = '' "
+                "WHERE media_path = ?",
+                (media_path,),
+            )
+    except Exception:
+        pass
+
+
+def prune_cache(path=None, max_bytes=None, max_rows=None, now=None):
+    """Keep the recent cache bounded: 7 days / 500 rows, OLDEST
+    first, plus a total-size cap (oldest files first; their rows'
+    media_path is cleared so a later deletion never points at a
+    file that is gone).
+    Edit 51 — the row-cap query used ORDER BY date ASC ... OFFSET
+    500, which selects the NEWEST rows past the cap and deleted
+    those, keeping the oldest 500 forever. It now deletes exactly
+    the oldest excess. Returns a small stats dict for tests/logs."""
     db_path = path if isinstance(path, str) else DB_PATH
+    cap = CACHE_MAX_BYTES if max_bytes is None else int(max_bytes)
+    rows_cap = CACHE_MAX_ROWS if max_rows is None else int(max_rows)
+    now = int(time.time()) if now is None else int(now)
+    stats = {"rows": 0, "files": 0, "bytes": 0}
     try:
         ensure_recent_table(path)
         with db(path) as c:
             old = c.execute(
                 "SELECT chat_id, msg_id, media_path FROM selfbot_recent "
                 "WHERE date < ?",
-                (int(time.time()) - CACHE_MAX_AGE,),
+                (now - CACHE_MAX_AGE,),
             ).fetchall()
             c.execute(
                 "DELETE FROM selfbot_recent WHERE date < ?",
-                (int(time.time()) - CACHE_MAX_AGE,),
+                (now - CACHE_MAX_AGE,),
             )
-            over = c.execute(
-                "SELECT chat_id, msg_id, media_path FROM selfbot_recent "
-                "ORDER BY date ASC LIMIT -1 OFFSET ?",
-                (CACHE_MAX_ROWS,),
-            ).fetchall()
-            c.execute(
-                "DELETE FROM selfbot_recent WHERE rowid IN "
-                "(SELECT rowid FROM selfbot_recent ORDER BY date ASC LIMIT -1 OFFSET ?)",
-                (CACHE_MAX_ROWS,),
-            )
+            count = c.execute(
+                "SELECT COUNT(*) FROM selfbot_recent").fetchone()[0]
+            excess = max(0, int(count) - rows_cap)
+            over = []
+            if excess:
+                over = c.execute(
+                    "SELECT chat_id, msg_id, media_path FROM selfbot_recent "
+                    "ORDER BY date ASC, rowid ASC LIMIT ?",
+                    (excess,),
+                ).fetchall()
+                c.execute(
+                    "DELETE FROM selfbot_recent WHERE rowid IN "
+                    "(SELECT rowid FROM selfbot_recent "
+                    "ORDER BY date ASC, rowid ASC LIMIT ?)",
+                    (excess,),
+                )
+        stats["rows"] = len(old) + len(over)
         for row in list(old) + list(over):
             media_path = row[2] if len(row) > 2 else None
             if media_path:
                 try:
+                    size = os.path.getsize(media_path)
                     os.remove(media_path)
+                    stats["files"] += 1
+                    stats["bytes"] += size
                 except OSError:
                     pass
         # Total-size cap: oldest files first.
-        cdir = cache_dir_for(db_path)
-        entries = []
-        try:
-            for name in os.listdir(cdir):
-                p = os.path.join(cdir, name)
-                try:
-                    st = os.stat(p)
-                    if os.path.isfile(p):
-                        entries.append((st.st_mtime, p, st.st_size))
-                except OSError:
-                    pass
-        except OSError:
-            entries = []
+        entries = sorted(_dir_entries(cache_dir_for(db_path)))
         total = sum(e[2] for e in entries)
-        if total > CACHE_MAX_BYTES:
-            entries.sort()
-            with db(path) as c:
-                for _mtime, p, sz in entries:
-                    if total <= CACHE_MAX_BYTES:
-                        break
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        continue
-                    total -= sz
-                    try:
-                        c.execute(
-                            "UPDATE selfbot_recent SET media_path = '' "
-                            "WHERE media_path = ?",
-                            (p,),
-                        )
-                    except Exception:
-                        pass
+        for _mtime, file_path, size in entries:
+            if total <= cap:
+                break
+            try:
+                os.remove(file_path)
+            except OSError:
+                continue
+            total -= size
+            stats["files"] += 1
+            stats["bytes"] += size
+            _clear_recent_media_path(file_path, db_path)
     except Exception as e:
         log("recent prune failed:", e)
+    return stats
+
+
+# Edit 51 — whole-volume storage hygiene. Writers on /data: the
+# DBs (small), dl/ (converted links, 7 days, previously NO total
+# cap), and one recent-cache dir per account (each capped at 2 GB
+# alone — owner + subscribers together could fill the volume),
+# plus temp downloads that live in those cache dirs. cleanup_
+# storage() is the self-heal: expired dl files, dl total cap, stale
+# temp files, and a GLOBAL cap across all cache dirs, oldest first.
+_TEMP_PREFIXES = (
+    "panel_profile_", "panel_home_", "panel_spam_", "panel_media_",
+    "id_", "vn_", "dl_", "upd_", "stk_", "gif_",
+)
+
+
+def _storage_base_dir(base_dir=None):
+    if base_dir:
+        return os.path.abspath(base_dir)
+    return os.path.dirname(os.path.abspath(MAIN_DB_PATH))
+
+
+def _cache_dirs(base_dir):
+    dirs = []
+    try:
+        for name in sorted(os.listdir(base_dir)):
+            path = os.path.join(base_dir, name)
+            if name == "selfbot_cache" or name.startswith("selfbot_cache_"):
+                if os.path.isdir(path):
+                    dirs.append(path)
+    except OSError:
+        pass
+    return dirs
+
+
+def _db_path_for_cache_dir(cache_dir, base_dir):
+    name = os.path.basename(cache_dir.rstrip(os.sep))
+    if name == "selfbot_cache":
+        return os.path.join(base_dir, os.path.basename(MAIN_DB_PATH))
+    uid = name[len("selfbot_cache_"):]
+    if uid.isdigit():
+        return os.path.join(base_dir, "selfbot_%s.db" % uid)
+    return None
+
+
+def _evict_oldest(entries, bytes_to_free, base_dir=None,
+                  protect_newer_than=None):
+    """Delete oldest (mtime, path, size) entries until bytes_to_free
+    is reclaimed. Cache files clear their recent row. Returns the
+    bytes actually freed."""
+    freed = 0
+    for mtime, path, size in sorted(entries):
+        if freed >= bytes_to_free:
+            break
+        if protect_newer_than is not None and mtime > protect_newer_than:
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            continue
+        freed += size
+        if base_dir:
+            db_path = _db_path_for_cache_dir(os.path.dirname(path), base_dir)
+            if db_path:
+                _clear_recent_media_path(path, db_path)
+    return freed
+
+
+def cleanup_storage(base_dir=None, now=None, dl_max_bytes=None,
+                    cache_max_bytes=None):
+    """Edit 51 — startup + periodic whole-volume cleanup (the
+    self-heal for a full /data): expired dl/ files and the dl/
+    total cap (prune_dl_dir), stale temp downloads in every cache
+    dir, and the global recent-cache cap across ALL accounts,
+    oldest first. Safe to run repeatedly; every step is best-effort
+    so a locked DB or a vanished file never blocks startup."""
+    base = _storage_base_dir(base_dir)
+    now = time.time() if now is None else float(now)
+    stats = {"dl_files": 0, "dl_bytes": 0, "cache_files": 0,
+             "cache_bytes": 0, "temp_files": 0, "temp_bytes": 0}
+    try:
+        dl_stats = prune_dl_dir(
+            os.path.join(base, "dl"), now=now,
+            max_bytes=DL_MAX_BYTES if dl_max_bytes is None else dl_max_bytes)
+        stats["dl_files"] = dl_stats["files"]
+        stats["dl_bytes"] = dl_stats["bytes"]
+    except Exception as e:
+        log("storage cleanup: dl prune failed:", e)
+    cache_cap = (CACHE_GLOBAL_MAX_BYTES if cache_max_bytes is None
+                 else int(cache_max_bytes))
+    entries = []
+    for cache_dir in _cache_dirs(base):
+        for mtime, path, size in _dir_entries(cache_dir):
+            name = os.path.basename(path)
+            if name.startswith(_TEMP_PREFIXES) \
+                    and now - mtime > TEMP_MAX_AGE_SECONDS:
+                try:
+                    os.remove(path)
+                    stats["temp_files"] += 1
+                    stats["temp_bytes"] += size
+                    continue
+                except OSError:
+                    pass
+            entries.append((mtime, path, size))
+    total = sum(e[2] for e in entries)
+    if total > cache_cap:
+        before = total
+        freed = _evict_oldest(entries, total - cache_cap, base_dir=base)
+        stats["cache_bytes"] = freed
+        stats["cache_files"] = -1  # counted below from the byte delta
+        total = before - freed
+    if stats["cache_files"] < 0:
+        # Re-count cheaply: files that vanished from the entry list.
+        stats["cache_files"] = sum(
+            1 for _m, path, _s in entries if not os.path.exists(path))
+    if any(stats.values()):
+        log("storage cleanup:", stats)
+    return stats
+
+
+def ensure_storage_space(required_bytes, base_dir=None, reserve=None):
+    """Edit 51 — make room for a download of required_bytes on the
+    volume: run the cleanup, then (only if still short) evict the
+    oldest dl/ links and then the oldest cache files (protecting
+    anything touched in the last hour — an in-flight download or a
+    panel temp). True when required + reserve fits afterwards."""
+    base = _storage_base_dir(base_dir)
+    required = max(0, int(required_bytes or 0))
+    reserve = STORAGE_RESERVE_BYTES if reserve is None else int(reserve)
+    cleanup_storage(base_dir=base)
+    try:
+        free = shutil.disk_usage(base).free
+    except OSError:
+        return False
+    if free >= required + reserve:
+        return True
+    short = required + reserve - free
+    freed = _evict_oldest(_dir_entries(os.path.join(base, "dl")), short)
+    short -= freed
+    if short > 0:
+        entries = []
+        for cache_dir in _cache_dirs(base):
+            entries.extend(_dir_entries(cache_dir))
+        freed = _evict_oldest(
+            entries, short, base_dir=base,
+            protect_newer_than=time.time() - 3600)
+        short -= freed
+    if short <= 0:
+        return True
+    try:
+        return shutil.disk_usage(base).free >= required + reserve
+    except OSError:
+        return False
 
 
 # ---- Edit 33: self enemies + managers (own lists, NOT the PHP
@@ -1501,6 +1693,27 @@ PANEL_FONT_FULLWIDTH = os.path.join(
 # italic, script, fraktur, double-struck, sans, sans-bold, mono…)
 # + letterlike symbols (U+2100–U+214F: ℂ ℍ ℕ ℙ ℚ ℝ ℤ ℯ ℓ …).
 PANEL_FONT_STYLED = os.path.join(PANEL_ASSETS_DIR, "styled-letters.ttf")
+# Edit 51 — COLOR emoji for the bio box (Ali: his bio emojis did
+# not show at all, and he wants the iPhone-style look). Apple Color
+# Emoji is proprietary and cannot be bundled. Twemoji is the
+# closest legal iPhone-like color set, but Pillow/FreeType cannot
+# rasterize its COLR color glyphs (they draw as nothing — verified
+# in the preview), and a Noto Color Emoji subset with ligatures is
+# ~10 MB. So emoji-atlas.png is a pre-rendered sprite atlas of
+# every Twemoji Mozilla glyph + ligature sequence (3716 cells,
+# 64px, palette-quantized to 2.3 MB; CC-BY 4.0 graphics — see
+# emoji-atlas-LICENSE.md), indexed by emoji-atlas.json.
+PANEL_EMOJI_ATLAS = os.path.join(PANEL_ASSETS_DIR, "emoji-atlas.png")
+PANEL_EMOJI_MAP = os.path.join(PANEL_ASSETS_DIR, "emoji-atlas.json")
+_emoji_atlas_cache = {}
+# Exact cmap coverage of the bundled emoji font (hex ranges), so an
+# emoji newer than the font is dropped silently instead of tofu.
+_EMOJI_COVERAGE = "23,2a,30-39,a9,ae,200d,203c,2049,20e3,2122,2139,2194-2199,21a9-21aa,231a-231b,2328,23cf,23e9-23f3,23f8-23fa,24c2,25aa-25ab,25b6,25c0,25fb-25fe,2600-2604,260e,2611,2614-2615,2618,261d,2620,2622-2623,2626,262a,262e-262f,2638-263a,2640,2642,2648-2653,265f-2660,2663,2665-2666,2668,267b,267e-267f,2692-2697,2699,269b-269c,26a0-26a1,26a7,26aa-26ab,26b0-26b1,26bd-26be,26c4-26c5,26c8,26ce-26cf,26d1,26d3-26d4,26e9-26ea,26f0-26f5,26f7-26fa,26fd,2702,2705,2708-270d,270f,2712,2714,2716,271d,2721,2728,2733-2734,2744,2747,274c,274e,2753-2755,2757,2763-2764,2795-2797,27a1,27b0,27bf,2934-2935,2b05-2b07,2b1b-2b1c,2b50,2b55,3030,303d,3297,3299,e50a,fe0f,1f004,1f0cf,1f170-1f171,1f17e-1f17f,1f18e,1f191-1f19a,1f1e6-1f1ff,1f201-1f202,1f21a,1f22f,1f232-1f23a,1f250-1f251,1f300-1f321,1f324-1f393,1f396-1f397,1f399-1f39b,1f39e-1f3f0,1f3f3-1f3f5,1f3f7-1f4fd,1f4ff-1f53d,1f549-1f54e,1f550-1f567,1f56f-1f570,1f573-1f57a,1f587,1f58a-1f58d,1f590,1f595-1f596,1f5a4-1f5a5,1f5a8,1f5b1-1f5b2,1f5bc,1f5c2-1f5c4,1f5d1-1f5d3,1f5dc-1f5de,1f5e1,1f5e3,1f5e8,1f5ef,1f5f3,1f5fa-1f64f,1f680-1f6c5,1f6cb-1f6d2,1f6d5-1f6d7,1f6dd-1f6e5,1f6e9,1f6eb-1f6ec,1f6f0,1f6f3-1f6fc,1f7e0-1f7eb,1f7f0,1f90c-1f93a,1f93c-1f945,1f947-1f9ff,1fa70-1fa74,1fa78-1fa7c,1fa80-1fa86,1fa90-1faac,1fab0-1faba,1fac0-1fac5,1fad0-1fad9,1fae0-1fae7,1faf0-1faf6,e0062-e0063,e0065,e0067,e006c,e006e,e0073-e0074,e0077,e007f"
+_EMOJI_RANGES = tuple(
+    (int(part.split("-")[0], 16),
+     int(part.split("-")[-1], 16))
+    for part in _EMOJI_COVERAGE.split(","))
+
 # Codepoints the clock fonts use, split by which fallback draws
 # them (plain digits + ':' stay in Vazirmatn).
 _CLOCK_DIGIT_CPS = frozenset(
@@ -1577,6 +1790,152 @@ def _panel_name_runs(name):
         else:
             runs.append([ch, kind])
     return [(t, k) for t, k in runs]
+
+
+def _is_emoji_cp(cp):
+    return any(lo <= cp <= hi for lo, hi in _EMOJI_RANGES)
+
+
+def _panel_bio_tokens(text):
+    """Edit 51 — split a bio into drawable (text, kind) tokens:
+    'emoji' tokens (whole sequences: ZWJ chains, flags, keycaps,
+    skin tones, variation selectors) for the color emoji font,
+    plus the usual main/clock/full/styled text runs. An emoji the
+    bundled font does not cover is dropped silently (never tofu);
+    other undrawable symbols are dropped by the text cleaning.
+    Whitespace collapses to single spaces. The bio is shown AS-IS
+    — including a leading bio-clock time (Edit 50 stripped it and
+    Ali reported the ساعت بیو time missing from the box)."""
+    text = " ".join(str(text or "").split())
+    tokens = []
+    buf = []
+
+    def flush():
+        if buf:
+            cleaned = _panel_text_clean("".join(buf))
+            # _panel_text_clean collapses spaces; keep one leading/
+            # trailing space so words around an emoji stay apart.
+            raw = "".join(buf)
+            if cleaned:
+                if raw[:1].isspace() and tokens:
+                    cleaned = " " + cleaned
+                if raw[-1:].isspace():
+                    cleaned = cleaned + " "
+                tokens.extend(_panel_name_runs(cleaned))
+            elif raw.strip() == "" and tokens:
+                tokens.append((" ", "main"))
+            buf.clear()
+
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        cp = ord(ch)
+        # Keycap sequence: digit/#/* + optional VS16 + U+20E3.
+        if ch in "0123456789#*" and i + 1 < n and (
+                text[i + 1] == "⃣" or (
+                    text[i + 1] == "️" and i + 2 < n
+                    and text[i + 2] == "⃣")):
+            end = i + 2 if text[i + 1] == "⃣" else i + 3
+            flush()
+            tokens.append((text[i:end], "emoji"))
+            i = end
+            continue
+        # Regional-indicator flag pair.
+        if 0x1F1E6 <= cp <= 0x1F1FF and i + 1 < n \
+                and 0x1F1E6 <= ord(text[i + 1]) <= 0x1F1FF:
+            flush()
+            tokens.append((text[i:i + 2], "emoji"))
+            i += 2
+            continue
+        if cp >= 0x2000 and _is_emoji_cp(cp):
+            # One emoji sequence: base + VS16/skin-tone/tag chars,
+            # then any ZWJ-joined components with their modifiers.
+            end = i + 1
+            supported = True
+            while True:
+                while end < n and (
+                        ord(text[end]) in (0xFE0F, 0x20E3)
+                        or 0x1F3FB <= ord(text[end]) <= 0x1F3FF
+                        or 0xE0020 <= ord(text[end]) <= 0xE007F):
+                    end += 1
+                if end + 1 < n and ord(text[end]) == 0x200D:
+                    nxt = ord(text[end + 1])
+                    if not _is_emoji_cp(nxt):
+                        supported = False
+                    end += 2
+                    continue
+                break
+            flush()
+            if supported:
+                tokens.append((text[i:end], "emoji"))
+            i = end
+            continue
+        if cp >= 0x1F000 or 0x2600 <= cp <= 0x27BF:
+            # Emoji-like but not covered by the bundled font: drop
+            # it (and its modifiers) silently — never tofu.
+            i += 1
+            while i < n and (ord(text[i]) in (0xFE0F, 0x20E3)
+                             or 0x1F3FB <= ord(text[i]) <= 0x1F3FF):
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    flush()
+    # Trim edge spaces.
+    while tokens and tokens[0][0].strip() == "":
+        tokens.pop(0)
+    while tokens and tokens[-1][0].strip() == "":
+        tokens.pop()
+    return tokens
+
+
+def _emoji_atlas():
+    """(image, cell, cols, map) for the color emoji atlas, loaded
+    once. None on any failure (bio then draws without emoji)."""
+    if "data" not in _emoji_atlas_cache:
+        try:
+            import json as _json
+
+            from PIL import Image as _Image
+            with open(PANEL_EMOJI_MAP, encoding="utf-8") as f:
+                meta = _json.load(f)
+            img = _Image.open(PANEL_EMOJI_ATLAS).convert("RGBA")
+            img.load()
+            _emoji_atlas_cache["data"] = (
+                img, int(meta["cell"]), int(meta["cols"]), meta["map"])
+        except Exception as e:
+            log("panel photo: emoji atlas load failed:", e)
+            _emoji_atlas_cache["data"] = None
+    return _emoji_atlas_cache["data"]
+
+
+def _emoji_cells(token):
+    """Atlas indices for one emoji token: the exact sequence when
+    the atlas has it (flags, ZWJ families, keycaps, skin tones),
+    else its ZWJ components side by side, else []."""
+    data = _emoji_atlas()
+    if not data:
+        return []
+    _img, _cell, _cols, mapping = data
+
+    def key(text):
+        return "-".join("%x" % ord(c) for c in text)
+
+    if key(token) in mapping:
+        return [mapping[key(token)]]
+    stripped = token.replace("️", "")
+    if key(stripped) in mapping:
+        return [mapping[key(stripped)]]
+    cells = []
+    for part in token.split("‍"):
+        if not part:
+            continue
+        if key(part) in mapping:
+            cells.append(mapping[key(part)])
+        elif key(part.replace("️", "")) in mapping:
+            cells.append(mapping[key(part.replace("️", ""))])
+    return cells
 
 
 def subscription_box_value(uid, row, now=None):
@@ -1837,47 +2196,55 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         # Edit 50 — بیوگرافی box (پنل page option, default off): a
         # one-line thin box under آنلاین, neon border + translucent
         # fill, sized to the text: «بیوگرافی: <bio>» with the bio
-        # BOLD after the colon. A long bio shrinks then truncates
-        # with … to stay on one line; a short bio shrinks the box.
-        # Empty/emoji-only bio -> no box at all.
-        bio_clean = _panel_text_clean(bio) if bio else ""
-        if bio_clean:
+        # BOLD after the colon. A short bio shrinks the box.
+        # Edit 51 — emojis render in COLOR (bundled Twemoji,
+        # Twemoji atlas), the bio is shown AS-IS including a
+        # leading bio-clock time, and overflow is cut off SILENTLY
+        # at the one-line limit — no ellipsis, nothing that hints
+        # at a continuation (Ali's exact rule). Empty bio -> no box;
+        # an emoji-only bio DOES get a box now.
+        bio_tokens = [t for t in (_panel_bio_tokens(bio) if bio else [])
+                      if t[1] != "emoji" or _emoji_cells(t[0])]
+        if bio_tokens:
             label = "بیوگرافی: "
             bio_size = 31
             max_text_w = 1020
 
             def _bio_font(kind, size):
                 # The bio is BOLD (900); styled/clock runs keep
-                # their fallback font so they never tofu.
+                # their fallback font, emoji the color font.
                 path = (PANEL_FONT_CLOCK if kind == "clock"
                         else PANEL_FONT_FULLWIDTH if kind == "full"
                         else PANEL_FONT_STYLED if kind == "styled"
                         else PANEL_FONT_900)
                 return ImageFont.truetype(path, size)
 
-            def _bio_widths(size, text):
+            def _token_width(token, size):
+                text, kind = token
+                if kind == "emoji":
+                    return len(_emoji_cells(text)) * (size + 6)
+                return draw.textlength(
+                    text, font=_bio_font(kind, size),
+                    direction="rtl", language="fa")
+
+            def _bio_widths(size, tokens):
                 lf = ImageFont.truetype(PANEL_FONT_700, size)
-                bw = sum(
-                    draw.textlength(t, font=_bio_font(k, size),
-                                    direction="rtl", language="fa")
-                    for t, k in _panel_name_runs(text))
                 return (draw.textlength(label, font=lf,
                                         direction="rtl", language="fa"),
-                        bw)
+                        sum(_token_width(t, size) for t in tokens))
 
-            shown_bio = bio_clean
+            shown = list(bio_tokens)
             while bio_size > 21:
-                lw, bw = _bio_widths(bio_size, shown_bio)
+                lw, bw = _bio_widths(bio_size, shown)
                 if lw + bw <= max_text_w:
                     break
                 bio_size -= 2
-            lw, bw = _bio_widths(bio_size, shown_bio)
-            while shown_bio and lw + bw > max_text_w:
-                shown_bio = shown_bio[:-1].rstrip()
-                lw, bw = _bio_widths(bio_size, shown_bio + "…")
-            if shown_bio != bio_clean:
-                shown_bio = shown_bio + "…"
-                lw, bw = _bio_widths(bio_size, shown_bio)
+            lw, bw = _bio_widths(bio_size, shown)
+            while shown and lw + bw > max_text_w:
+                shown.pop()  # silent cut — no ellipsis (Edit 51)
+                while shown and shown[-1][0].strip() == "":
+                    shown.pop()
+                lw, bw = _bio_widths(bio_size, shown)
             pad_x, pad_y = 26, 11
             box_w = int(lw + bw) + 2 * pad_x
             box_h = bio_size + 2 * pad_y + 6
@@ -1898,31 +2265,79 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 font=ImageFont.truetype(PANEL_FONT_700, bio_size),
                 fill=(232, 190, 255), anchor="rm",
                 direction="rtl", language="fa")
-            bio_arabic = any(0x600 <= ord(c) <= 0x6FF
-                             for c in shown_bio)
-            bio_runs = _panel_name_runs(shown_bio)
-            if bio_arabic:
-                rx = right_x - lw
-                for t, k in bio_runs:
-                    font = _bio_font(k, bio_size)
-                    w = draw.textlength(t, font=font,
-                                        direction="rtl", language="fa")
-                    draw.text(
-                        (rx, text_y), t, font=font,
-                        fill=(255, 255, 255), anchor="rm",
-                        direction="rtl", language="fa")
-                    rx -= w
-            else:
-                rx = right_x - lw - bw
-                for t, k in bio_runs:
-                    font = _bio_font(k, bio_size)
-                    w = draw.textlength(t, font=font,
-                                        direction="rtl", language="fa")
-                    draw.text(
-                        (rx, text_y), t, font=font,
-                        fill=(255, 255, 255), anchor="lm",
-                        direction="ltr", language="en")
-                    rx += w
+            # Segments by direction, laid out right-to-left from
+            # the label (the box is an RTL paragraph): Persian
+            # segments read right-to-left, Latin/time segments keep
+            # their internal left-to-right order, emoji sit in
+            # logical position. Neutral spaces join the previous
+            # segment.
+            def _token_dir(token):
+                text, kind = token
+                if kind == "emoji":
+                    return "emoji"
+                if any(0x600 <= ord(c) <= 0x6FF for c in text):
+                    return "rtl"
+                if text.strip() == "":
+                    return "neutral"
+                return "ltr"
+
+            segments = []
+            for token in shown:
+                direction = _token_dir(token)
+                if direction == "neutral" and segments:
+                    segments[-1][1].append(token)
+                elif segments and segments[-1][0] == direction \
+                        and direction != "emoji":
+                    segments[-1][1].append(token)
+                else:
+                    segments.append((direction, [token]))
+            seg_x = right_x - lw  # right edge of the bio area
+            for direction, seg_tokens in segments:
+                seg_w = sum(_token_width(t, bio_size) for t in seg_tokens)
+                if direction == "rtl":
+                    rx = seg_x
+                    for token in seg_tokens:
+                        w = _token_width(token, bio_size)
+                        draw.text(
+                            (rx, text_y), token[0],
+                            font=_bio_font(token[1], bio_size),
+                            fill=(255, 255, 255), anchor="rm",
+                            direction="rtl", language="fa")
+                        rx -= w
+                else:
+                    rx = seg_x - seg_w
+                    for token in seg_tokens:
+                        w = _token_width(token, bio_size)
+                        if token[1] == "emoji":
+                            # Color emoji from the Twemoji atlas
+                            # (Edit 51) — Pillow cannot rasterize
+                            # the COLR font itself.
+                            data = _emoji_atlas()
+                            if data:
+                                atlas, cell, cols, _map = data
+                                px = bio_size + 6
+                                for idx in _emoji_cells(token[0]):
+                                    glyph = atlas.crop((
+                                        (idx % cols) * cell,
+                                        (idx // cols) * cell,
+                                        (idx % cols) * cell + cell,
+                                        (idx // cols) * cell + cell))
+                                    glyph = glyph.resize(
+                                        (px, px), Image.LANCZOS)
+                                    img.paste(
+                                        glyph,
+                                        (int(rx), int(text_y - px // 2)),
+                                        glyph)
+                                    rx += px
+                                rx -= w  # the loop adds w below
+                        else:
+                            draw.text(
+                                (rx, text_y), token[0],
+                                font=_bio_font(token[1], bio_size),
+                                fill=(255, 255, 255), anchor="lm",
+                                direction="ltr", language="en")
+                        rx += w
+                seg_x -= seg_w
         # Tehran time + «شنبه، ۲۱ آذر» (weekday + Jalali date,
         # Edit 47), top-right corner.
         rx = width - 52
@@ -2701,7 +3116,7 @@ def _shorts_fail_notice(reason):
     return "دانلود نشد"
 
 
-# ---- Edit 38: dl/ dir (command 21 — تبدیل ویدیو به لینک) ----
+# ---- Edit 38: dl/ dir (command 21 — تبدیل به لینک) ----
 # Edit 39 — dl/ lives NEXT TO THE DB (on Railway /data/dl, on the
 # persistent volume), NOT under the project root: /app is the image
 # filesystem, so every redeploy/restart used to wipe dl/ and all
@@ -2732,21 +3147,35 @@ def unique_dl_path(dl_dir, filename):
         n += 1
 
 
-def prune_dl_dir(dl_dir=None, max_age=DL_RETENTION_SECONDS):
+def prune_dl_dir(dl_dir=None, max_age=DL_RETENTION_SECONDS, now=None,
+                 max_bytes=None):
     """Delete dl/ files older than 7 days (Edit 38 — the retention
-    for command 21 links; run hourly in run(), next to prune_cache)."""
+    for command 21 links; run at startup + hourly in run()).
+    Edit 51 — plus a TOTAL cap (oldest links first): dl/ had no cap
+    at all, and a week of owner conversions filled the volume.
+    Returns {"files": n, "bytes": n}."""
     d = dl_dir or dl_dir_for()
-    now = time.time()
-    try:
-        for name in os.listdir(d):
-            p = os.path.join(d, name)
+    now = time.time() if now is None else float(now)
+    cap = DL_MAX_BYTES if max_bytes is None else int(max_bytes)
+    stats = {"files": 0, "bytes": 0}
+    entries = []
+    for mtime, path, size in _dir_entries(d):
+        if now - mtime > max_age:
             try:
-                if os.path.isfile(p) and now - os.path.getmtime(p) > max_age:
-                    os.remove(p)
+                os.remove(path)
+                stats["files"] += 1
+                stats["bytes"] += size
+                continue
             except OSError:
                 pass
-    except OSError:
-        pass
+        entries.append((mtime, path, size))
+    total = sum(e[2] for e in entries)
+    if total > cap:
+        freed = _evict_oldest(entries, total - cap)
+        stats["bytes"] += freed
+        stats["files"] += sum(
+            1 for _m, path, _s in entries if not os.path.exists(path))
+    return stats
 
 
 def _pidfile_path(uid):
@@ -2755,51 +3184,173 @@ def _pidfile_path(uid):
     child that is already running (e.g. after Ali's own process
     restarted — the child survives the restart, and without this
     the supervisor spawned a SECOND process for the same user with
-    the same session, which made the self terribly slow)."""
+    the same session, which made the self terribly slow).
+    Edit 51 — the pidfile lives on the shared /data volume and
+    SURVIVES deploys, so in a fresh container its pid can belong to
+    a completely different process (the helper, another subscriber,
+    anything). The old check only asked for "selfbot" anywhere in
+    the cmdline — selfbot/helper.py and every other subscriber's
+    selfbot/main.py both match — so the supervisor ADOPTED a
+    stranger (pid 31) and never started @Ali112287888's self: no
+    panel, no commands, dead from the start. Identity is now exact
+    (see _process_is_subscriber) and the pidfile records the boot
+    id + process start time, so a previous container's pidfile can
+    never validate."""
     return os.path.join(
         os.path.dirname(os.path.abspath(MAIN_DB_PATH)),
         "selfbot_%d.pid" % int(uid),
     )
 
 
-def _read_pid(uid):
-    """The pid of the already-running process for uid, or None.
-    A stale pidfile (dead pid, or a recycled pid whose cmdline has
-    nothing to do with this self-bot) does not count."""
+def _boot_id(proc_root="/proc"):
     try:
-        with open(_pidfile_path(uid), "r") as f:
-            pid = int((f.read() or "").strip())
-    except (OSError, ValueError):
-        return None
-    if pid <= 0:
-        return None
-    try:
-        os.kill(pid, 0)
-    except (OSError, ProcessLookupError):
-        return None
-    except PermissionError:
-        return pid
-    try:
-        with open("/proc/%d/cmdline" % pid, "rb") as f:
-            cmdline = f.read().decode("utf-8", "replace")
-        if "selfbot" not in cmdline:
-            return None
+        with open(os.path.join(proc_root, "sys/kernel/random/boot_id")) as f:
+            return f.read().strip()
     except OSError:
-        pass
+        return ""
+
+
+def _proc_start_time(pid, proc_root="/proc"):
+    """Field 22 of /proc/<pid>/stat (start time in clock ticks) —
+    with the pid it uniquely identifies one process incarnation."""
+    try:
+        with open(os.path.join(proc_root, str(int(pid)), "stat"), "rb") as f:
+            data = f.read().decode("utf-8", "replace")
+        # comm (field 2) may contain spaces/parens; fields after the
+        # final ')' start at field 3, so start_time is index 19.
+        return data.rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
+def _process_is_subscriber(pid, uid, proc_root="/proc"):
+    """Edit 51 — True ONLY when pid is really uid's self process:
+    alive, cmdline runs selfbot/main.py (not helper.py, not a test,
+    not a shell), and its environment carries SELFBOT_OWNER_ID=uid
+    (and DB_PATH = that user's db when present). Fail-closed: an
+    unreadable /proc entry is NOT adoptable."""
+    try:
+        pid = int(pid)
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if proc_root == "/proc":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+    try:
+        with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as f:
+            args = [a.decode("utf-8", "replace")
+                    for a in f.read().split(b"\0") if a]
+        with open(os.path.join(proc_root, str(pid), "environ"), "rb") as f:
+            env = {}
+            for item in f.read().split(b"\0"):
+                if b"=" in item:
+                    k, v = item.split(b"=", 1)
+                    env[k.decode("utf-8", "replace")] = \
+                        v.decode("utf-8", "replace")
+    except OSError:
+        return False
+    script_ok = False
+    for arg in args:
+        norm = arg.replace("\\", "/")
+        if norm == os.path.abspath(__file__).replace("\\", "/") \
+                or norm.endswith("/selfbot/main.py") \
+                or norm == "selfbot/main.py":
+            script_ok = True
+        if norm.endswith("/selfbot/helper.py"):
+            return False
+    if not script_ok:
+        return False
+    if env.get("SELFBOT_OWNER_ID") != str(uid):
+        return False
+    db_path = env.get("DB_PATH", "")
+    if db_path and os.path.abspath(db_path) != \
+            os.path.abspath(user_db_path(uid)):
+        return False
+    return True
+
+
+def _read_pid(uid, proc_root="/proc"):
+    """The pid of uid's already-running self process, or None.
+    A stale/foreign pidfile (dead pid, recycled pid, previous
+    container's boot id, another account's process) is DISCARDED
+    so the supervisor starts the child instead of adopting a
+    stranger and leaving the account dead (Edit 51)."""
+    path = _pidfile_path(uid)
+    try:
+        with open(path, "r") as f:
+            raw = (f.read() or "").strip()
+    except OSError:
+        return None
+    pid = 0
+    boot_id = ""
+    start_time = ""
+    try:
+        data = json.loads(raw)
+        pid = int(data.get("pid") or 0)
+        boot_id = str(data.get("boot_id") or "")
+        start_time = str(data.get("start_time") or "")
+        if int(data.get("uid") or uid) != int(uid):
+            pid = 0
+    except (ValueError, TypeError, AttributeError):
+        try:
+            pid = int(raw)  # pre-Edit-51 plain pidfile: identity
+            # is still verified exactly below before any adoption.
+        except ValueError:
+            pid = 0
+    valid = pid > 0 and _process_is_subscriber(pid, uid, proc_root)
+    if valid and boot_id and boot_id != _boot_id(proc_root):
+        valid = False
+    if valid and start_time \
+            and start_time != _proc_start_time(pid, proc_root):
+        valid = False
+    if not valid:
+        log("supervisor: discarding stale pidfile for", uid,
+            "(pid %s is not that account's self process)" % (pid or "?"))
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
     return pid
 
 
 def _write_pidfile(uid):
     try:
         with open(_pidfile_path(uid), "w") as f:
-            f.write(str(os.getpid()))
+            json.dump({
+                "pid": os.getpid(),
+                "uid": int(uid),
+                "boot_id": _boot_id(),
+                "start_time": _proc_start_time(os.getpid()),
+            }, f)
     except OSError as e:
         log("pidfile write failed:", e)
 
 
-def _remove_pidfile(uid):
+def _remove_pidfile(uid, force=False):
+    """Remove the pidfile ONLY when it still names this process —
+    a duplicate/waiting process must not delete the live child's
+    pidfile on its way out (Edit 51). The supervisor passes
+    force=True after it has terminated that child itself."""
+    path = _pidfile_path(uid)
     try:
-        os.remove(_pidfile_path(uid))
+        with open(path, "r") as f:
+            raw = (f.read() or "").strip()
+        try:
+            pid = int(json.loads(raw).get("pid") or 0)
+        except (ValueError, TypeError, AttributeError):
+            pid = int(raw or 0)
+    except (OSError, ValueError):
+        return
+    if pid != os.getpid() and not force:
+        return
+    try:
+        os.remove(path)
     except OSError:
         pass
 
@@ -2825,12 +3376,20 @@ def _kill_pid(pid):
 class _AdoptedProc:
     """A child process the supervisor did not spawn itself (it
     outlived a restart) — tracked by pid so the supervisor can
-    still poll it and terminate it, just like a Popen object."""
+    still poll it and terminate it, just like a Popen object.
+    Edit 51 — poll() re-verifies the process IDENTITY every time:
+    if the child died and its pid was recycled by a stranger, the
+    supervisor must see 'exited' (and respawn), never keep
+    'adopting' the stranger; terminate() likewise refuses to kill
+    a process that is no longer that account's self."""
 
-    def __init__(self, pid):
+    def __init__(self, pid, uid=None):
         self.pid = int(pid)
+        self.uid = int(uid) if uid is not None else None
 
     def poll(self):
+        if self.uid is not None:
+            return None if _process_is_subscriber(self.pid, self.uid) else 0
         try:
             os.kill(self.pid, 0)
         except OSError:
@@ -2838,6 +3397,9 @@ class _AdoptedProc:
         return None
 
     def terminate(self):
+        if self.uid is not None \
+                and not _process_is_subscriber(self.pid, self.uid):
+            return
         _kill_pid(self.pid)
 
 
@@ -3114,7 +3676,7 @@ def cached_railway_trial(path=None):
     return None, 0
 
 
-# ---- Edit 50: تبدیل ویدیو به لینک 500 MB usage ledger ----
+# ---- Edit 50: تبدیل به لینک 500 MB usage ledger ----
 # The 500 MB cap is enforced PER CONVERSION (VIDEO_LINK_MAX_BYTES);
 # Ali asked مشخصات to show how much of the 500 MB remains as a bar
 # + percentage, so successful conversions are ledgered per account
@@ -3272,7 +3834,7 @@ SEP = "--------------------"
 # copyable (inline <code>, one tap copies it); everything else is
 # bold. پنل and راهنما both show this same list; every command
 # added here must also be added to the mini app's commands box.
-# Edit 38 — 21 commands (ست هلپر is 20, تبدیل ویدیو به لینک is
+# Edit 38 — 21 commands (ست هلپر is 20, تبدیل به لینک is
 # 21). SEP is exactly 20 dashes, every command line ends with \n
 # so the separator sits on its own line under the previous command
 # (the old 17-19 lines had no trailing \n, so the next SEP glued
@@ -3305,7 +3867,7 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور هجدهم =</b> <code>تبدیل به ویدیو مسیج</code>\n"
     + SEP + "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
     + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
-    + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل ویدیو به لینک</code>\n"
+    + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل به لینک</code>\n"
 )
 
 # Edit 41 — the Edit 40 self-sent panel is GONE. Its buttons
@@ -3324,7 +3886,7 @@ COMMANDS_TEXT = (
 
 # Edit 30 — راهنما is NOT a copy of پنل: it explains every command.
 # Edit 38 — renumbered 1-21 to match the panel exactly (ساعت بیو
-# is 6, ست هلپر is 20, تبدیل ویدیو به لینک is 21 in both),
+# is 6, ست هلپر is 20, تبدیل به لینک is 21 in both),
 # دانلودر mentions YouTube Shorts, سیو documents the [آیدی] form,
 # ریسنت mentions the 500 MB arrival cap.
 # Edit 39 — راهنما is 4,310 rendered chars, over Telegram's 4,096
@@ -3377,7 +3939,7 @@ GUIDE_TEXT_2 = (
     "<b>۱۵. دانلودر</b>\n"
     "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — لینک اینستا، تیکتاک و شورت یوتیوب (فقط شورت) رو حذف می‌کنه و ویدیوش رو بدون کپشن می‌فرسته.\n\n"
     "<b>۱۶. مشخصات</b>\n"
-    "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، مدت اشتراک، وضعیت دستورها و حجم مونده تبدیل ویدیو به لینک؛ وضعیت تریال ریلوی فقط برای مالک‌ها و مدیرها نشون داده می‌شه.\n\n"
+    "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، مدت اشتراک، وضعیت دستورها و حجم مونده تبدیل به لینک؛ وضعیت تریال ریلوی فقط برای مالک‌ها و مدیرها نشون داده می‌شه.\n\n"
     "<b>۱۷. آیدی</b>\n"
     "<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایل و آیدی عددیش رو نشون می‌ده.\n\n"
     "<b>۱۸. تبدیل به ویدیو مسیج</b>\n"
@@ -3386,8 +3948,8 @@ GUIDE_TEXT_2 = (
     "<code>سیو [آیدی]</code> — روی پیام ریپلای کن و سیو بزن؛ پیام می‌ره توی سیو مسیج (با آیدی، به همون آیدی فور می‌شه).\n\n"
     "<b>۲۰. ست هلپر</b>\n"
     "<code>ست هلپر [توکن]</code> — توکن هلپر رو از BotFather بگیر و ست کن؛ پنل با دستور <code>پنل</code> همون‌جا احضار می‌شه (اینلاین با /setinline، /start لازم نیست)؛ <code>ست هلپر حذف</code> حذفش می‌کنه.\n\n"
-    "<b>۲۱. تبدیل ویدیو به لینک</b>\n"
-    "<code>تبدیل ویدیو به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود ۷ روزه می‌شه (سابسکرایبر تا ۵۰۰ مگابایت، اونر بدون محدودیت)."
+    "<b>۲۱. تبدیل به لینک</b>\n"
+    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود ۷ روزه می‌شه (سابسکرایبر تا ۵۰۰ مگابایت، اونر بدون محدودیت)."
 )
 
 # The full guide (both sends together); each part is sent on its
@@ -3456,6 +4018,7 @@ class SelfBot:
         self.expired = False
         # Self-maker supervisor (Ali's instance only): uid -> Popen.
         self._child_procs = {}
+        self._child_started_at = {}  # Edit 51 — watchdog grace
         # Last measured ping (ms) and when it was measured.
         self._last_ping_at = 0.0
         # Process start time (for the uptime line in مشخصات).
@@ -3533,8 +4096,11 @@ class SelfBot:
             # child was ever respawned). Bounded to 60s.
             await asyncio.wait_for(self.client.connect(), timeout=60)
         except Exception as e:
+            # Edit 51 — a connect failure also backs off (the old
+            # path returned with the client still set and no retry
+            # schedule, so the loop hammered / wedged on it).
             log("connect failed:", e)
-            return False
+            return await self._auth_failed()
         # Edit 49 — NEVER clear the stored session here. The old
         # code deleted it on "not authorized" / AuthKeyUnregistered,
         # and Telethon's is_user_authorized() returns False on ANY
@@ -3545,7 +4111,8 @@ class SelfBot:
         # keep the session, disconnect, back off, retry. Only the
         # explicit mini-app logout (poll_login) clears a session.
         try:
-            if not await self.client.is_user_authorized():
+            if not await asyncio.wait_for(
+                    self.client.is_user_authorized(), timeout=30):
                 log("stored session not authorized right now; "
                     "keeping it and retrying later")
                 return await self._auth_failed()
@@ -3561,15 +4128,11 @@ class SelfBot:
         # and the supervisor respawned it into the same crash every
         # 30s. A failure now returns False like the connect failure.
         try:
-            self.me = await self.client.get_me()
+            self.me = await asyncio.wait_for(
+                self.client.get_me(), timeout=30)
         except Exception as e:
             log("get_me failed:", e)
-            try:
-                await self.client.disconnect()
-            except Exception:
-                pass
-            self.client = None
-            return False
+            return await self._auth_failed()
         self._auth_backoff = 60.0
         self._auth_retry_after = 0.0
         log("connected as", self.me.first_name, "@" + (self.me.username or ""))
@@ -3693,14 +4256,15 @@ class SelfBot:
             sub_value = subscription_box_value(
                 self.owner_id, get_account_row(self.owner_id))
             # Edit 50 — بیوگرافی box (پنل page option): the bio is
-            # fetched FRESH at compose; the bio-clock time prefix
-            # is stripped (the box shows the bio itself, not the
-            # clock). Empty bio -> compose draws no box.
+            # fetched FRESH at compose. Edit 51 — shown AS-IS,
+            # including the bio-clock time prefix (Ali: ساعت بیو is
+            # on but its time did not show in the box because Edit
+            # 50 stripped it). Empty bio -> compose draws no box.
             bio = None
             if panel_option_is_on("panel_opt_bio"):
                 about = await self._get_current_about()
-                if about:
-                    bio = strip_bio_clock_prefix(about) or None
+                if about and about.strip():
+                    bio = about
             if not compose_panel_image(
                     profile_path, self._panel_display_name(),
                     composed_path, sub_value=sub_value,
@@ -4390,7 +4954,7 @@ class SelfBot:
             "\U0001f465 دشمنان: %d نفر" % len(get_self_enemies()),
             "\U0001f6e1 مدیران: %d نفر" % len(get_self_managers()),
             "\U0001f916 هلپر: %s" % helper_line,
-            "\U0001f517 تبدیل ویدیو به لینک: %s" % video_link_line,
+            "\U0001f517 تبدیل به لینک: %s" % video_link_line,
         ]
         # Edit 50 — the Railway trial numbers are for owners and
         # admins who have a self ONLY (Ali's rule); a regular
@@ -5217,12 +5781,12 @@ class SelfBot:
             # falls back to text on its own after that.
             asyncio.create_task(self.delete_helper_command(event))
         elif key == "video_link":
-            # Edit 41 — the تبدیل ویدیو به لینک toggle (کنترل
+            # Edit 41 — the تبدیل به لینک toggle (کنترل
             # گزینه‌ها): when off the command stays silent, like
             # downloader-off.
             if not video_link_is_on():
                 return
-            # Edit 38 — تبدیل ویدیو به لینک (command 21).
+            # Edit 38 — تبدیل به لینک (command 21).
             asyncio.create_task(self.video_link_command(event))
         elif key == "fun":
             # Edit 49 — سرگرمی typed command (تاس/فوتبال/دارت/
@@ -6760,11 +7324,11 @@ class SelfBot:
         _deleted, note = await self._delete_helper_core()
         await self._notify(event, note)
 
-    # ----- video to link: تبدیل ویدیو به لینک (command 21) -----
+    # ----- video to link: تبدیل به لینک (command 21) -----
 
     async def video_link_command(self, event, target=None, src_path=None,
                                  dest_chat_id=None, panel=False):
-        """تبدیل ویدیو به لینک: reply to a video or a file/document
+        """تبدیل به لینک: reply to a video or a file/document
         -> download it into dl/ (php -S serves it from the web root)
         and reply with a copyable download link + the file size.
         The link exposes the Railway public domain to whoever
@@ -6838,6 +7402,21 @@ class SelfBot:
                 await self._reply(event, err)
             return False, err
         path = unique_dl_path(dl_dir, filename)
+        # Edit 51 — the volume filled up and a 282 MB conversion
+        # died with a raw «No space left on device [Errno 28]».
+        # Make room FIRST (cleanup + oldest-first eviction); a
+        # panel src_path already lives on the same volume, so a
+        # move needs no extra space. Truly out of space gets a
+        # clean Persian error, never the raw Errno.
+        required = 0
+        if src_path is None:
+            required = size or VIDEO_LINK_MAX_BYTES
+        if not ensure_storage_space(required):
+            err = ("<b>❌ دانلود نشد</b> — فضای ذخیره‌سازی پره و "
+                   "با پاکسازی هم جا باز نشد. چند دقیقه دیگه دوباره تلاش کن.")
+            if not panel:
+                await self._reply(event, err)
+            return False, err
         try:
             if src_path is None:
                 got = await target.download_media(file=path)
@@ -6851,7 +7430,14 @@ class SelfBot:
                     raise RuntimeError("download failed")
         except Exception as e:
             log("video_link download failed:", e)
-            err = "<b>❌ دانلود نشد</b> — %s" % str(e)[:80]
+            if isinstance(e, OSError) and e.errno == 28:
+                # ENOSPC mid-download: one cleanup + retry is the
+                # caller's next attempt; the user sees clean Persian.
+                cleanup_storage()
+                err = ("<b>❌ دانلود نشد</b> — فضای ذخیره‌سازی پره. "
+                       "پاکسازی انجام شد، دوباره تلاش کن.")
+            else:
+                err = "<b>❌ دانلود نشد</b> — دانلود فایل کامل نشد، دوباره تلاش کن."
             if not panel:
                 await self._reply(event, err)
             try:
@@ -7038,8 +7624,11 @@ class SelfBot:
 
     async def send_fun_emoji(self, chat_id, emoji):
         """Edit 49 — send one سرگرمی animated emoji (🎲 ⚽ 🎯 🎳)
-        as its own message; Telegram animates it. Only the four
-        known emojis are ever sent.
+        as its own message. Edit 51 — as REAL dice media
+        (InputMediaDice via send_file), singly: a plain text emoji
+        (send_message) is static and carries no value, which is why
+        Ali saw unanimated emojis and the cheat could not read a
+        roll. Only the four known emojis are ever sent.
         Edit 50 — CHEAT: re-roll until the BEST value lands (🎲 6,
         🎯 bullseye 6, ⚽ goal 5, 🎳 strike 6). Each losing roll is
         deleted at once, so only the final message stays; a brief
@@ -7053,7 +7642,8 @@ class SelfBot:
         last = None
         for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
             try:
-                msg = await self.client.send_message(chat_id, emoji)
+                msg = await self.client.send_file(
+                    chat_id, InputMediaDice(emoji))
             except FloodWaitError as e:
                 log("fun emoji flood-wait:", e.seconds)
                 return last
@@ -7635,9 +8225,37 @@ class SelfBot:
             clear_session()
             set_login("idle")
             return
+        if self.me and state == "code_requested" and not get_session():
+            # Edit 51 — logout-then-login race: the mini app deleted
+            # the session row and queued a fresh code request before
+            # this process consumed the logged_out state (or the
+            # process was down and the request was queued). The old
+            # `if self.me: return` then blocked the new login
+            # forever. Log the old client out and fall through to
+            # sending the code.
+            log("login: fresh code requested after logout; "
+                "dropping the old client first")
+            try:
+                await self.client.log_out()
+            except Exception:
+                pass
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
+            self.me = None
+            self.handler_registered = False
         if self.me:
             return  # already logged in; nothing to do (the client
             # alone is not proof — it exists through the whole login)
+        if state == "active" and not get_session():
+            # Edit 51 — a stale 'active' with no session (logout
+            # while the process was down) must not stick: the mini
+            # app showed «درحال ورود به اکانت» from it on a mere
+            # phone-box tap. Reset to idle; a real login overwrites.
+            set_login("idle", code="", password="")
+            return
         if state == "code_requested":
             phone = normalize_phone(row.get("phone") or "")
             if not phone:
@@ -7649,16 +8267,16 @@ class SelfBot:
                     set_login("failed", error="API تنظیم نشده — API ID و API Hash رو وارد کن")
                     return
                 self.client = TelegramClient(StringSession(), api_id, api_hash)
-                await self.client.connect()
+                await asyncio.wait_for(self.client.connect(), timeout=60)
             try:
                 sent = await self.client.send_code_request(phone)
                 self.pending_phone = phone
                 self.pending_hash = sent.phone_code_hash
                 set_login("code_sent", phone_code_hash=sent.phone_code_hash)
-                log("login code sent to", phone)
+                log("login code sent")
             except Exception as e:
                 log("send_code failed:", e)
-                set_login("failed", error=str(e)[:200])
+                set_login("failed", error="ارسال کد نشد — دوباره تلاش کن")
                 try:
                     await self.client.disconnect()
                 except Exception:
@@ -7687,7 +8305,7 @@ class SelfBot:
                 set_login("failed", error="کد اشتباهه یا منقضی شده — دوباره بفرست")
             except Exception as e:
                 log("sign_in failed:", e)
-                set_login("failed", error=str(e)[:200])
+                set_login("failed", error="ورود نشد — دوباره تلاش کن")
         elif state == "verifying_password":
             password = row.get("password") or ""
             if not self.client:
@@ -7736,6 +8354,12 @@ class SelfBot:
         env["SELFBOT_OWNER_ID"] = str(int(uid))
         return env
 
+    # Edit 51 — a child whose heartbeat is older than this (and
+    # which has had this long since spawn/adoption) is hung or
+    # wedged before its first beat: terminate + respawn it instead
+    # of leaving the account dead forever.
+    CHILD_HEARTBEAT_TIMEOUT = 240
+
     async def _supervise(self):
         """Keep one subprocess per active subscriber account. Runs
         only in Ali's own instance; a subscriber's process never
@@ -7750,35 +8374,71 @@ class SelfBot:
         same user with the same session — both answering commands,
         both polling the same login row — which is why a subscriber's
         self went terribly slow after a re-login even with a great
-        ping, and why logins raced."""
+        ping, and why logins raced.
+        Edit 51 — adoption requires EXACT process identity (see
+        _process_is_subscriber): the pidfile survives deploys on
+        /data and its pid gets recycled by strangers (helper, other
+        subscribers), which the old "selfbot in cmdline" check
+        adopted, leaving the account with no process at all. A
+        heartbeat watchdog also restarts a hung child, and a failed
+        accounts read aborts the pass instead of terminating every
+        child (the old except -> active=set() did exactly that)."""
         try:
             with db(MAIN_DB_PATH) as c:
                 rows = c.execute(
                     "SELECT user_id FROM selfbot_accounts WHERE status = 'active'"
                 ).fetchall()
             active = {int(r[0]) for r in rows}
-        except Exception:
-            active = set()
+        except Exception as e:
+            log("supervisor: accounts read failed, skipping pass:", e)
+            return
+        now = time.time()
         for uid, proc in list(self._child_procs.items()):
             if proc.poll() is not None:
                 del self._child_procs[uid]  # exited — respawn below if active
+                self._child_started_at.pop(uid, None)
             elif uid not in active:
                 try:
                     proc.terminate()
                 except Exception:
                     pass
                 del self._child_procs[uid]
-                _remove_pidfile(uid)
+                self._child_started_at.pop(uid, None)
+                _remove_pidfile(uid, force=True)
                 log("supervisor: stopped the process for", uid)
-        # A child that outlived this supervisor (restart/deploy) is
-        # adopted from its pidfile — never duplicated.
+        # A child that outlived this supervisor (restart) is adopted
+        # from its pidfile — only with exact identity, never a
+        # recycled/stranger pid (Edit 51).
         for uid in list(active):
             if uid == OWNER_ID or uid in self._child_procs:
                 continue
             alive_pid = _read_pid(uid)
             if alive_pid:
-                self._child_procs[uid] = _AdoptedProc(alive_pid)
+                self._child_procs[uid] = _AdoptedProc(alive_pid, uid)
+                beat = get_last_beat(user_db_path(uid))
+                self._child_started_at[uid] = min(now, beat or now)
                 log("supervisor: adopted the running process for", uid, "(pid %d)" % alive_pid)
+        # Watchdog: alive pid but no heartbeat for too long = hung
+        # (or wedged before the first beat / waiting on a lease a
+        # duplicate holds). Restart it; the lease keeps the session
+        # single-connected across the swap.
+        for uid, proc in list(self._child_procs.items()):
+            if uid not in active:
+                continue
+            started = self._child_started_at.get(uid, now)
+            beat = get_last_beat(user_db_path(uid))
+            last_alive = max(started, beat or 0)
+            if now - last_alive > self.CHILD_HEARTBEAT_TIMEOUT:
+                log("supervisor: child for", uid,
+                    "has no heartbeat for %ds; restarting"
+                    % int(now - last_alive))
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                del self._child_procs[uid]
+                self._child_started_at.pop(uid, None)
+                _remove_pidfile(uid, force=True)
         for uid in active:
             if uid == OWNER_ID or uid in self._child_procs:
                 continue
@@ -7789,6 +8449,7 @@ class SelfBot:
                     env=self._supervisor_env(uid),
                 )
                 self._child_procs[uid] = proc
+                self._child_started_at[uid] = time.time()
                 log("supervisor: started the process for", uid)
             except Exception as e:
                 log("supervisor: could not start the process for", uid, e)
@@ -7902,14 +8563,26 @@ class SelfBot:
             # else: stay expired and retry on the next poll.
 
     async def run(self):
+        # Edit 51 — storage cleanup FIRST, before any DB write: a
+        # full /data volume must self-heal on deploy even if the
+        # schema/heartbeat writes would fail. The owner process
+        # cleans the whole volume; a subscriber cleans its own
+        # cache + dl/ (the owner pass covers the global caps).
+        try:
+            if self.is_owner:
+                cleanup_storage()
+            else:
+                prune_cache()
+                prune_dl_dir()
+        except Exception as e:
+            log("startup storage cleanup failed:", e)
         # Edit 39 — the pre-loop section used to run unwrapped: a
         # get_me() failure (or any pre-loop error) killed the child
         # before its first heartbeat, and the supervisor respawned
         # it into the same crash every 30s — while php -S kept
-        # serving the mini app, so everything looked up. The
-        # heartbeat goes FIRST (connected=False) so a dead child is
-        # at least visible, and a pre-loop failure falls through to
-        # the loop instead of killing the process.
+        # serving the mini app, so everything looked up. A pre-loop
+        # failure falls through to the loop instead of killing the
+        # process.
         try:
             ensure_selfbot_schema()
         except Exception as e:
@@ -7918,39 +8591,33 @@ class SelfBot:
             self.restore_uptime()
         except Exception as e:
             log("uptime restore failed:", e)
-        # Edit 37 — a subscriber's process records its pid so the
-        # supervisor can adopt it (not duplicate it) after a restart.
-        # Ali's own process is managed by start.sh and needs none.
-        if not self.is_owner:
-            _write_pidfile(self.owner_id)
         if not get_api_creds()[0]:
             log("not configured yet — API ID/Hash can be entered in the mini app (or as Railway variables)")
+        # Edit 49 — single-instance lease: during a deploy overlap
+        # the old container may still hold it; wait instead of
+        # connecting the same session twice and getting it revoked.
+        # Takeover happens only after the lease expires (holder
+        # gone, <=20s).
+        # Edit 51 — a WAITING process writes neither heartbeat nor
+        # pidfile: its connected=False beats used to overwrite the
+        # live holder's connected=True (mini app showed a live self
+        # as logged out), and its pidfile overwrote the live
+        # child's, so the supervisor adopted the waiter. Only the
+        # lease holder heartbeats / owns the pidfile.
+        while not acquire_session_lease(self._lease_token):
+            log("session lease held by another process; waiting")
+            await asyncio.sleep(5)
+        self._lease_held = True
+        if not self.is_owner:
+            _write_pidfile(self.owner_id)
         try:
             heartbeat(connected=False)
         except Exception as e:
             log("pre-connect heartbeat failed:", e)
-        # Edit 49 — single-instance lease: during a deploy overlap
-        # the old container may still hold it; wait (heartbeating
-        # connected=False) instead of connecting the same session
-        # twice and getting it revoked. Takeover happens only
-        # after the lease expires (holder gone, <=20s).
-        while not acquire_session_lease(self._lease_token):
-            log("session lease held by another process; waiting")
-            try:
-                heartbeat(connected=False)
-            except Exception:
-                pass
-            await asyncio.sleep(5)
-        self._lease_held = True
         try:
             await self.connect_with_session()
         except Exception as e:
             log("initial connect failed, will retry in the loop:", e)
-        try:
-            prune_cache()
-            prune_dl_dir()
-        except Exception as e:
-            log("prune failed:", e)
         # Edit 42 — a restart leaves a stale spam_running=1 behind
         # (the in-memory task is gone): clear it, so the panel does
         # not think a spam is still running. A spam is never
@@ -7976,6 +8643,8 @@ class SelfBot:
                     self._lease_token):
                 log("session lease lost; disconnecting and waiting")
                 self._lease_held = False
+                if not self.is_owner:
+                    _remove_pidfile(self.owner_id)
                 self.me = None
                 self.handler_registered = False
                 try:
@@ -7986,6 +8655,9 @@ class SelfBot:
             if not self._lease_held:
                 if acquire_session_lease(self._lease_token):
                     self._lease_held = True
+                    if not self.is_owner:
+                        _write_pidfile(self.owner_id)
+                    heartbeat(connected=False)
                     log("session lease acquired")
                     try:
                         await self.connect_with_session()
@@ -8045,9 +8717,16 @@ class SelfBot:
             except Exception as e:
                 log("ping measure failed:", e)
             if now - last_prune >= 3600:
-                prune_cache()
-                # Edit 38 — dl/ links (command 21) live 7 days.
-                prune_dl_dir()
+                # Edit 51 — hourly whole-volume cleanup from the
+                # owner process; subscribers prune their own cache.
+                try:
+                    if self.is_owner:
+                        cleanup_storage()
+                    else:
+                        prune_cache()
+                        prune_dl_dir()
+                except Exception as e:
+                    log("periodic storage cleanup failed:", e)
                 last_prune = now
             if self.is_owner and now - last_supervise >= 30:
                 last_supervise = now
