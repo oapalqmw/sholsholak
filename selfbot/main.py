@@ -462,6 +462,13 @@ def downloader_is_on(path=None):
     return get_state("downloader_on", "0", path) == "1"
 
 
+def self_is_on(path=None):
+    """Edit 48 — وضعیت سلف (the master on/off): default ON (a
+    missing key = the self works as before). While OFF only پنل
+    and راهنما answer; every automatic behaviour is paused."""
+    return get_state("self_enabled", "1", path) == "1"
+
+
 def helper_is_on(path=None):
     """Edit 41 — the helper toggle (کنترل گزینه‌ها): when off, پنل
     never summons the helper even when one is set — the text panel
@@ -1232,7 +1239,7 @@ PANEL_BG_PATH = os.path.join(PANEL_ASSETS_DIR, "panel_bg.png")
 PANEL_FONT_700 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-700.ttf")
 PANEL_FONT_900 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-900.ttf")
 # How long the self waits for the helper to store the file_id.
-PANEL_PHOTO_WAIT_SECONDS = 6.0
+PANEL_PHOTO_WAIT_SECONDS = 10.0
 # The pending flag is honoured by the helper only this long (a
 # photo arriving later is just a photo, never a panel image).
 PANEL_PHOTO_PENDING_TTL = 30
@@ -1285,10 +1292,10 @@ def subscription_box_value(uid, row, now=None):
 
 
 def compose_panel_image(photo_path, name, out_path, ts=None,
-                        sub_value=None):
+                        sub_value=None, user_id=None, self_on=True):
     """Compose the Edit 46 panel photo (1672x941 JPEG) from
     panel_bg.png: profile circle + green online dot in the middle,
-    name + green «آنلاین» under it, Tehran time (Persian digits) +
+    name + «id: N» + «آنلاین»/«آفلاین» under it, Tehran time +
     «شنبه، ۲۱ آذر» top-right, and (Edit 47) the subscription box
     top-left when sub_value is given. photo_path may be
     None/missing (a purple placeholder circle with the name's
@@ -1315,13 +1322,19 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         # lower than the middle (cy 462 -> 492), per Ali.
         diameter = 272
         cy = 492
+        # Edit 48 — vivid neon halo (Ali: prettier + more saturated).
         glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        ImageDraw.Draw(glow).ellipse(
-            [cx - diameter // 2 - 14, cy - diameter // 2 - 14,
-             cx + diameter // 2 + 14, cy + diameter // 2 + 14],
-            fill=(150, 60, 255, 140))
+        gd = ImageDraw.Draw(glow)
+        gd.ellipse(
+            [cx - diameter // 2 - 26, cy - diameter // 2 - 26,
+             cx + diameter // 2 + 26, cy + diameter // 2 + 26],
+            fill=(168, 0, 255, 190))
+        gd.ellipse(
+            [cx - diameter // 2 - 12, cy - diameter // 2 - 12,
+             cx + diameter // 2 + 12, cy + diameter // 2 + 12],
+            fill=(210, 80, 255, 220))
         img = Image.alpha_composite(
-            img, glow.filter(ImageFilter.GaussianBlur(18)))
+            img, glow.filter(ImageFilter.GaussianBlur(22)))
         draw = ImageDraw.Draw(img, "RGBA")
         draw.ellipse(
             [cx - diameter // 2 - 7, cy - diameter // 2 - 7,
@@ -1355,20 +1368,37 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 font=ImageFont.truetype(PANEL_FONT_900, 136),
                 fill=(255, 255, 255), anchor="mm",
                 direction="rtl", language="fa")
-        # Purple neon ring (the mini-app avatar style).
-        draw.ellipse(
-            [cx - diameter // 2 - 7, cy - diameter // 2 - 7,
-             cx + diameter // 2 + 7, cy + diameter // 2 + 7],
-            outline=(168, 85, 247, 255), width=5)
-        # Green online dot on the circle's bottom-right edge, with a
-        # dark border so it reads on the dark image.
+        # Vivid purple neon ring (Edit 48): a wide soft outer line
+        # under a bright core line.
+        for _off, _col, _w in ((10, (150, 0, 255, 160), 9),
+                               (7, (196, 90, 255, 255), 5),
+                               (5, (235, 190, 255, 255), 2)):
+            draw.ellipse(
+                [cx - diameter // 2 - _off, cy - diameter // 2 - _off,
+                 cx + diameter // 2 + _off, cy + diameter // 2 + _off],
+                outline=_col, width=_w)
+        # Online dot on the circle's bottom-right edge — fully neon
+        # with a glow (Edit 48; Ali: the old dot was lifeless). OFF
+        # keeps the dot, in gray neon (his explicit revision).
         gx = cx + (diameter // 2) * math.cos(math.radians(45))
         gy = cy + (diameter // 2) * math.sin(math.radians(45))
         r = 28
+        dot_glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        ImageDraw.Draw(dot_glow).ellipse(
+            [gx - r - 16, gy - r - 16, gx + r + 16, gy + r + 16],
+            fill=((0, 255, 120, 200) if self_on
+                  else (150, 155, 165, 190)))
+        img = Image.alpha_composite(
+            img, dot_glow.filter(ImageFilter.GaussianBlur(14)))
+        draw = ImageDraw.Draw(img, "RGBA")
         draw.ellipse([gx - r - 6, gy - r - 6, gx + r + 6, gy + r + 6],
                      fill=(8, 10, 14, 255))
         draw.ellipse([gx - r, gy - r, gx + r, gy + r],
-                     fill=(34, 230, 110, 255))
+                     fill=((0, 255, 120, 255) if self_on
+                           else (128, 133, 143, 255)))
+        draw.ellipse([gx - r + 6, gy - r + 6, gx + 2, gy + 2],
+                     fill=((170, 255, 205, 255) if self_on
+                           else (205, 210, 218, 255)))
         # Name + green «آنلاین» under the profile (the name was
         # cleaned to what the font covers — no emoji tofu — and
         # the font shrinks until a long name fits the image).
@@ -1386,12 +1416,26 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             fill=(255, 255, 255), anchor="mm",
             direction="rtl", language="fa",
             stroke_width=2, stroke_fill=(5, 2, 12, 255))
+        # Edit 48 — «id: N» very small + gray under the name, then
+        # آنلاین (green neon) / آفلاین (dark gray, neon) under that.
+        status_y = name_y + 68
+        if user_id:
+            draw.text(
+                (cx, name_y + 46), "id: %d" % int(user_id),
+                font=ImageFont.truetype(PANEL_FONT_700, 27),
+                fill=(165, 168, 178), anchor="mm",
+                direction="ltr", language="en",
+                stroke_width=1, stroke_fill=(5, 2, 12, 255))
+            status_y = name_y + 96
         draw.text(
-            (cx, name_y + 68), "آنلاین",
+            (cx, status_y), "آنلاین" if self_on else "آفلاین",
             font=ImageFont.truetype(PANEL_FONT_700, 42),
-            fill=(52, 240, 130), anchor="mm",
+            fill=((0, 255, 130) if self_on else (105, 110, 120)),
+            anchor="mm",
             direction="rtl", language="fa",
-            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+            stroke_width=2,
+            stroke_fill=((0, 70, 35, 255) if self_on
+                         else (35, 38, 45, 255)))
         # Tehran time + «شنبه، ۲۱ آذر» (weekday + Jalali date,
         # Edit 47), top-right corner.
         rx = width - 52
@@ -1400,41 +1444,55 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             font=ImageFont.truetype(PANEL_FONT_900, 72),
             fill=(255, 255, 255), anchor="ra",
             direction="rtl", language="fa",
-            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+            stroke_width=3, stroke_fill=(120, 0, 210, 255))
         draw.text(
             (rx, 132), tehran_weekday_date_fa(ts),
             font=ImageFont.truetype(PANEL_FONT_700, 44),
-            fill=(216, 180, 254), anchor="ra",
+            fill=(232, 190, 255), anchor="ra",
             direction="rtl", language="fa",
-            stroke_width=2, stroke_fill=(5, 2, 12, 255))
+            stroke_width=3, stroke_fill=(90, 0, 160, 255))
         # Edit 47 — the subscription box in the empty top-LEFT
         # corner, mirroring the mini app's «مدت زمان اشتراک» box:
         # the value bold on top, the label under it, in a
         # semi-transparent rounded box with a purple edge.
         if sub_value:
-            value_font = ImageFont.truetype(PANEL_FONT_700, 44)
-            label_font = ImageFont.truetype(PANEL_FONT_700, 30)
+            # Edit 48 — smaller box: at 44px the long value
+            # («29 مونده — تا 2027/1/9») ran into the TERROR logo.
+            # The value font also shrinks until the box stays clear
+            # of the logo (box right edge <= 452; logo starts ~470).
+            value_size = 34
+            label_font = ImageFont.truetype(PANEL_FONT_700, 24)
+            while value_size > 22:
+                value_font = ImageFont.truetype(PANEL_FONT_700, value_size)
+                if draw.textlength(sub_value, font=value_font,
+                                   direction="rtl", language="fa") <= 340:
+                    break
+                value_size -= 2
             label = "مدت زمان اشتراک"
             text_w = max(
                 draw.textlength(sub_value, font=value_font,
                                 direction="rtl", language="fa"),
                 draw.textlength(label, font=label_font,
                                 direction="rtl", language="fa"))
-            pad_x, pad_y = 30, 20
-            box_x, box_y = 52, 44
-            box_w = int(text_w) + 2 * pad_x
-            box_h = 58 + 42 + 2 * pad_y
+            pad_x, pad_y = 22, 14
+            box_x, box_y = 44, 40
+            box_w = min(int(text_w) + 2 * pad_x, 408)
+            box_h = 46 + 34 + 2 * pad_y
+            # Vivid neon edge: soft outer line + bright core.
+            draw.rounded_rectangle(
+                [box_x - 3, box_y - 3, box_x + box_w + 3, box_y + box_h + 3],
+                radius=22, outline=(150, 0, 255, 150), width=5)
             draw.rounded_rectangle(
                 [box_x, box_y, box_x + box_w, box_y + box_h],
-                radius=24, fill=(12, 6, 24, 150),
-                outline=(168, 85, 247, 170), width=2)
+                radius=20, fill=(12, 6, 24, 165),
+                outline=(205, 110, 255, 255), width=3)
             draw.text(
                 (box_x + box_w - pad_x, box_y + pad_y), sub_value,
                 font=value_font, fill=(255, 255, 255), anchor="ra",
                 direction="rtl", language="fa")
             draw.text(
-                (box_x + box_w - pad_x, box_y + pad_y + 58), label,
-                font=label_font, fill=(216, 180, 254), anchor="ra",
+                (box_x + box_w - pad_x, box_y + pad_y + 46), label,
+                font=label_font, fill=(232, 190, 255), anchor="ra",
                 direction="rtl", language="fa")
         img.convert("RGB").save(out_path, "JPEG", quality=90)
         return out_path
@@ -2828,6 +2886,8 @@ class SelfBot:
             return
         if not (getattr(msg, "text", None) or "").strip():
             return
+        if not self_is_on():
+            return
         await self.handle_media_link(event, own=True)
 
     async def _reply(self, event, text, parse_mode="html"):
@@ -2870,14 +2930,11 @@ class SelfBot:
         composed_path = None
         sent = None
         try:
-            # Edit 47 — the name + subscription are read live at
-            # compose time; make sure `me` is there (a summon can
-            # race a reconnect).
-            if self.me is None and self.client is not None:
-                try:
-                    self.me = await self.client.get_me()
-                except Exception:
-                    pass
+            # Edit 48 — the name is fetched FRESH at every compose
+            # (await get_me(), never the connect-time cache: that
+            # stale cache is why the photo kept showing «سلف اتکر»
+            # and why turning the clock/font on never updated it).
+            await self._refresh_me()
             os.makedirs(CACHE_DIR, exist_ok=True)
             profile_path = os.path.join(
                 CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
@@ -2898,7 +2955,8 @@ class SelfBot:
                 self.owner_id, get_account_row(self.owner_id))
             if not compose_panel_image(
                     profile_path, self._panel_display_name(),
-                    composed_path, sub_value=sub_value):
+                    composed_path, sub_value=sub_value,
+                    user_id=self.owner_id, self_on=self_is_on()):
                 return False
             # Clear any stale file_id first: only the file_id of
             # THIS summon's image may answer the inline query.
@@ -2911,7 +2969,7 @@ class SelfBot:
                 state = get_panel_state(self.owner_id)
                 if state.get("panel_photo_file_id"):
                     return True
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.1)
             log("panel photo: helper did not store a file_id in time, "
                 "text fallback")
             return False
@@ -2934,28 +2992,103 @@ class SelfBot:
                     except OSError:
                         pass
 
-    async def _summon_inline(self, chat_id, query, want_id):
+    async def _resolve_chat_entity(self, chat_id, hint=None):
+        """The entity to click/delete in chat_id. Edit 48 — a bare
+        positive id (a NEW private chat) does not resolve in
+        Telethon until the peer is cached, so the first پنل in a
+        new PV failed the click and fell back to the text panel;
+        the second worked. Prefer the event's own input peer, else
+        resolve through the server, else the raw id."""
+        if hint is not None:
+            return hint
+        try:
+            cid = int(chat_id)
+        except (TypeError, ValueError):
+            return chat_id
+        if cid == self.owner_id:
+            return "me"
+        if cid > 0 and self.client is not None:
+            try:
+                return await self.client.get_entity(cid)
+            except Exception as e:
+                log("panel: chat entity resolve failed:", e)
+        return cid
+
+    def _new_panel_token(self):
+        """A per-panel-instance token embedded in the swap/close
+        callbacks (Edit 48): an inline callback carries no
+        chat/message ids, and the single recorded state row is
+        overwritten by every later summon — tapping an OLD panel
+        used to delete the NEWER panel's message and leave the
+        tapped photo up next to the menu. The token maps back to
+        exactly the tapped panel."""
+        import secrets
+
+        token = secrets.token_hex(4)
+        set_state("panel_pending_token", token)
+        return token
+
+    def _store_panel_instance(self, token, chat_id, msg_id, kind):
+        if not token:
+            return
+        try:
+            raw = get_state("panel_instances", "") or "{}"
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        data[token] = {"chat_id": int(chat_id or 0),
+                       "message_id": int(msg_id or 0),
+                       "kind": kind, "ts": int(time.time())}
+        # Prune: keep the newest 20, drop anything over a week old.
+        items = sorted(data.items(),
+                       key=lambda kv: kv[1].get("ts", 0), reverse=True)
+        data = {k: v for k, v in items[:20]
+                if time.time() - v.get("ts", 0) < 7 * 86400}
+        set_state("panel_instances", json.dumps(data))
+
+    async def _find_panel_message_id(self, chat_id):
+        """click() sometimes returns None (no echo): find the panel
+        message just inserted — the newest message in the chat sent
+        via the helper bot — so the recorded identity is the real
+        one, never a stale id from an earlier panel."""
+        helper = get_helper(self.owner_id) or {}
+        bot_id = int(helper.get("bot_id") or 0)
+        try:
+            entity = await self._resolve_chat_entity(chat_id)
+            msgs = await self.client.get_messages(entity, limit=10)
+        except Exception as e:
+            log("panel: message lookup after click failed:", e)
+            return 0
+        for m in msgs or []:
+            if m is None:
+                continue
+            via = getattr(m, "via_bot_id", None)
+            if bot_id and via and int(via) == bot_id:
+                return int(getattr(m, "id", 0) or 0)
+        return 0
+
+    async def _summon_inline(self, chat_id, query, want_id, hint=None):
         """inline_query the helper and click the `want_id` result
-        into chat_id (Edit 41 mechanism, shared by the پنل summon
-        and the Edit 47 home<->menu swaps). Returns the clicked
-        Message (or None when the server does not echo it), or
-        False on any failure. The helper answers 'پنل' with the
-        photo home (or the text article fallback) and 'گزینه ها'
-        with the options-menu article — the query text is how the
-        two summons are told apart."""
+        into chat_id. Returns (clicked_message_or_None, token) or
+        (False, token) on failure. The token is stored as pending
+        BEFORE the query so the helper embeds it in the keyboard."""
         helper = get_helper(self.owner_id)
         username = (helper or {}).get("username") or ""
+        token = self._new_panel_token()
         if not username:
-            return False
+            return False, token
+        entity = await self._resolve_chat_entity(chat_id, hint)
         try:
             results = await self.client.inline_query(
-                username, query, entity=chat_id)
+                username, query, entity=entity)
         except Exception as e:
             log("helper summon: inline query failed:", e)
-            return False
+            return False, token
         if not results:
             log("helper summon: no inline results from @%s" % username)
-            return False
+            return False, token
         target = None
         for r in results:
             if getattr(getattr(r, "result", None), "id", None) == want_id:
@@ -2964,45 +3097,37 @@ class SelfBot:
         if target is None:
             target = results[0]
         try:
-            return await target.click(chat_id)
+            return await target.click(entity), token
         except Exception as e:
             log("helper summon: click failed:", e)
-            return False
+            return False, token
 
-    def _record_panel(self, kind, page, chat_id, clicked):
-        """Record the panel identity after a summon/swap (best
-        effort): the reply capture and the action executors edit
-        THIS message via the helper Bot API. click() returns the
-        inserted Message (or None when the server does not echo
-        it); the helper records the inline id on the first callback
-        either way. panel_kind + page are recorded even when the
-        click returns no message: the caption/text dispatch and
-        the navigation depend on them. Edit 47 — kind is 'photo'
-        (photo home), 'menu' (text options reached from the photo)
-        or 'text' (the article fallback)."""
+    async def _record_panel(self, kind, page, chat_id, clicked,
+                            token=""):
+        """Record the panel identity after a summon/swap. Edit 48 —
+        the recorded chat/message are ALWAYS this panel's (found
+        via history when click() echoes nothing; 0 when truly
+        unknown) — stale ids from an earlier panel are never left
+        behind for a later delete to hit."""
         try:
             msg_id = getattr(clicked, "id", None)
             rec_chat = getattr(clicked, "chat_id", None) or chat_id
+            if not isinstance(rec_chat, int):
+                rec_chat = chat_id
+            if not msg_id:
+                msg_id = await self._find_panel_message_id(chat_id)
             running = (
                 self._panel_spam_task is not None
                 and not self._panel_spam_task.done()
             )
-            fields = {
-                "page": page,
-                "panel_kind": kind,
-                # Edit 44 — a re-summon is a NEW panel with a new
-                # inline id: clear the stale one (the helper
-                # records the real one on the first callback). The
-                # chat/message ids stay: the reply capture keys on
-                # that pair, and the panel message DOES have a
-                # normal message id in its chat.
-                "inline_message_id": "",
-                "awaiting": "",
-            }
-            if msg_id:
-                fields["panel_chat_id"] = int(rec_chat)
-                fields["panel_message_id"] = int(msg_id)
-            set_panel_state(self.owner_id, **fields)
+            set_panel_state(
+                self.owner_id, page=page, panel_kind=kind,
+                inline_message_id="", awaiting="",
+                panel_chat_id=int(rec_chat or 0),
+                panel_message_id=int(msg_id or 0))
+            self._store_panel_instance(token, rec_chat, msg_id, kind)
+            if get_state("panel_pending_token", "") == token:
+                set_state("panel_pending_token", "")
             if not running:
                 clear_panel_spam(self.owner_id)
         except Exception as e:
@@ -3031,29 +3156,35 @@ class SelfBot:
         if not username:
             return False
         photo_ready = await self._panel_photo_handoff(username)
-        clicked = await self._summon_inline(
-            event.chat_id, "پنل", "panel")
+        hint = None
+        get_input = getattr(event, "get_input_chat", None)
+        if get_input is not None:
+            try:
+                hint = await get_input()
+            except Exception:
+                hint = None
+        clicked, token = await self._summon_inline(
+            event.chat_id, "پنل", "panel", hint=hint)
         if clicked is False:
             return False
-        self._record_panel(
+        await self._record_panel(
             "photo" if photo_ready else "text",
             "home" if photo_ready else "menu",
-            event.chat_id, clicked)
+            event.chat_id, clicked, token)
         log("helper summon: panel clicked into chat %s via @%s (%s)"
             % (event.chat_id, username,
                "photo" if photo_ready else "text"))
         return True
 
     async def _delete_panel_message(self, payload):
-        """Edit 47 — delete the current panel message via Telethon
-        (the inline-sent message is the USER's own message in that
-        chat, so the user account can always delete it — the
-        helper bot often cannot: Saved Messages and groups it is
-        not in are unreachable for it, which is why Edit 46's
-        بستن پنل left the photo behind). Ids come from the action
-        payload, else the recorded state. Returns True when a
-        delete was issued; a failure is logged and the caller
-        proceeds anyway (the message may already be gone)."""
+        """Delete the TAPPED panel message via Telethon and VERIFY
+        it is gone (Edit 48): resolve the entity, delete, re-read
+        the message; retry once. Returns True only when the
+        message is confirmed gone (or was already gone) — the
+        swap executors abort on False instead of summoning the
+        menu next to a still-visible photo, which was Ali's
+        «عکس میمونه» bug (a swallowed delete failure, a stale
+        recorded id, or an unresolvable bare chat id)."""
         state = get_panel_state(self.owner_id)
         try:
             chat_id = int((payload or {}).get("chat_id") or 0) \
@@ -3065,15 +3196,37 @@ class SelfBot:
         if not chat_id or not msg_id:
             log("panel delete: no recorded panel message")
             return False
-        # Saved Messages is addressed as 'me' (its chat_id is the
-        # account's own id).
-        entity = "me" if chat_id == self.owner_id else chat_id
-        try:
-            await self.client.delete_messages(entity, [msg_id])
-            return True
-        except Exception as e:
-            log("panel delete failed (proceeding):", e)
+        entity = await self._resolve_chat_entity(chat_id)
+
+        async def _gone():
+            try:
+                got = await self.client.get_messages(entity, ids=msg_id)
+            except Exception:
+                return None  # cannot tell
+            if got is None:
+                return True
+            if isinstance(got, (list, tuple)):
+                return not any(g is not None for g in got)
             return False
+
+        for attempt in range(2):
+            try:
+                await self.client.delete_messages(entity, [msg_id])
+            except Exception as e:
+                log("panel delete failed (attempt %d):" % (attempt + 1), e)
+            gone = await _gone()
+            if gone:
+                return True
+            if gone is None and attempt == 1:
+                # Delete issued twice, verification unreadable:
+                # proceed rather than strand the user with no panel.
+                log("panel delete: could not verify, proceeding")
+                return True
+            if attempt == 0:
+                await asyncio.sleep(0.4)
+        log("panel delete: message %s in chat %s still present "
+            "after retry" % (msg_id, chat_id))
+        return False
 
     def _panel_chat_id(self, payload):
         """The chat the panel lives in (payload, else state)."""
@@ -3100,12 +3253,16 @@ class SelfBot:
             # No helper to summon from — keep the current panel.
             log("panel_menu: no helper set, keeping the photo panel")
             return
-        await self._delete_panel_message(payload)
-        clicked = await self._summon_inline(chat_id, "گزینه ها", "menu")
+        if not await self._delete_panel_message(payload):
+            log("panel_menu: photo not deleted, NOT summoning the "
+                "menu next to it")
+            return
+        clicked, token = await self._summon_inline(
+            chat_id, "گزینه ها", "menu")
         if clicked is False:
             log("panel_menu: menu summon failed")
             return
-        self._record_panel("menu", "menu", chat_id, clicked)
+        await self._record_panel("menu", "menu", chat_id, clicked, token)
         log("panel_menu: options menu summoned into chat %s" % chat_id)
 
     async def _exec_action_panel_home(self, payload):
@@ -3125,16 +3282,20 @@ class SelfBot:
             # No helper to summon from — keep the current panel.
             log("panel_home: no helper set, keeping the menu panel")
             return
-        await self._delete_panel_message(payload)
+        if not await self._delete_panel_message(payload):
+            log("panel_home: menu not deleted, NOT summoning the "
+                "photo next to it")
+            return
         photo_ready = await self._panel_photo_handoff(username)
-        clicked = await self._summon_inline(chat_id, "پنل", "panel")
+        clicked, token = await self._summon_inline(
+            chat_id, "پنل", "panel")
         if clicked is False:
             log("panel_home: home summon failed")
             return
-        self._record_panel(
+        await self._record_panel(
             "photo" if photo_ready else "text",
             "home" if photo_ready else "menu",
-            chat_id, clicked)
+            chat_id, clicked, token)
         log("panel_home: photo home summoned into chat %s (%s)"
             % (chat_id, "photo" if photo_ready else "text"))
 
@@ -3343,6 +3504,8 @@ class SelfBot:
         text (enemy_texts ONLY). 3s cooldown per enemy so one flood of
         messages does not become a flood of replies."""
         sender_id = getattr(event, "sender_id", None)
+        if not self_is_on():
+            return False
         if not sender_id or not is_self_enemy(sender_id):
             return False
         now = time.time()
@@ -3662,7 +3825,7 @@ class SelfBot:
         # canonical /shorts/ form before it reaches the gfwdev API.
         if is_shorts_url(link):
             link = normalize_shorts_url(link)
-        if not downloader_is_on():
+        if not downloader_is_on() or not self_is_on():
             return False
         chat_id = getattr(event, "chat_id", None) or "me"
         out_path = os.path.join(
@@ -4494,6 +4657,16 @@ class SelfBot:
         # input (handle_panel_reply), never a command and never a
         # media link. This runs BEFORE parse_command, and before the
         # empty-text return (a media reply has no text).
+        # Edit 48 — وضعیت سلف OFF: only پنل and راهنما answer.
+        # Panel reply-capture, every other command and the
+        # downloader are ignored until it is turned back on from
+        # the panel's وضعیت سلف page.
+        if not self_is_on():
+            text = (msg.text or "").strip()
+            key, payload = parse_command(text) if text else (None, None)
+            if key in ("panel", "guide"):
+                await self.dispatch_command(key, payload, event)
+            return
         if self._panel_reply_state(event) is not None:
             await self.handle_panel_reply(event)
             return
@@ -4748,26 +4921,48 @@ class SelfBot:
         await self._reply(event, "<b>نصب اتکرها تموم شد:</b>\n" + "\n".join(results))
 
     # ----- clock: Tehran time next to the account name -----
+    # Edit 48 — the name/bio clock lagged («ساعت کنار اسم و بیو
+    # کنده»): the loop slept exactly to the minute boundary with no
+    # epsilon, so a wake a hair early read the PREVIOUS minute and
+    # then slept a whole minute; name and bio were two sequential
+    # profile calls; and self.me was cached from connect time, so
+    # the tick compared against a stale name (and the panel photo
+    # showed the stale name too — «سلف اتکر»). Now: boundary +
+    # epsilon recomputed from the wall clock every tick (no drift),
+    # ONE combined UpdateProfileRequest, a FRESH get_me() every
+    # tick/compose, manual renames/bio edits adopted as the new
+    # base instead of being reverted, FloodWait caught up at expiry
+    # then back to the boundary.
+
+    async def _refresh_me(self):
+        """Fetch the account FRESH (never the connect-time cache).
+        Falls back to the cached me only when the fetch fails."""
+        if self.client is not None:
+            try:
+                fresh = await self.client.get_me()
+                if fresh is not None:
+                    self.me = fresh
+            except Exception as e:
+                log("get_me refresh failed (using cached):", e)
+        return self.me
+
     async def set_clock(self, on, event, is_manager=False):
-        if not self.me:
-            self.me = await self.client.get_me()
-        base = strip_clock_suffix(self.me.first_name or "")
+        await self._refresh_me()
+        base = strip_clock_suffix((self.me.first_name if self.me else "") or "")
         if on:
             set_state("clock_base_name", base)
             set_state("clock_on", "1")
-            await self.clock_tick()
-            # Edit 35 — no reply: the result is written into the
-            # command message itself (plain, no emoji, one line).
+            await self.profile_clock_tick()
             await self._notify(event, "ساعت روشن شد", is_manager)
         else:
-            # Edit 41 — the font and the clock are LINKED: turning
-            # the clock off auto-turns the font off (a font without
-            # its clock must never be on).
+            # Edit 41 — font+clock LINKED: clock off => font off.
             set_state("clock_on", "0")
             set_state("font_clock_on", "0")
             try:
-                await self.client(UpdateProfileRequest(first_name=base or self.me.first_name))
-                self.me.first_name = base or self.me.first_name
+                await self.client(UpdateProfileRequest(first_name=base))
+                if self.me:
+                    self.me.first_name = base
+                set_state("clock_last_name", "")
             except FloodWaitError as e:
                 log("clock off flood-wait:", e.seconds)
             except Exception as e:
@@ -4775,20 +4970,16 @@ class SelfBot:
             await self._notify(event, "ساعت خاموش شد", is_manager)
 
     async def set_font_clock(self, on, event, is_manager=False):
-        """Font clock: a new digit font every minute. Only works while
-        the clock itself is on; turning it off restores plain digits.
-        Edit 41 — the font and the clock are LINKED: turning the
-        font ON auto-turns the clock on first (a font without the
-        clock must never be on), so the mini app shows the main
-        clock green too."""
+        """Font clock (Edit 41 linkage): font ON auto-turns the
+        clock on; font off restores plain digits."""
         if on and not clock_is_on():
-            if not self.me:
-                self.me = await self.client.get_me()
-            base = strip_clock_suffix(self.me.first_name or "")
+            await self._refresh_me()
+            base = strip_clock_suffix(
+                (self.me.first_name if self.me else "") or "")
             set_state("clock_base_name", base)
             set_state("clock_on", "1")
         set_state("font_clock_on", "1" if on else "0")
-        await self.clock_tick()
+        await self.profile_clock_tick()
         await self._notify(
             event,
             "فونت ساعت روشن شد" if on else "فونت ساعت خاموش شد",
@@ -4796,13 +4987,26 @@ class SelfBot:
         )
 
     async def clock_loop(self):
-        """Aligned clock: sleep until the next whole minute, then tick.
-        A tick failure must never kill the loop (or the process)."""
+        """Boundary-aligned clock: sleep until the next Tehran
+        minute + a tiny epsilon, recomputed from the wall clock
+        every tick so processing time never accumulates as drift.
+        After a FloodWait, wake at its expiry to catch up, then
+        return to the boundary. A tick failure never kills the loop."""
         while True:
             try:
-                await asyncio.sleep(seconds_until_next_minute())
-                await self.clock_tick()
-                await self.bio_tick()
+                delay = seconds_until_next_minute(epsilon=0.15)
+                flood_until = getattr(self, "_profile_flood_until", 0) or 0
+                if flood_until > time.time():
+                    delay = min(delay,
+                                max(0.05, flood_until - time.time() + 0.05))
+                await asyncio.sleep(delay)
+                # Early-wake guard: still in the last half-second of
+                # the minute -> wait out the remainder + epsilon
+                # instead of ticking the previous minute.
+                frac = time.time() % 60.0
+                if frac > 59.5:
+                    await asyncio.sleep(60.0 - frac + 0.15)
+                await self.profile_clock_tick()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -4810,56 +5014,117 @@ class SelfBot:
                 await asyncio.sleep(5)
 
     async def clock_tick(self):
-        """Once a minute: first_name = base + ' ' + Tehran HH:MM
-        (styled with a new font each minute while the font clock is on).
-        Edit 37 — when the clock is OFF but the name still carries a
-        clock suffix (e.g. it was turned off from the mini app's
-        control page, which only flips the DB flag), restore the base
-        name here so the profile follows the DB state."""
-        if not self.client or not self.me:
+        await self.profile_clock_tick()
+
+    async def bio_tick(self):
+        await self.profile_clock_tick()
+
+    async def profile_clock_tick(self):
+        """One tick for BOTH clocks: name + bio computed together
+        and written in ONE UpdateProfileRequest when both change.
+        While وضعیت سلف is OFF the tick only restores the base
+        name/bio once and then freezes (flags stay, so turning the
+        self back on resumes the clocks)."""
+        if not self.client:
             return
-        if not clock_is_on():
-            cur = self.me.first_name or ""
-            base = get_state("clock_base_name", "") or strip_clock_suffix(cur)
-            if cur != base and strip_clock_suffix(cur) != cur:
-                try:
-                    await self.client(UpdateProfileRequest(first_name=base or cur))
-                    self.me.first_name = base or cur
-                except FloodWaitError as e:
-                    log("clock restore flood-wait:", e.seconds)
-                except Exception as e:
-                    log("clock restore failed:", e)
-            # Edit 41 — a stale font flag (font on, clock off — e.g.
-            # flipped from the mini app before the linkage existed)
-            # is cleared here so the DB never says "font without
-            # clock" and the mini app stays in sync.
-            if font_clock_is_on():
-                set_state("font_clock_on", "0")
+        self_on = self_is_on()
+        name_on = clock_is_on() and self_on
+        bio_on = bio_clock_is_on() and self_on
+        # Fresh account + current bio, fetched together.
+        if bio_on:
+            _me, cur_about = await asyncio.gather(
+                self._refresh_me(), self._get_current_about())
+        else:
+            await self._refresh_me()
+            cur_about = None
+        if not self.me:
             return
-        base = get_state("clock_base_name", "") or strip_clock_suffix(self.me.first_name or "")
+        cur_name = self.me.first_name or ""
         hhmm = tehran_hhmm()
-        if font_clock_is_on():
-            tz = datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
-            minute = datetime.datetime.now(tz).minute
-            hhmm = style_clock_digits(hhmm, minute % len(CLOCK_FONTS))
-        want = (base + " " + hhmm).strip()
-        if (self.me.first_name or "") == want:
+        tz = datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
+        minute = datetime.datetime.now(tz).minute
+        kwargs = {}
+        # --- name clock ---
+        if name_on:
+            candidate = strip_clock_suffix(cur_name)
+            base = get_state("clock_base_name", "")
+            if not base:
+                base = candidate
+                set_state("clock_base_name", base)
+            elif candidate and candidate != base:
+                # Manual rename while the clock runs: adopt it as
+                # the new base — never silently revert the user.
+                base = candidate
+                set_state("clock_base_name", base)
+                log("clock: manual rename adopted as base: %r" % base)
+            shown = hhmm
+            if font_clock_is_on():
+                shown = style_clock_digits(
+                    hhmm, minute % len(CLOCK_FONTS))
+            want_name = (base + " " + shown).strip()
+            if cur_name != want_name:
+                kwargs["first_name"] = want_name
+        else:
+            # Clock off (or self off): restore the base once. Only
+            # our own last-applied name is restored — a manual
+            # rename is left alone.
+            last_name = get_state("clock_last_name", "")
+            base = strip_clock_suffix(cur_name)
+            if cur_name != base and (not last_name
+                                     or cur_name == last_name):
+                kwargs["first_name"] = base
+            if font_clock_is_on() and not clock_is_on():
+                set_state("font_clock_on", "0")
+        # --- bio clock ---
+        if bio_on:
+            last_about = get_state("bio_clock_last", "")
+            base_bio = get_state("bio_clock_base", None)
+            if base_bio is None:
+                base_bio = strip_bio_clock_prefix(cur_about or "")
+                set_state("bio_clock_base", base_bio)
+            elif cur_about is not None and cur_about != last_about:
+                # Manual bio edit while the clock runs: adopt the
+                # edited bio (time prefix stripped) as the new base.
+                adopted = strip_bio_clock_prefix(cur_about)
+                if adopted != base_bio:
+                    base_bio = adopted
+                    set_state("bio_clock_base", base_bio)
+                    log("bio clock: manual edit adopted as base")
+            shown_bio = hhmm
+            if font_bio_clock_is_on():
+                shown_bio = style_clock_digits(
+                    hhmm, minute % len(CLOCK_FONTS))
+            want_about = (shown_bio + " " + base_bio).strip()
+            if cur_about != want_about and last_about != want_about:
+                kwargs["about"] = want_about
+            elif cur_about == want_about and last_about != want_about:
+                set_state("bio_clock_last", want_about)
+        else:
+            if get_state("bio_clock_last", ""):
+                kwargs["about"] = get_state("bio_clock_base", "") or ""
+            if font_bio_clock_is_on() and not bio_clock_is_on():
+                set_state("font_bio_clock_on", "0")
+        if not kwargs:
             return
         try:
-            await self.client(UpdateProfileRequest(first_name=want))
-            self.me.first_name = want
+            await self.client(UpdateProfileRequest(**kwargs))
+            self._profile_flood_until = 0
+            if "first_name" in kwargs:
+                self.me.first_name = kwargs["first_name"]
+                set_state("clock_last_name",
+                          kwargs["first_name"] if name_on else "")
+            if "about" in kwargs:
+                set_state("bio_clock_last",
+                          kwargs["about"] if bio_on else "")
         except FloodWaitError as e:
-            log("clock tick flood-wait:", e.seconds)
+            # No permanent lag: the loop wakes at expiry, catches
+            # up with the then-current minute, then realigns.
+            self._profile_flood_until = time.time() + max(1, e.seconds)
+            log("profile clock flood-wait:", e.seconds)
         except Exception as e:
-            log("clock tick failed:", e)
+            log("profile clock tick failed:", e)
 
     # ----- bio clock (ساعت بیو, command 6, Edit 37) -----
-    # The Tehran time goes IN FRONT of the user's bio (about),
-    # updating every minute, WITHOUT deleting the existing bio:
-    # the original bio is stored when the clock is turned on, and
-    # restored exactly when it is turned off. The font variant
-    # styles the digits with the same 10 fonts as the font clock.
-
     async def _get_current_about(self):
         """The account's current bio (about), or '' on failure."""
         try:
@@ -4871,25 +5136,22 @@ class SelfBot:
             return ""
 
     async def set_bio_clock(self, on, event, is_manager=False):
-        if not self.me:
-            self.me = await self.client.get_me()
+        await self._refresh_me()
         if on:
-            # The current bio IS the base — store it before writing
-            # the time in front of it.
             base = strip_bio_clock_prefix(await self._get_current_about())
             set_state("bio_clock_base", base)
             set_state("bio_clock_on", "1")
-            await self.bio_tick()
+            await self.profile_clock_tick()
             await self._notify(event, "ساعت بیو روشن شد", is_manager)
         else:
-            # Edit 41 — the bio font and the bio clock are LINKED,
-            # like the clock and its font: turning the bio clock off
-            # auto-turns the bio font off.
             set_state("bio_clock_on", "0")
             set_state("font_bio_clock_on", "0")
-            base = get_state("bio_clock_base", "")
-            if not base:
-                base = strip_bio_clock_prefix(await self._get_current_about())
+            cur = await self._get_current_about()
+            if cur and cur != get_state("bio_clock_last", ""):
+                base = strip_bio_clock_prefix(cur)  # manual edit wins
+            else:
+                base = get_state("bio_clock_base", "") or \
+                    strip_bio_clock_prefix(cur)
             try:
                 await self.client(UpdateProfileRequest(about=base))
                 set_state("bio_clock_last", "")
@@ -4900,80 +5162,26 @@ class SelfBot:
             await self._notify(event, "ساعت بیو خاموش شد", is_manager)
 
     async def set_font_bio_clock(self, on, event, is_manager=False):
-        """Font bio clock: a new digit font every minute. Only works
-        while the bio clock itself is on; turning it off restores
-        plain digits. Edit 41 — linked like the clock and its font:
-        turning the bio font ON auto-turns the bio clock on first."""
+        """Font bio clock (Edit 41 linkage, like the name clock)."""
         if on and not bio_clock_is_on():
-            if not self.me:
-                self.me = await self.client.get_me()
+            await self._refresh_me()
             base = strip_bio_clock_prefix(await self._get_current_about())
             set_state("bio_clock_base", base)
             set_state("bio_clock_on", "1")
         set_state("font_bio_clock_on", "1" if on else "0")
-        await self.bio_tick()
+        await self.profile_clock_tick()
         await self._notify(
             event,
             "فونت ساعت بیو روشن شد" if on else "فونت ساعت بیو خاموش شد",
             is_manager,
         )
 
-    async def bio_tick(self):
-        """Once a minute: about = Tehran HH:MM + ' ' + base bio
-        (styled with a new font each minute while the font bio clock
-        is on). When the bio clock is OFF but a bio-clock bio is
-        still set (e.g. turned off from the mini app's control page,
-        which only flips the DB flag), restore the base bio here."""
-        if not self.client or not self.me:
-            return
-        if not bio_clock_is_on():
-            last = get_state("bio_clock_last", "")
-            if last:
-                base = get_state("bio_clock_base", "")
-                try:
-                    await self.client(UpdateProfileRequest(about=base))
-                    set_state("bio_clock_last", "")
-                except FloodWaitError as e:
-                    log("bio restore flood-wait:", e.seconds)
-                except Exception as e:
-                    log("bio restore failed:", e)
-            # Edit 41 — clear a stale bio-font flag (same linkage as
-            # the clock tick): a font without its clock must not stay on.
-            if font_bio_clock_is_on():
-                set_state("font_bio_clock_on", "0")
-            return
-        # Edit 41 — the base is None only when it was NEVER captured
-        # (turned on from the mini app, which only flips the flag):
-        # capture the current bio as the base now. A captured EMPTY
-        # base (the bio was empty at turn-on) is "" — NOT missing —
-        # so it must not re-read the current bio every minute: the
-        # current bio already carries the time, and re-reading it
-        # used to prepend a second time ('19:58 19:57').
-        base = get_state("bio_clock_base", None)
-        if base is None:
-            base = strip_bio_clock_prefix(await self._get_current_about())
-            set_state("bio_clock_base", base)
-        hhmm = tehran_hhmm()
-        if font_bio_clock_is_on():
-            tz = datetime.timezone(datetime.timedelta(seconds=TEHRAN_OFFSET))
-            minute = datetime.datetime.now(tz).minute
-            hhmm = style_clock_digits(hhmm, minute % len(CLOCK_FONTS))
-        want = (hhmm + " " + base).strip()
-        if get_state("bio_clock_last", "") == want:
-            return
-        try:
-            await self.client(UpdateProfileRequest(about=want))
-            set_state("bio_clock_last", want)
-        except FloodWaitError as e:
-            log("bio tick flood-wait:", e.seconds)
-        except Exception as e:
-            log("bio tick failed:", e)
-
     async def turn_off_all_features(self):
         """Edit 37 — turn off everything that is on (clock + bio
         clock + both fonts) and restore the name and bio, BEFORE a
         logout or on subscription expiry. One UpdateProfileRequest
         carries every field that needs restoring."""
+        await self._refresh_me()
         if not self.client or not self.me:
             set_state("clock_on", "0")
             set_state("font_clock_on", "0")
@@ -4995,6 +5203,7 @@ class SelfBot:
         set_state("bio_clock_on", "0")
         set_state("font_bio_clock_on", "0")
         set_state("bio_clock_last", "")
+        set_state("clock_last_name", "")
         if kwargs:
             try:
                 await self.client(UpdateProfileRequest(**kwargs))
@@ -5075,6 +5284,8 @@ class SelfBot:
         msg = event.message
         if msg is None or getattr(msg, "out", False):
             return
+        if not self_is_on():
+            return  # Edit 48 — off: no manager cmds/enemy/recent
         text = (msg.text or "").strip()
         sender_id = getattr(event, "sender_id", None)
         # 1) A manager's dot-prefixed command (e.g. ".پینگ") — the dot
@@ -5231,6 +5442,8 @@ class SelfBot:
 
     async def on_deleted(self, event):
         """A message was deleted in a chat — recover it from the cache."""
+        if not self_is_on():
+            return  # Edit 48 — off: recent recovery paused
         for mid in event.deleted_ids or []:
             # Channel/supergroup deletes carry the chat id; private
             # ones do not (chat_id is None) — resolve by message id.
@@ -5611,6 +5824,8 @@ class SelfBot:
         sent_count = 0
         try:
             for i in range(n):
+                if not self_is_on():
+                    break  # Edit 48 — turned off mid-spam: stop
                 if reply_to:
                     msg = await self.client.send_message(chat_id, body, reply_to=reply_to)
                 else:
@@ -5675,7 +5890,19 @@ class SelfBot:
         if not isinstance(payload, dict):
             payload = {}
         try:
-            if action == "spam_start":
+            if action == "self_status":
+                # Edit 48 — وضعیت سلف flipped in the panel: stop a
+                # running panel spam when turning off, and apply
+                # the profile clocks at once (restore base name/bio
+                # when off, resume the time when back on).
+                if not self_is_on() and self._panel_spam_stop is not None:
+                    self._panel_spam_stop.set()
+                await self.profile_clock_tick()
+            elif not self_is_on() and action not in (
+                    "panel_menu", "panel_home", "panel_close",
+                    "spam_stop"):
+                log("helper action %s ignored: self is off" % action)
+            elif action == "spam_start":
                 await self._exec_action_spam_start(payload, row)
             elif action == "spam_stop":
                 await self._exec_action_spam_stop(payload)
@@ -5777,6 +6004,9 @@ class SelfBot:
             keyboard=panel_running_keyboard())
         try:
             for i in range(count):
+                if not self_is_on():
+                    stopped = True
+                    break
                 if self._panel_spam_stop is not None \
                         and self._panel_spam_stop.is_set():
                     stopped = True

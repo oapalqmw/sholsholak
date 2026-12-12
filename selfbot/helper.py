@@ -128,6 +128,7 @@ _KNOWN_PAGES = (
     "home", "menu", "profile", "recent", "downloader", "spam", "enemy",
     "manager", "ping", "install", "download", "update", "sticker",
     "gif", "videonote", "save", "videolink", "specs", "id", "sethelper",
+    "selfstatus",
 )
 _TOGGLE_PAGES = {
     "clock_on": "profile", "font_clock_on": "profile",
@@ -143,7 +144,9 @@ MENU_TEXT = "<b>⚡ پنل باز شد</b>"
 
 # Edit 46 — the Mini App deep link (the مینی اپ home button). The
 # t.me link ONLY: the Railway domain must never appear anywhere.
-MINIAPP_URL = "https://t.me/teror6449bot?startapp"
+# Edit 48 — startapp=self: the mini app opens the SELF-ATTACKER
+# section directly (plain users land on the main page instead).
+MINIAPP_URL = "https://t.me/teror6449bot?startapp=self"
 # Telegram's caption limit for photo messages (the guide/specs
 # overflow past it as follow-up text messages).
 CAPTION_LIMIT = 1024
@@ -412,41 +415,42 @@ def url_btn(text, url, style=None):
     return b
 
 
-def main_menu_keyboard():
-    """The OPTIONS MENU (exact layout — Edit 44 order, Edit 46
-    colors + بازگشت row): پروفایل FIRST, راهنما second-to-last,
-    بازگشت (to the photo home) LAST. Styles — Ali's exact mapping
-    (Bot API 9.4 only): پروفایل primary; دانلودر/ریسنت + مشخصات +
-    دانلود/آپدیت success; اسپم/دشمن/پینگ/آیدی/نصب اتکرها/مدیر +
-    تبدیل به ویدیو مسیج/سیو + ست هلپر/تبدیل ویدیو به لینک + بازگشت
-    danger; ساخت استیکر/تبدیل به گیف + راهنما primary."""
+def _tok(data, token):
+    """Callback data with the panel-instance token appended
+    (Edit 48): hm:menu:<token> — so a tap on an OLD panel deletes
+    THAT panel, not whichever panel was summoned last."""
+    return data + (":" + token if token else "")
+
+
+def main_menu_keyboard(token=""):
+    """The OPTIONS MENU (Edit 44 order + Edit 48 colors/rows):
+    وضعیت سلف (danger) above راهنما (now success), بازگشت LAST.
+    Edit 48 colors — دشمن/اسپم/آیدی/مدیر/پینگ/نصب اتکرها primary,
+    راهنما success; everything else keeps its Edit 46 color."""
     return [
         [btn("پروفایل", "hm:profile", "primary")],
         [btn("دانلودر", "hm:downloader", "success"), btn("ریسنت", "hm:recent", "success")],
-        [btn("اسپم", "hm:spam", "danger"), btn("دشمن", "hm:enemy", "danger")],
-        [btn("پینگ", "hm:ping", "danger"), btn("مشخصات", "hm:specs", "success"), btn("آیدی", "hm:id", "danger")],
-        [btn("نصب اتکرها", "hm:install", "danger"), btn("مدیر", "hm:manager", "danger")],
+        [btn("اسپم", "hm:spam", "primary"), btn("دشمن", "hm:enemy", "primary")],
+        [btn("پینگ", "hm:ping", "primary"), btn("مشخصات", "hm:specs", "success"), btn("آیدی", "hm:id", "primary")],
+        [btn("نصب اتکرها", "hm:install", "primary"), btn("مدیر", "hm:manager", "primary")],
         [btn("دانلود", "hm:download", "success"), btn("آپدیت", "hm:update", "success")],
         [btn("ساخت استیکر", "hm:sticker", "primary"), btn("تبدیل به گیف", "hm:gif", "primary")],
         [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("سیو", "hm:save", "danger")],
         [btn("ست هلپر", "hm:sethelper", "danger"), btn("تبدیل ویدیو به لینک", "hm:videolink", "danger")],
-        [btn("راهنما", "hm:guide", "primary")],
-        [btn("بازگشت", "hm:home", "danger")],
+        [btn("وضعیت سلف", "hm:selfstatus", "danger")],
+        [btn("راهنما", "hm:guide", "success")],
+        [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
 
 
-def home_keyboard():
-    """Edit 46 — the PHOTO panel home: three glass buttons, one per
-    row. گزینه ها opens the options menu, مینی اپ opens the Mini
-    App, بستن پنل deletes the panel message. Edit 47 — مینی اپ is
-    a URL button (the t.me deep link ONLY, never the Railway
-    domain): the Edit 46 callback + answerCallbackQuery(url=...)
-    opened nothing in Ali's client, and the «شما دسترسی ندارید»
-    gate now lives in the mini app itself."""
+def home_keyboard(token=""):
+    """The PHOTO panel home: گزینه ها (success), مینی اپ (URL
+    button, primary — Edit 48 deep link into the self section),
+    بستن پنل (danger). گزینه ها/بستن پنل carry the panel token."""
     return [
-        [btn("گزینه ها", "hm:menu", "success")],
+        [btn("گزینه ها", _tok("hm:menu", token), "success")],
         [url_btn("مینی اپ", MINIAPP_URL, "primary")],
-        [btn("بستن پنل", "ha:close", "danger")],
+        [btn("بستن پنل", _tok("ha:close", token), "danger")],
     ]
 
 
@@ -547,10 +551,22 @@ def render_page(uid, page, state, extra=None, db_path=None):
     toggles = get_toggles(uid, path=db_path)
     back = back_keyboard()
     if page == "home":
-        # Edit 46 — the photo home (caption + the 3 glass buttons).
-        return MENU_TEXT, home_keyboard()
+        return MENU_TEXT, home_keyboard(
+            M.get_state("panel_pending_token", "", path=db_path))
     if page == "menu":
-        return MENU_TEXT, main_menu_keyboard()
+        return MENU_TEXT, main_menu_keyboard(
+            M.get_state("panel_pending_token", "", path=db_path))
+    if page == "selfstatus":
+        # Edit 48 — وضعیت سلف: the status + its toggle + بازگشت.
+        on = M.self_is_on(path=db_path)
+        text = ("<b>🔘 وضعیت سلف:</b>\n\nوضعیت فعلی: "
+                + ("روشن" if on else "خاموش"))
+        kb = [
+            [btn("وضعیت سلف: روشن" if on else "وضعیت سلف: خاموش",
+                 "ht:self_enabled", "success" if on else "danger")],
+            [btn("بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
     if page == "profile":
         text = ("<b>👤 پروفایل — ساعت و فونت:</b>\n\n"
                 "<code>ساعت روشن</code> / <code>ساعت خاموش</code>\n"
@@ -854,7 +870,23 @@ def _show_guide(token, uid, data, db_path=None, chat_id=None, message_id=None):
                       message_id=message_id)
 
 
-def _action_target(uid, chat_id, message_id, is_inline, db_path=None):
+def _panel_instance(uid, token, db_path=None):
+    """Edit 48 — the tapped panel's own identity from its token
+    (chat/message/kind recorded by the self at summon), or None
+    for old panels without a token."""
+    if not token:
+        return None
+    try:
+        data = json.loads(
+            M.get_state("panel_instances", "", path=db_path) or "{}")
+        inst = data.get(token)
+        return inst if isinstance(inst, dict) else None
+    except Exception:
+        return None
+
+
+def _action_target(uid, chat_id, message_id, is_inline, db_path=None,
+                   instance=None):
     """The payload target for a helper_actions row: the callback's
     own chat/message ids in message form, the recorded panel
     identity in inline form (an inline callback carries no chat
@@ -862,6 +894,14 @@ def _action_target(uid, chat_id, message_id, is_inline, db_path=None):
     ('' in message form — it is cleared on every message-form
     callback)."""
     state = M.get_panel_state(uid, path=db_path)
+    if instance and int(instance.get("chat_id") or 0):
+        # The TAPPED panel, even if a newer summon overwrote the
+        # recorded state since (the long-open-panel bug).
+        return {
+            "chat_id": int(instance.get("chat_id") or 0),
+            "message_id": int(instance.get("message_id") or 0),
+            "inline_message_id": str(state.get("inline_message_id") or ""),
+        }
     return {
         "chat_id": int(state.get("panel_chat_id") or 0) if is_inline else int(chat_id),
         "message_id": int(state.get("panel_message_id") or 0) if is_inline else int(message_id),
@@ -906,7 +946,8 @@ def handle_inline_query(uid, token, query, db_path=None):
             "input_message_content": {
                 "message_text": MENU_TEXT, "parse_mode": "HTML",
             },
-            "reply_markup": {"inline_keyboard": main_menu_keyboard()},
+            "reply_markup": {"inline_keyboard": main_menu_keyboard(
+                M.get_state("panel_pending_token", "", path=db_path))},
         }
         return bot_api(token, "answerInlineQuery", {
             "inline_query_id": qid, "cache_time": 0,
@@ -923,7 +964,8 @@ def handle_inline_query(uid, token, query, db_path=None):
             "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
             "caption": MENU_TEXT,
             "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": home_keyboard()},
+            "reply_markup": {"inline_keyboard": home_keyboard(
+                M.get_state("panel_pending_token", "", path=db_path))},
         }
     else:
         result = {
@@ -934,7 +976,8 @@ def handle_inline_query(uid, token, query, db_path=None):
             "input_message_content": {
                 "message_text": MENU_TEXT, "parse_mode": "HTML",
             },
-            "reply_markup": {"inline_keyboard": main_menu_keyboard()},
+            "reply_markup": {"inline_keyboard": main_menu_keyboard(
+                M.get_state("panel_pending_token", "", path=db_path))},
         }
     return bot_api(token, "answerInlineQuery", {
         "inline_query_id": qid, "cache_time": 0,
@@ -1109,7 +1152,27 @@ def handle_callback(uid, token, cb, db_path=None):
     else:
         M.set_panel_state(uid, path=db_path, panel_chat_id=chat_id,
                           panel_message_id=msg_id, inline_message_id="")
+    # Edit 48 — panel-instance token (hm:menu:<tok> / hm:home:<tok>
+    # / ha:close:<tok>): the tapped panel's own identity.
+    panel_token = ""
+    for _prefix in ("hm:menu:", "hm:home:", "ha:close:"):
+        if data.startswith(_prefix):
+            panel_token = data[len(_prefix):]
+            data = _prefix[:-1]
+            break
+    instance = _panel_instance(uid, panel_token, db_path=db_path)
     try:
+        # Edit 48 — وضعیت سلف OFF: panel navigation, the guide,
+        # the status toggle, close and the mini app still work;
+        # every feature page/action is refused with an alert.
+        if not M.self_is_on(path=db_path) and data not in (
+                "hm:menu", "hm:home", "hm:guide", "hm:selfstatus",
+                "ht:self_enabled", "ha:close", "ha:miniapp",
+                "hp:guide", "hp:menu"):
+            answer(token, cb_id,
+                   "سلف خاموشه — از وضعیت سلف روشنش کن", alert=True)
+            answered[0] = True
+            return True
         # Legacy (Edit 41) aliases.
         if data == "hp:guide" or data == "hp:menu":
             if data == "hp:menu":
@@ -1140,13 +1203,15 @@ def handle_callback(uid, token, cb, db_path=None):
             # at once so the spinner stops; the swap lands ~1s
             # later (the self polls the queue every 0.5s).
             if page in ("menu", "home"):
-                kind = (M.get_panel_state(uid, path=db_path)
+                kind = ((instance or {}).get("kind")
+                        or M.get_panel_state(uid, path=db_path)
                         .get("panel_kind") or "text")
                 if page == "menu" and kind == "photo":
                     _queue_panel_swap(
                         uid, "panel_menu",
                         _action_target(uid, chat_id, msg_id, is_inline,
-                                       db_path=db_path),
+                                       db_path=db_path,
+                                       instance=instance),
                         db_path=db_path)
                     M.set_panel_state(uid, path=db_path, page="menu",
                                       awaiting="")
@@ -1156,7 +1221,8 @@ def handle_callback(uid, token, cb, db_path=None):
                     _queue_panel_swap(
                         uid, "panel_home",
                         _action_target(uid, chat_id, msg_id, is_inline,
-                                       db_path=db_path),
+                                       db_path=db_path,
+                                       instance=instance),
                         db_path=db_path)
                     M.set_panel_state(uid, path=db_path, page="home",
                                       awaiting="")
@@ -1172,6 +1238,23 @@ def handle_callback(uid, token, cb, db_path=None):
 
         # Toggles: flip via the ONE set_toggle path, then re-render
         # the page the toggle belongs to, with the live ✓/✗ + style.
+        if data == "ht:self_enabled":
+            # Edit 48 — وضعیت سلف toggle: flip the persisted state,
+            # tell the self (stop spam / restore or resume the
+            # profile clocks), re-render the status page.
+            now_on = not M.self_is_on(path=db_path)
+            M.set_state("self_enabled", "1" if now_on else "0",
+                        path=db_path)
+            M.queue_helper_action(
+                uid, "self_status",
+                _action_target(uid, chat_id, msg_id, is_inline,
+                               db_path=db_path, instance=instance),
+                path=db_path)
+            M.set_panel_state(uid, path=db_path, page="selfstatus",
+                              awaiting="")
+            return finish_edit(show_page(
+                token, uid, "selfstatus", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
         if data.startswith("ht:"):
             key = data[3:]
             if key not in TOGGLE_KEYS:
@@ -1284,7 +1367,7 @@ def handle_callback(uid, token, cb, db_path=None):
                 _queue_panel_swap(
                     uid, "panel_close",
                     _action_target(uid, chat_id, msg_id, is_inline,
-                                   db_path=db_path),
+                                   db_path=db_path, instance=instance),
                     db_path=db_path)
             answer_ok()
             return True

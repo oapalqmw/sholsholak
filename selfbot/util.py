@@ -351,14 +351,22 @@ def parse_spam_command(text):
     return (True, fast, n, body)
 
 
-def seconds_until_next_minute(ts=None):
+def seconds_until_next_minute(ts=None, epsilon=0.0):
     """Seconds from ts until the next whole minute (minute boundaries
-    are the same in every timezone, so UTC is fine)."""
+    are the same in every timezone; Tehran's +3:30 offset is a whole
+    number of minutes, so its boundary is the UTC boundary too).
+    Edit 48 — `epsilon` is added AFTER the boundary: waking exactly
+    on it (or a hair early, which asyncio's monotonic sleep vs the
+    wall clock can do) made the tick read the PREVIOUS minute and
+    then sleep a whole minute, so the name/bio clock lagged a full
+    minute behind. The clock loop passes a small epsilon and
+    recomputes the delay from the wall clock every tick, so no
+    processing time ever accumulates as drift."""
     import time
 
     if ts is None:
         ts = time.time()
-    return 60.0 - (ts % 60.0)
+    return 60.0 - (ts % 60.0) + float(epsilon or 0.0)
 
 
 # ---- Edit 31: clock fonts (10 digit styles, cycled every minute) ----
