@@ -919,7 +919,27 @@
   // ?startapp=self: owner/active subscribers land straight in
   // بخش سلف اتکر; a plain user lands on the MAIN PAGE (the Edit 47
   // «شما دسترسی ندارید» screen is gone).
-  var startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) ? String(tg.initDataUnsafe.start_param) : "";
+  // Edit 49 — read the start param from EVERY place Telegram may
+  // put it: initDataUnsafe.start_param, the raw initData string
+  // (start_param=...), the URL hash (tgWebAppStartParam=...) and
+  // the query string. Edit 48 read only initDataUnsafe and Ali
+  // still landed on the main page — one missing field must not
+  // lose the deep link.
+  function readStartParam(){
+    try {
+      if (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param)
+        return String(tg.initDataUnsafe.start_param);
+    } catch (e) {}
+    var sources = [initData || "",
+                   (window.location && window.location.hash) || "",
+                   (window.location && window.location.search) || ""];
+    for (var i = 0; i < sources.length; i++) {
+      var m = /(?:^|[?&#])(?:start_param|tgWebAppStartParam|startapp)=([^&#]*)/.exec(sources[i]);
+      if (m) { try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; } }
+    }
+    return "";
+  }
+  var startParam = readStartParam();
   var meData = null; // full user object from the server (photo + names)
 
   /* ---------- i18n + appearance settings (Edit 17) ---------- */
@@ -3624,9 +3644,15 @@
     renderCommands();
     renderProfile();
     var started = Date.now();
+    var navDecided = startParam !== "self";
     function reveal(){
+      // Edit 49 — with ?startapp=self the loader stays until the
+      // self-section navigation has been decided (api "me"
+      // answered), so the main page never flashes first; hard cap
+      // 15s so a hung request cannot trap the user on the loader.
       var wait = Math.max(0, 10000 - (Date.now() - started));
       setTimeout(function(){
+        if (!navDecided && Date.now() - started < 15000) { reveal(); return; }
         $("loader").classList.add("hide");
         $("app").classList.add("show");
       }, wait);
@@ -3660,6 +3686,7 @@
           if (startParam === "self" && (selfAllowed || myRole !== "user")) {
             if (selfActive) openSelfPage(); else openSelfLogin();
           }
+          navDecided = true;
           loadStats();
           api("get_settings").then(function(sres){
             if (sres && sres.ok && sres.settings) {
@@ -3672,6 +3699,7 @@
             }
           }).catch(function(){});
         } else {
+          navDecided = true;
           // Show the real server error instead of silently locking
           // everything as "user" — the user must see WHY access failed.
           var err = (res && res.error) || t("auth_failed");
@@ -3681,6 +3709,7 @@
         renderRole();
         reveal();
       }).catch(function(){
+        navDecided = true;
         toast("❌ " + t("server_conn_err"), true);
         $("profileSub").textContent = "⚠️ " + t("server_conn_sub");
         renderRole();
