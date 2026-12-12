@@ -539,6 +539,95 @@ def parse_downloader_command(text):
     return (False, None)
 
 
+# ---- Edit 50: حذف (delete own messages) + پیوی (PV guard) ----
+DELETE_MAX = 1000  # the most own messages one حذف run may delete.
+
+
+def parse_delete_command(text):
+    """'حذف' -> (True, None) — the REPLY form (delete the command +
+    the replied message; without a reply it stays silent).
+    'حذف <n>' -> (True, n) with n in 1..1000 (Persian/Arabic digits
+    fine). 'حذف دشمن' / 'حذف مدیر' / 'حذف سکوت' are NOT this command
+    (their own parsers run first in parse_command); anything else
+    after حذف ('حذف کردی؟') is not a command at all."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "حذف":
+        return (True, None)
+    m = re.match(r"^حذف\s+(\d+)$", t.translate(_PANEL_DIGITS))
+    if not m:
+        return (False, None)
+    n = int(m.group(1))
+    if n < 1 or n > DELETE_MAX:
+        return (False, None)
+    return (True, n)
+
+
+def parse_pv_command(text):
+    """The پیوی (PV guard) typed commands, exact match only:
+    'قفل پیوی روشن/خاموش' -> (True, ('lock', on));
+    'پیوی بلاک روشن/خاموش' -> (True, ('block', on));
+    'سکوت' -> (True, ('mute', None)) — mute that user (reply or
+    inside their PV); 'حذف سکوت' -> (True, ('unmute', None));
+    'بن پیوی' -> (True, ('ban', None)) — block that user."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    table = {
+        "قفل پیوی روشن": ("lock", True),
+        "قفل پیوی خاموش": ("lock", False),
+        "پیوی بلاک روشن": ("block", True),
+        "پیوی بلاک خاموش": ("block", False),
+        "سکوت": ("mute", None),
+        "حذف سکوت": ("unmute", None),
+        "بن پیوی": ("ban", None),
+    }
+    if t in table:
+        return (True, table[t])
+    return (False, None)
+
+
+# ---- Edit 50: clock font selection (پروفایل font pickers) ----
+# The user picks 1..10 of the CLOCK_FONTS; the clock rotates through
+# the SELECTED set, switching every minute (one selected = always
+# that font). No selection stored = the legacy behaviour (rotate
+# through all 10), so old accounts see no change until they pick.
+def parse_font_selection(raw):
+    """'0,3,7' -> [0, 3, 7] (sorted, unique, 0..9 only).
+    Empty/garbage -> [] (= no selection, legacy rotation)."""
+    out = []
+    for part in str(raw or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            i = int(part)
+        except ValueError:
+            continue
+        if 0 <= i < len(CLOCK_FONTS) and i not in out:
+            out.append(i)
+    return sorted(out)
+
+
+def font_index_for_minute(selected, minute):
+    """Which CLOCK_FONTS index minute `minute` uses: rotate through
+    the selected set (selected[minute % len]); no selection = the
+    legacy minute % 10 rotation."""
+    sel = [i for i in (selected or []) if 0 <= int(i) < len(CLOCK_FONTS)]
+    if not sel:
+        return int(minute) % len(CLOCK_FONTS)
+    return sel[int(minute) % len(sel)]
+
+
+def clock_font_label(index):
+    """The picker button label for font `index` (0-based): its
+    1-based NUMBER rendered in that font ('1' plain, '𝟐' math bold,
+    '₁₀' subscript...), so the user sees the style before picking."""
+    i = int(index) % len(CLOCK_FONTS)
+    return style_clock_digits(str(i + 1), i)
+
+
 # Instagram + TikTok + YouTube Shorts links (the downloader,
 # command 15 — only these). Edit 35 — vt.tiktok.com (the short
 # share link, e.g. the one the TikTok app copies) was missing, so
@@ -792,6 +881,16 @@ def parse_command(text):
     ok, _none = parse_video_link_command(t)
     if ok:
         return ("video_link", None)
+    # Edit 50 — پیوی guard + حذف. These run AFTER enemy/manager/save
+    # so «حذف دشمن» / «حذف مدیر» keep their own meaning; «حذف سکوت»
+    # (unmute) is claimed by the PV parser before bare حذف sees it.
+    # Owner-only (not in MANAGER_COMMANDS), unnumbered like سرگرمی.
+    ok, pv = parse_pv_command(t)
+    if ok:
+        return ("pv", pv)
+    ok, n = parse_delete_command(t)
+    if ok:
+        return ("delete", n)
     # Edit 49 — سرگرمی: exact match only («تاس بنداز» is not a
     # command). NOT one of the numbered 21 commands.
     if t in FUN_COMMANDS:
@@ -808,6 +907,11 @@ FUN_COMMANDS = {
     "بولینگ": "🎳",
 }
 FUN_EMOJIS = ["🎲", "⚽", "🎯", "🎳"]
+# Edit 50 — سرگرمی cheat: the BEST value Telegram can roll for each
+# emoji (Bot API dice values: 🎲/🎯/🎳 roll 1..6, ⚽ rolls 1..5).
+# 6 = dice six / dart bullseye / bowling strike; 5 = football goal
+# (the top value). The self re-rolls until the best value lands.
+FUN_BEST = {"🎲": 6, "🎯": 6, "⚽": 5, "🎳": 6}
 
 
 # Commands a self-bot manager (مدیر) may use (dot-prefixed):

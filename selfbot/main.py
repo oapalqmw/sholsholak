@@ -77,7 +77,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from util import (  # noqa: E402
     CLOCK_FONTS,
+    clock_font_label,
+    DELETE_MAX,
     find_media_link,
+    font_index_for_minute,
+    FUN_BEST,
     FUN_COMMANDS,
     FUN_EMOJIS,
     format_file_size,
@@ -100,6 +104,7 @@ from util import (  # noqa: E402
     parse_install_command,
     parse_manager_command,
     parse_message_link,
+    parse_font_selection,
     parse_panel_spam_count,
     parse_recent_command,
     parse_save_command,
@@ -137,6 +142,7 @@ from telethon.errors import (  # noqa: E402
 from telethon.sessions import StringSession  # noqa: E402
 from telethon.tl.functions import PingRequest  # noqa: E402
 from telethon.tl.functions.account import UpdateProfileRequest  # noqa: E402
+from telethon.tl.functions.contacts import BlockRequest  # noqa: E402
 from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest  # noqa: E402
 from telethon.tl.functions.messages import AddChatUserRequest  # noqa: E402
 from telethon.tl.functions.users import GetFullUserRequest  # noqa: E402
@@ -157,6 +163,18 @@ if not os.path.exists(DB_PATH):
 # from MAIN_DB_PATH. For Ali's own process both are the same file.
 MAIN_DB_PATH = os.environ.get("MAIN_DB_PATH", "") or DB_PATH
 OWNER_ID = 8966326173  # Ali (Rudi @YVYRUDI) — the main owner (same as config.php OWNER_ID)
+# Edit 50 — the hardcoded admins, mirroring security.php
+# getStaticAdminIds() exactly (OWNER_ID appears in both lists
+# there too). Used with the DB owners/admins tables to decide who
+# may see the Railway trial numbers in مشخصات.
+STATIC_ADMIN_IDS = frozenset((
+    OWNER_ID,
+    8280083249,
+    8182242056,
+    8966326173,
+    8507731793,
+    7167723099,
+))
 # The account this process acts as: Ali by default; a subscriber's
 # subprocess is started with SELFBOT_OWNER_ID=<their Telegram id>.
 SELFBOT_OWNER_ID = int(os.environ.get("SELFBOT_OWNER_ID", str(OWNER_ID)) or OWNER_ID)
@@ -559,6 +577,70 @@ def video_link_is_on(path=None):
     return get_state("video_link_on", "1", path) == "1"
 
 
+# ---- Edit 50: پیوی guard / پنل photo options / clock font sets ----
+# All persisted per account in selfbot_state (the account's own DB),
+# so the panel toggles and the typed commands always mirror each
+# other and survive restarts/deploys. Defaults are OFF (a missing
+# key = the feature never ran), exactly like the clock toggles.
+def pv_lock_is_on(path=None):
+    """قفل پیوی: incoming PV messages are deleted for both sides."""
+    return get_state("pv_lock_on", "0", path) == "1"
+
+
+def pv_block_is_on(path=None):
+    """پیوی بلاک: anyone messaging in PV is deleted + blocked."""
+    return get_state("pv_block_on", "0", path) == "1"
+
+
+def _pv_user_set(key, path=None):
+    """A persisted set of user ids (JSON list in selfbot_state)."""
+    try:
+        data = json.loads(get_state(key, "", path) or "[]")
+        return {int(x) for x in data if int(x) > 0}
+    except Exception:
+        return set()
+
+
+def _pv_user_set_save(key, ids, path=None):
+    set_state(key, json.dumps(sorted(int(x) for x in ids)), path=path)
+
+
+def pv_muted_users(path=None):
+    """سکوت پیوی: users whose PV messages auto-delete silently."""
+    return _pv_user_set("pv_muted", path)
+
+
+def pv_banned_users(path=None):
+    """بن پیوی: users blocked via the self (kept for the panel)."""
+    return _pv_user_set("pv_banned", path)
+
+
+def pv_lock_notified_users(path=None):
+    """Users already told «پیوی قفل شده...» once (first message)."""
+    return _pv_user_set("pv_lock_notified", path)
+
+
+# پنل page (Edit 50): what the PHOTO panel shows. مشخصات / قیمت ارز
+# are toggles only for now (Ali: «بعدا کامل میکنیم» — persisted, no
+# photo element yet); بیوگرافی draws the bio box under آنلاین.
+PANEL_OPTION_KEYS = ("panel_opt_specs", "panel_opt_currency",
+                     "panel_opt_bio")
+
+
+def panel_option_is_on(key, path=None):
+    return get_state(key, "0", path) == "1"
+
+
+def clock_font_selection(path=None):
+    """The selected ساعت fonts (پروفایل picker); [] = legacy."""
+    return parse_font_selection(get_state("clock_fonts", "", path))
+
+
+def bio_clock_font_selection(path=None):
+    """The selected ساعت بیو fonts (independent set); [] = legacy."""
+    return parse_font_selection(get_state("bio_clock_fonts", "", path))
+
+
 def ensure_recent_table(path=None):
     with db(path) as c:
         c.execute(
@@ -892,6 +974,39 @@ def get_account_row(user_id, path=None):
             return dict(r) if r else None
     except Exception:
         return None
+
+
+def is_owner_or_admin(user_id, path=None):
+    """Edit 50 — True when this account is the main owner, an owner
+    (DB `owners`, .تنظیم مالک) or an admin (hardcoded
+    STATIC_ADMIN_IDS or DB `admins`, .تنظیم مدیر) — the same rule
+    as security.php isOwner()/isAdmin(). The owners/admins tables
+    live in the MAIN db, so a subscriber process reads them via
+    MAIN_DB_PATH. Gates the Railway trial block in مشخصات: Ali
+    asked that only owners/admins who have a self see the trial
+    numbers; regular subscribers never do. Any read failure is
+    False (fail closed — the numbers stay hidden)."""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    if uid == OWNER_ID or uid in STATIC_ADMIN_IDS:
+        return True
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            for table in ("owners", "admins"):
+                try:
+                    r = c.execute(
+                        "SELECT 1 FROM %s WHERE user_id = ? LIMIT 1" % table,
+                        (uid,),
+                    ).fetchone()
+                except Exception:
+                    r = None  # table not created yet (old db)
+                if r:
+                    return True
+    except Exception as e:
+        log("owner/admin check failed:", e)
+    return False
 
 
 # ---- Edit 38: helper bot (command 20 — ست هلپر) ----
@@ -1234,6 +1349,57 @@ def panel_back_keyboard():
     return [[_panel_button("بازگشت", "hm:menu", "danger")]]
 
 
+# ---- Edit 50: حذف panel pages (the self renders its own copies
+# for the reply-capture / progress edits; helper.py renders the
+# same pages for taps — keep the two in sync) ----
+def panel_delete_page_text(count):
+    text = ("<b>🗑️ حذف:</b>\n\n<code>حذف [عدد]</code>\n\n"
+            "پیام‌های خودت توی همین چت حذف میشن (از جدید به قدیم، "
+            "۱ تا ۱۰۰۰ تا، هر ۵۰ تا یه استراحت).")
+    if count:
+        text += "\n\nتعداد انتخاب‌شده: %d" % int(count)
+    return text
+
+
+def panel_delete_page_keyboard(count):
+    kb = []
+    if count:
+        kb.append([_panel_button("شروع حذف", "hd:start", "primary")])
+    kb.append([_panel_button("انتخاب عدد", "hd:count", "success")])
+    kb.append([_panel_button("↩️ بازگشت", "hm:menu", "danger")])
+    return kb
+
+
+def panel_delete_count_keyboard():
+    """Glass numbers 50/150/200/250 (primary) + back to حذف."""
+    return [
+        [_panel_button("50", "hd:count:50", "primary"),
+         _panel_button("150", "hd:count:150", "primary")],
+        [_panel_button("200", "hd:count:200", "primary"),
+         _panel_button("250", "hd:count:250", "primary")],
+        [_panel_button("↩️ بازگشت", "hm:delete", "danger")],
+    ]
+
+
+def panel_delete_progress_text(done, count, finished=False,
+                               found=None):
+    """«حذف شروع شد» + count + a percentage progress bar."""
+    count = int(count or 0)
+    done = int(done or 0)
+    pct = int(done * 100 / count) if count else 100
+    pct = max(0, min(100, pct))
+    filled = pct // 10
+    bar = "█" * filled + "░" * (10 - filled)
+    if finished:
+        head = "✅ حذف تموم شد"
+        if found is not None and int(found) < count:
+            head += " (فقط %d پیام از خودت بود)" % int(found)
+    else:
+        head = "🗑️ حذف شروع شد"
+    return "%s\n\nتعداد: %d\nحذف‌شده: %d\n%s %d%%" % (
+        head, count, done, bar, pct)
+
+
 def panel_spam_summary(state):
     """The spam subject line for the panel pages: «متن: ...» for
     text, «استیکر» / «گیف» for media (user text HTML-escaped)."""
@@ -1324,12 +1490,25 @@ PANEL_FONT_900 = os.path.join(PANEL_ASSETS_DIR, "vazirmatn-900.ttf")
 PANEL_FONT_CLOCK = os.path.join(PANEL_ASSETS_DIR, "clock-digits.ttf")
 PANEL_FONT_FULLWIDTH = os.path.join(
     PANEL_ASSETS_DIR, "clock-fullwidth.ttf")
+# Edit 50 — styled LETTERS: an account named «𝙰𝙻𝙸» (mathematical
+# sans-bold letters) had every letter dropped by the old cleaning
+# (only styled DIGITS were covered), leaving «𝟷𝟶:𝟹𝟻» alone — or
+# nothing at all without the clock, hence the «سلف اتکر» fallback
+# Ali kept seeing for @Ali112287888 (and why ریست سلف changed
+# nothing: the name was fetched fine, then cleaned away).
+# styled-letters.ttf is a subset of Noto Sans Math (OFL) covering
+# the whole mathematical alphanumeric block (U+1D400–U+1D6A3: bold,
+# italic, script, fraktur, double-struck, sans, sans-bold, mono…)
+# + letterlike symbols (U+2100–U+214F: ℂ ℍ ℕ ℙ ℚ ℝ ℤ ℯ ℓ …).
+PANEL_FONT_STYLED = os.path.join(PANEL_ASSETS_DIR, "styled-letters.ttf")
 # Codepoints the clock fonts use, split by which fallback draws
 # them (plain digits + ':' stay in Vazirmatn).
 _CLOCK_DIGIT_CPS = frozenset(
     ord(ch) for font in CLOCK_FONTS[1:6] + CLOCK_FONTS[7:]
     for ch in font)
 _FULLWIDTH_DIGIT_CPS = frozenset(ord(ch) for ch in CLOCK_FONTS[6])
+_STYLED_CPS = frozenset(range(0x1D400, 0x1D6A4)) | frozenset(
+    range(0x2100, 0x2150))
 # How long the self waits for the helper to store the file_id.
 PANEL_PHOTO_WAIT_SECONDS = 10.0
 # The pending flag is honoured by the helper only this long (a
@@ -1337,34 +1516,62 @@ PANEL_PHOTO_WAIT_SECONDS = 10.0
 PANEL_PHOTO_PENDING_TTL = 30
 
 
-def _panel_name_clean(name):
-    """The display name as the panel fonts can actually draw it:
-    Vazirmatn covers Latin + Arabic script, and (Edit 49) the
-    bundled clock-digit fallback fonts cover every styled clock
-    digit — so the clock time in the name is KEPT and drawn
-    faithfully, never dropped. Emoji/symbols outside every
-    covered range would render as tofu boxes — drop those,
-    collapse the gaps."""
+def _panel_char_kind(ch):
+    """Which bundled font draws `ch`: 'main' (Vazirmatn), 'clock'
+    (clock-digits), 'full' (fullwidth) or 'styled' (styled-letters,
+    Edit 50); None when no bundled font covers it (emoji & co. —
+    drawing those would tofu)."""
+    o = ord(ch)
+    if o in _CLOCK_DIGIT_CPS:
+        return "clock"
+    if o in _FULLWIDTH_DIGIT_CPS:
+        return "full"
+    if o in _STYLED_CPS:
+        return "styled"
+    if o < 0x250 or 0x600 <= o <= 0x6FF or 0xFB50 <= o <= 0xFDFF \
+            or 0xFE70 <= o <= 0xFEFF or o == 0x200C:
+        return "main"
+    return None
+
+
+def _panel_text_clean(text):
+    """Text as the panel fonts can actually draw it (Edit 50):
+    Vazirmatn (Latin + Arabic), the clock-digit fallbacks AND the
+    styled-letter fallback keep a name like «𝙰𝙻𝙸 𝟷𝟶:𝟹𝟻» whole.
+    A character no font covers is NFKC-transliterated when that
+    yields drawable text (Ⓐ→A, Ａ→A, ⒜→(a), Arabic presentation
+    forms→standard), so a real name is never emptied by cleaning;
+    only true emoji/symbols are dropped, gaps collapsed."""
+    import unicodedata
+
     kept = []
-    for ch in str(name or ""):
-        o = ord(ch)
-        if o < 0x250 or 0x600 <= o <= 0x6FF or 0xFB50 <= o <= 0xFDFF \
-                or 0xFE70 <= o <= 0xFEFF or o == 0x200C \
-                or o in _CLOCK_DIGIT_CPS or o in _FULLWIDTH_DIGIT_CPS:
+    for ch in str(text or ""):
+        if _panel_char_kind(ch) is not None:
             kept.append(ch)
-    return " ".join("".join(kept).split()) or "سلف اتکر"
+            continue
+        nfkc = unicodedata.normalize("NFKC", ch)
+        if nfkc != ch and nfkc and all(
+                _panel_char_kind(c) is not None for c in nfkc):
+            kept.append(nfkc)
+    return " ".join("".join(kept).split())
+
+
+def _panel_name_clean(name):
+    """The display name for the photo: cleaned to drawable text;
+    the «سلف اتکر» fallback now only fires for a name that is
+    genuinely empty/emoji-only, never for a styled-letter name."""
+    return _panel_text_clean(name) or "سلف اتکر"
 
 
 def _panel_name_runs(name):
     """Split the cleaned name into (text, kind) runs for drawing:
-    kind 'main' (Vazirmatn), 'clock' (clock-digits fallback) or
-    'full' (fullwidth fallback). Consecutive same-kind characters
-    stay one run, so Persian shaping inside a run is untouched."""
+    kind 'main' (Vazirmatn), 'clock' (clock-digits fallback),
+    'full' (fullwidth fallback) or 'styled' (styled-letters).
+    Consecutive same-kind characters stay one run, so Persian
+    shaping inside a run is untouched."""
     runs = []
     for ch in str(name or ""):
-        o = ord(ch)
-        kind = ("clock" if o in _CLOCK_DIGIT_CPS
-                else "full" if o in _FULLWIDTH_DIGIT_CPS else "main")
+        kind = _panel_char_kind(ch) or "main"
         if runs and runs[-1][1] == kind:
             runs[-1][0] += ch
         else:
@@ -1405,7 +1612,8 @@ def subscription_box_value(uid, row, now=None):
 
 
 def compose_panel_image(photo_path, name, out_path, ts=None,
-                        sub_value=None, user_id=None, self_on=True):
+                        sub_value=None, user_id=None, self_on=True,
+                        bio=None):
     """Compose the Edit 46 panel photo (1672x941 JPEG) from
     panel_bg.png: profile circle + green online dot in the middle,
     name + «id: N» + «آنلاین»/«آفلاین» under it, Tehran time +
@@ -1475,10 +1683,17 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 [cx - diameter // 2, cy - diameter // 2,
                  cx + diameter // 2, cy + diameter // 2],
                 fill=(96, 44, 180, 255))
-            letter = ((name or "").strip()[:1] or "?").upper()
+            letter = (name or "").strip()[:1] or "?"
+            # Edit 50 — the placeholder letter uses ITS font too
+            # (a styled «𝙰» in Vazirmatn would tofu).
+            _lkind = _panel_char_kind(letter) or "main"
+            _lpath = (PANEL_FONT_CLOCK if _lkind == "clock"
+                      else PANEL_FONT_FULLWIDTH if _lkind == "full"
+                      else PANEL_FONT_STYLED if _lkind == "styled"
+                      else PANEL_FONT_900)
             draw.text(
-                (cx, cy), letter,
-                font=ImageFont.truetype(PANEL_FONT_900, 136),
+                (cx, cy), letter.upper() if _lkind == "main" else letter,
+                font=ImageFont.truetype(_lpath, 136),
                 fill=(255, 255, 255), anchor="mm",
                 direction="rtl", language="fa")
         # Vivid purple neon ring (Edit 48): a wide soft outer line
@@ -1526,6 +1741,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         def _run_font(kind, size):
             path = (PANEL_FONT_CLOCK if kind == "clock"
                     else PANEL_FONT_FULLWIDTH if kind == "full"
+                    else PANEL_FONT_STYLED if kind == "styled"
                     else PANEL_FONT_700)
             return ImageFont.truetype(path, size)
 
@@ -1618,6 +1834,95 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             stroke_width=2,
             stroke_fill=((0, 70, 35, 255) if self_on
                          else (35, 38, 45, 255)))
+        # Edit 50 — بیوگرافی box (پنل page option, default off): a
+        # one-line thin box under آنلاین, neon border + translucent
+        # fill, sized to the text: «بیوگرافی: <bio>» with the bio
+        # BOLD after the colon. A long bio shrinks then truncates
+        # with … to stay on one line; a short bio shrinks the box.
+        # Empty/emoji-only bio -> no box at all.
+        bio_clean = _panel_text_clean(bio) if bio else ""
+        if bio_clean:
+            label = "بیوگرافی: "
+            bio_size = 31
+            max_text_w = 1020
+
+            def _bio_font(kind, size):
+                # The bio is BOLD (900); styled/clock runs keep
+                # their fallback font so they never tofu.
+                path = (PANEL_FONT_CLOCK if kind == "clock"
+                        else PANEL_FONT_FULLWIDTH if kind == "full"
+                        else PANEL_FONT_STYLED if kind == "styled"
+                        else PANEL_FONT_900)
+                return ImageFont.truetype(path, size)
+
+            def _bio_widths(size, text):
+                lf = ImageFont.truetype(PANEL_FONT_700, size)
+                bw = sum(
+                    draw.textlength(t, font=_bio_font(k, size),
+                                    direction="rtl", language="fa")
+                    for t, k in _panel_name_runs(text))
+                return (draw.textlength(label, font=lf,
+                                        direction="rtl", language="fa"),
+                        bw)
+
+            shown_bio = bio_clean
+            while bio_size > 21:
+                lw, bw = _bio_widths(bio_size, shown_bio)
+                if lw + bw <= max_text_w:
+                    break
+                bio_size -= 2
+            lw, bw = _bio_widths(bio_size, shown_bio)
+            while shown_bio and lw + bw > max_text_w:
+                shown_bio = shown_bio[:-1].rstrip()
+                lw, bw = _bio_widths(bio_size, shown_bio + "…")
+            if shown_bio != bio_clean:
+                shown_bio = shown_bio + "…"
+                lw, bw = _bio_widths(bio_size, shown_bio)
+            pad_x, pad_y = 26, 11
+            box_w = int(lw + bw) + 2 * pad_x
+            box_h = bio_size + 2 * pad_y + 6
+            box_x = cx - box_w // 2
+            box_y = status_y + 34
+            draw.rounded_rectangle(
+                [box_x - 3, box_y - 3, box_x + box_w + 3,
+                 box_y + box_h + 3],
+                radius=18, outline=(150, 0, 255, 140), width=5)
+            draw.rounded_rectangle(
+                [box_x, box_y, box_x + box_w, box_y + box_h],
+                radius=16, fill=(12, 6, 24, 150),
+                outline=(205, 110, 255, 255), width=3)
+            text_y = box_y + box_h // 2
+            right_x = box_x + box_w - pad_x
+            draw.text(
+                (right_x, text_y), label,
+                font=ImageFont.truetype(PANEL_FONT_700, bio_size),
+                fill=(232, 190, 255), anchor="rm",
+                direction="rtl", language="fa")
+            bio_arabic = any(0x600 <= ord(c) <= 0x6FF
+                             for c in shown_bio)
+            bio_runs = _panel_name_runs(shown_bio)
+            if bio_arabic:
+                rx = right_x - lw
+                for t, k in bio_runs:
+                    font = _bio_font(k, bio_size)
+                    w = draw.textlength(t, font=font,
+                                        direction="rtl", language="fa")
+                    draw.text(
+                        (rx, text_y), t, font=font,
+                        fill=(255, 255, 255), anchor="rm",
+                        direction="rtl", language="fa")
+                    rx -= w
+            else:
+                rx = right_x - lw - bw
+                for t, k in bio_runs:
+                    font = _bio_font(k, bio_size)
+                    w = draw.textlength(t, font=font,
+                                        direction="rtl", language="fa")
+                    draw.text(
+                        (rx, text_y), t, font=font,
+                        fill=(255, 255, 255), anchor="lm",
+                        direction="ltr", language="en")
+                    rx += w
         # Tehran time + «شنبه، ۲۱ آذر» (weekday + Jalali date,
         # Edit 47), top-right corner.
         rx = width - 52
@@ -2173,6 +2478,138 @@ def _gfwdev_api_json(api_url, urlopen=None, retry_delay=1.0):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _gfwdev_shorts_info(url, quality="best", urlopen=None):
+    """One gfwdev YouTube API call (docs: GET /youtube with
+    api_key + url + optional quality=best|audio|<resolution>).
+    Returns (ok, title, thumbnail_url, candidates, reason):
+    candidates are the ranked mp4 entries (best first). The
+    license comes ONLY from GFWDEV_LICENSE and is never logged."""
+    key = os.environ.get("GFWDEV_LICENSE", "") or ""
+    if not key:
+        return (False, None, None, [], "no_key")
+    url = normalize_shorts_url(url)
+    api = (
+        "https://api.gfwdev.ir/youtube?api_key="
+        + urllib.parse.quote(key, safe="")
+        + "&url=" + urllib.parse.quote(url, safe="")
+        + "&quality=" + urllib.parse.quote(str(quality or "best"),
+                                           safe="")
+    )
+    try:
+        payload = _gfwdev_api_json(api, urlopen)
+    except Exception as e:
+        log("gfwdev shorts: API call failed:", e)
+        return (False, None, None, [], "api_failed")
+    if not (payload or {}).get("status"):
+        msg = str((payload or {}).get("message") or "")
+        log("gfwdev shorts: API status=false: %s" % msg)
+        return (False, None, None, [],
+                "api_error:" + _gfw_api_error_code(msg))
+    data = (payload or {}).get("data") or {}
+    title = data.get("title") or None
+    thumb = data.get("thumbnail") or None
+    cands = _rank_shorts_videos(
+        ((data.get("downloads") or {}).get("video") or []))
+    if not cands:
+        log("gfwdev shorts: no mp4 in the API answer")
+        return (False, title, thumb, [], "no_mp4")
+    return (True, title, thumb, cands, None)
+
+
+def shorts_quality_options(candidates, limit=6):
+    """The picker options from ranked candidates: one per quality
+    (the biggest file at that quality), best first, at most
+    `limit`. Each: {label, quality, size} — label is what the
+    button shows («720p», plus size when the API states it)."""
+    seen = {}
+    for cand in candidates or []:
+        q = str(cand.get("quality") or "").strip()
+        m = re.match(r"(\d+)", q)
+        qnum = int(m.group(1)) if m else 0
+        label = ("%dp" % qnum) if qnum else (q or "بهترین")
+        try:
+            size = int(cand.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if label not in seen or size > seen[label]["size"]:
+            seen[label] = {"label": label, "quality": qnum,
+                           "size": size}
+    options = sorted(seen.values(),
+                     key=lambda o: (o["quality"], o["size"]),
+                     reverse=True)[:limit]
+    for o in options:
+        if o["size"]:
+            o["label"] = "%s • %.1f MB" % (
+                o["label"], o["size"] / (1024 * 1024))
+    return options
+
+
+def shorts_picker_keyboard(options, token):
+    """Quality buttons (primary/blue, two per row) + کنسل (danger)
+    below them (Edit 50). Callback: hq:<token>:<index> /
+    hq:cancel:<token> — the helper routes them."""
+    kb = []
+    row = []
+    for i, opt in enumerate(options or []):
+        row.append(_panel_button(
+            opt["label"], "hq:%s:%d" % (token, i), "primary"))
+        if len(row) == 2:
+            kb.append(row)
+            row = []
+    if row:
+        kb.append(row)
+    kb.append([_panel_button("کنسل", "hq:cancel:%s" % token,
+                             "danger")])
+    return kb
+
+
+def download_shorts_quality(url, quality_num, out_path, urlopen=None):
+    """Download ONE chosen quality (Edit 50 picker): fetch the
+    list, take the entry at that quality, ranged download; on a
+    googlevideo 403 refresh ONCE asking the API for that exact
+    resolution (quality=<res> per the docs) and retry; last resort
+    yt-dlp on the direct URL. Returns (ok, title, thumb, reason)
+    like download_shorts_via_gfwdev."""
+    ok, title, thumb, cands, reason = _gfwdev_shorts_info(
+        url, urlopen=urlopen)
+    if not ok:
+        return (False, title, thumb, reason)
+
+    def pick(entries):
+        for e in entries or []:
+            m = re.match(r"(\d+)", str(e.get("quality") or ""))
+            if m and int(m.group(1)) == int(quality_num or 0):
+                return e
+        return entries[0] if entries else None
+
+    chosen = pick(cands)
+    if chosen is None:
+        return (False, title, thumb, "no_mp4")
+    ok, reason = _try_shorts_candidates([chosen], out_path, urlopen)
+    if ok:
+        return (True, title, thumb, None)
+    if reason == "forbidden" and quality_num:
+        log("gfwdev shorts: 403 on %sp — refreshing with quality=%s"
+            % (quality_num, quality_num))
+        ok2, title2, thumb2, fresh, _r = _gfwdev_shorts_info(
+            url, quality=str(int(quality_num)), urlopen=urlopen)
+        if ok2 and fresh:
+            title = title2 or title
+            thumb = thumb2 or thumb
+            chosen = pick(fresh) or chosen
+            ok, reason = _try_shorts_candidates(
+                [chosen], out_path, urlopen)
+            if ok:
+                return (True, title, thumb, None)
+    try:
+        if download_media_link(chosen["url"], out_path):
+            log("gfwdev shorts: yt-dlp on the direct URL worked")
+            return (True, title, thumb, None)
+    except Exception as e:
+        log("gfwdev shorts: yt-dlp on the direct URL failed:", e)
+    return (False, title, thumb, "video_download_failed")
+
+
 def download_shorts_via_gfwdev(url, out_path, urlopen=None):
     """Fetch a YouTube Shorts video through the gfwdev API.
     Edit 39 — returns (ok, title, thumbnail_url, reason): the
@@ -2198,33 +2635,12 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
     403 refreshes the links ONCE from the API and retries the same
     file once (googlevideo links are IP-bound and expire; a stale
     link 403s while a fresh one works)."""
-    key = os.environ.get("GFWDEV_LICENSE", "") or ""
-    if not key:
-        return (False, None, None, "no_key")
-    url = normalize_shorts_url(url)
-    api = (
-        "https://api.gfwdev.ir/youtube?api_key="
-        + urllib.parse.quote(key, safe="")
-        + "&url=" + urllib.parse.quote(url, safe="")
-        + "&quality=best"
-    )
-    try:
-        payload = _gfwdev_api_json(api, urlopen)
-    except Exception as e:
-        log("gfwdev shorts: API call failed:", e)
-        return (False, None, None, "api_failed")
-    if not (payload or {}).get("status"):
-        msg = str((payload or {}).get("message") or "")
-        log("gfwdev shorts: API status=false: %s" % msg)
-        return (False, None, None,
-                "api_error:" + _gfw_api_error_code(msg))
-    data = (payload or {}).get("data") or {}
-    title = data.get("title") or None
-    thumb = data.get("thumbnail") or None
-    cands = _rank_shorts_videos(((data.get("downloads") or {}).get("video") or []))
-    if not cands:
-        log("gfwdev shorts: no mp4 in the API answer")
-        return (False, None, None, "no_mp4")
+    # Edit 50 — the API call itself lives in _gfwdev_shorts_info
+    # (shared with the quality picker); behaviour is unchanged.
+    ok, title, thumb, cands, reason = _gfwdev_shorts_info(
+        url, urlopen=urlopen)
+    if not ok:
+        return (False, None, None, reason)
     ok, reason = _try_shorts_candidates(cands, out_path, urlopen)
     if ok:
         return (True, title, thumb, None)
@@ -2233,19 +2649,14 @@ def download_shorts_via_gfwdev(url, out_path, urlopen=None):
         # IP-bound): refresh them ONCE from the API and retry the
         # same file once with the fresh links.
         log("gfwdev shorts: 403 — refreshing links once from the API")
-        try:
-            payload2 = _gfwdev_api_json(api, urlopen)
-            data2 = (payload2 or {}).get("data") or {}
-            fresh = _rank_shorts_videos(
-                ((data2.get("downloads") or {}).get("video") or []))
-            if fresh:
-                title = data2.get("title") or title
-                thumb = data2.get("thumbnail") or thumb
-                ok, reason = _try_shorts_candidates(fresh, out_path, urlopen)
-                if ok:
-                    return (True, title, thumb, None)
-        except Exception as e:
-            log("gfwdev shorts: link refresh failed:", e)
+        ok2, title2, thumb2, fresh, _r = _gfwdev_shorts_info(
+            url, urlopen=urlopen)
+        if ok2 and fresh:
+            title = title2 or title
+            thumb = thumb2 or thumb
+            ok, reason = _try_shorts_candidates(fresh, out_path, urlopen)
+            if ok:
+                return (True, title, thumb, None)
     # Every direct download failed — try yt-dlp on the DIRECT
     # googlevideo URL (best candidate first).
     try:
@@ -2650,6 +3061,119 @@ def trial_remaining(trial):
     return None
 
 
+def _trial_number(value):
+    """A trial field as a float, or None (never raises — a
+    non-numeric field from the API must not crash مشخصات)."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def trial_has_numbers(trial):
+    """True when a trial payload carries at least one usable
+    number. An all-empty payload used to render the trial header
+    with no lines under it — مشخصات looked «reset» (Edit 50)."""
+    if not trial:
+        return False
+    return any(
+        _trial_number(trial.get(k)) is not None
+        for k in ("currentUsage", "remainingUsageCreditBalance",
+                  "creditBalance", "trialDaysRemaining")
+    )
+
+
+def cache_railway_trial(trial, path=None):
+    """Edit 50 — remember the last successful trial fetch in
+    selfbot_state, so a later failed fetch (Railway's edge 403s
+    intermittently) shows the last known numbers instead of an
+    empty-looking block. Only the numbers are stored, never the
+    token."""
+    try:
+        set_state("railway_trial_cache",
+                  json.dumps({"trial": trial, "at": int(time.time())}),
+                  path)
+    except Exception as e:
+        log("railway trial cache write failed:", e)
+
+
+def cached_railway_trial(path=None):
+    """(trial dict, fetched_at) from cache_railway_trial, or
+    (None, 0) when there is no usable cache."""
+    try:
+        raw = get_state("railway_trial_cache", "", path)
+        data = json.loads(raw) if raw else None
+        trial = (data or {}).get("trial")
+        at = int((data or {}).get("at") or 0)
+        if trial_has_numbers(trial):
+            return trial, at
+    except Exception:
+        pass
+    return None, 0
+
+
+# ---- Edit 50: تبدیل ویدیو به لینک 500 MB usage ledger ----
+# The 500 MB cap is enforced PER CONVERSION (VIDEO_LINK_MAX_BYTES);
+# Ali asked مشخصات to show how much of the 500 MB remains as a bar
+# + percentage, so successful conversions are ledgered per account
+# (own db, selfbot_state) and an entry expires with its dl/ file
+# (DL_RETENTION_SECONDS, 7 days) — the pool refills as links die.
+def _video_link_ledger(path=None, now=None):
+    """Live [timestamp, bytes] conversion entries (expired pruned)."""
+    if now is None:
+        now = int(time.time())
+    try:
+        raw = get_state("video_link_usage", "", path)
+        rows = json.loads(raw) if raw else []
+    except Exception:
+        rows = []
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            ts, nbytes = int(row[0]), int(row[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if nbytes > 0 and now - ts < DL_RETENTION_SECONDS:
+            out.append([ts, nbytes])
+    return out
+
+
+def record_video_link_usage(nbytes, path=None, now=None):
+    """Ledger one successful conversion's real file size."""
+    if now is None:
+        now = int(time.time())
+    try:
+        nbytes = int(nbytes)
+    except (TypeError, ValueError):
+        return
+    if nbytes <= 0:
+        return
+    rows = _video_link_ledger(path, now)
+    rows.append([int(now), nbytes])
+    try:
+        set_state("video_link_usage", json.dumps(rows), path)
+    except Exception as e:
+        log("video_link usage write failed:", e)
+
+
+def video_link_remaining(path=None, now=None):
+    """(remaining_bytes, percent_remaining) of the 500 MB pool:
+    the cap minus the live ledger, clamped to [0, cap] / [0, 100]."""
+    used = sum(n for _ts, n in _video_link_ledger(path, now))
+    remaining = max(0, VIDEO_LINK_MAX_BYTES - used)
+    pct = int(round(remaining * 100.0 / VIDEO_LINK_MAX_BYTES))
+    return remaining, max(0, min(100, pct))
+
+
+def video_link_bar(pct):
+    """The حذف progress-bar style: 10 cells, filled = pct // 10."""
+    pct = max(0, min(100, int(pct)))
+    filled = pct // 10
+    return "█" * filled + "░" * (10 - filled)
+
+
 def _log_url(url):
     """A log-safe short form of a download URL. For a googlevideo
     (signed videoplayback) URL only the host + itag are logged —
@@ -2853,7 +3377,7 @@ GUIDE_TEXT_2 = (
     "<b>۱۵. دانلودر</b>\n"
     "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — لینک اینستا، تیکتاک و شورت یوتیوب (فقط شورت) رو حذف می‌کنه و ویدیوش رو بدون کپشن می‌فرسته.\n\n"
     "<b>۱۶. مشخصات</b>\n"
-    "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، وضعیت دستورها، و وضعیت تریال ریلوی (چقدر استفاده شده و چقدر مونده).\n\n"
+    "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، مدت اشتراک، وضعیت دستورها و حجم مونده تبدیل ویدیو به لینک؛ وضعیت تریال ریلوی فقط برای مالک‌ها و مدیرها نشون داده می‌شه.\n\n"
     "<b>۱۷. آیدی</b>\n"
     "<code>آیدی</code> — روی پیام کسی ریپلای کن؛ پروفایل و آیدی عددیش رو نشون می‌ده.\n\n"
     "<b>۱۸. تبدیل به ویدیو مسیج</b>\n"
@@ -3168,10 +3692,20 @@ class SelfBot:
             # selfbot_accounts row (the mini app's exact format).
             sub_value = subscription_box_value(
                 self.owner_id, get_account_row(self.owner_id))
+            # Edit 50 — بیوگرافی box (پنل page option): the bio is
+            # fetched FRESH at compose; the bio-clock time prefix
+            # is stripped (the box shows the bio itself, not the
+            # clock). Empty bio -> compose draws no box.
+            bio = None
+            if panel_option_is_on("panel_opt_bio"):
+                about = await self._get_current_about()
+                if about:
+                    bio = strip_bio_clock_prefix(about) or None
             if not compose_panel_image(
                     profile_path, self._panel_display_name(),
                     composed_path, sub_value=sub_value,
-                    user_id=self.owner_id, self_on=self_is_on()):
+                    user_id=self.owner_id, self_on=self_is_on(),
+                    bio=bio):
                 return False
             # Clear any stale file_id first: only the file_id of
             # THIS summon's image may answer the inline query.
@@ -3786,10 +4320,15 @@ class SelfBot:
 
     async def build_specs_text(self):
         """مشخصات (command 16): the self's specs — the account, the
-        command states, and the Railway trial status (used / left).
-        Returns the text (HTML); the command path replies it, the
-        panel action edits it into the panel."""
-        me = self.me
+        subscription remaining, the command states, the video-link
+        500 MB bar, and (owners/admins only, Edit 50) the Railway
+        trial status. Returns the text (HTML); the command path
+        replies it, the panel action edits it into the panel."""
+        # Edit 50 audit — the name/id came from the connect-time
+        # cache (self.me), so a rename (or a dropped client leaving
+        # me=None) made مشخصات look «reset» («اکانت: -»). Fetch
+        # fresh like the panel does; cached is the fallback.
+        me = await self._refresh_me()
         name = ""
         username = ""
         uid = ""
@@ -3799,7 +4338,7 @@ class SelfBot:
             name = (first + (" " + last if last else "")).strip()
             username = getattr(me, "username", "") or ""
             uid = str(getattr(me, "id", "") or "")
-        up = int(time.time() - getattr(self, "_started_at", time.time()))
+        up = max(0, int(time.time() - getattr(self, "_started_at", time.time())))
         hours, rem = divmod(up, 3600)
         mins, _secs = divmod(rem, 60)
         # Edit 38 — the helper bot (command 20) and the
@@ -3811,14 +4350,30 @@ class SelfBot:
             if helper and helper.get("username")
             else "تنظیم نشده"
         )
-        video_link_line = "بدون محدودیت" if self.is_owner else "تا ۵۰۰ مگابایت"
+        # Edit 50 — the 500 MB video-to-link pool as a bar +
+        # percentage REMAINING (حذف progress-bar style); the main
+        # owner is unlimited and gets no bar.
+        if self.is_owner:
+            video_link_line = "بدون محدودیت"
+        else:
+            remaining, pct = video_link_remaining()
+            video_link_line = "%s %d%% مونده (%d از 500 مگابایت)" % (
+                video_link_bar(pct), pct,
+                int(round(remaining / (1024 * 1024))),
+            )
+        # Edit 50 audit — مشخصات never showed the subscription
+        # remaining (only the photo panel / mini app did); reuse
+        # the panel's exact value format.
+        sub_line = subscription_box_value(
+            self.owner_id, get_account_row(self.owner_id))
         lines = [
             "<b>\U0001f4cb مشخصات سلف:</b>",
             "",
             "\U0001f464 اکانت: <b>%s</b>%s"
             % (name or "-", (" (@" + username + ")") if username else ""),
             "\U0001f194 آیدی عددی: <code>%s</code>" % (uid or "-"),
-            "\u23f1 روشن از: %d ساعت و %d دقیقه پیش" % (hours, mins),
+            "⏱ روشن از: %d ساعت و %d دقیقه پیش" % (hours, mins),
+            "\U0001f4c5 مدت زمان اشتراک: %s" % sub_line,
             "",
             "\U0001f550 ساعت: %s"
             % ("روشن" if get_state("clock_on", "0") == "1" else "خاموش"),
@@ -3830,21 +4385,33 @@ class SelfBot:
             % ("روشن" if get_state("font_bio_clock_on", "0") == "1" else "خاموش"),
             "\U0001f441 ریسنت: %s"
             % ("روشن" if get_state("recent_on", "0") == "1" else "خاموش"),
-            "\u2b07\ufe0f دانلودر: %s"
+            "⬇️ دانلودر: %s"
             % ("روشن" if get_state("downloader_on", "0") == "1" else "خاموش"),
             "\U0001f465 دشمنان: %d نفر" % len(get_self_enemies()),
             "\U0001f6e1 مدیران: %d نفر" % len(get_self_managers()),
             "\U0001f916 هلپر: %s" % helper_line,
             "\U0001f517 تبدیل ویدیو به لینک: %s" % video_link_line,
-            "",
-            "<b>\U0001f682 وضعیت تریال ریلوی:</b>",
         ]
+        # Edit 50 — the Railway trial numbers are for owners and
+        # admins who have a self ONLY (Ali's rule); a regular
+        # subscriber's مشخصات has no trial section at all, and the
+        # fetch is not even attempted for them.
+        if not is_owner_or_admin(self.owner_id):
+            return "\n".join(lines)
+        lines += ["", "<b>\U0001f682 وضعیت تریال ریلوی:</b>"]
         trial = fetch_railway_trial()
-        if trial is None:
+        cached_at = 0
+        if trial_has_numbers(trial):
+            cache_railway_trial(trial)
+        else:
+            # Fetch failed (or came back empty): show the last
+            # known numbers instead of an empty-looking block.
+            trial, cached_at = cached_railway_trial()
+        if not trial_has_numbers(trial):
             if not (os.environ.get("RAILWAY_API_TOKEN") or ""):
                 lines.append(
-                    "\u26a0\ufe0f معلوم نیست — توکن Railway تنظیم نشده. "
-                    "توی ریلوی برو توی Account Settings \u2192 Tokens یه توکن بساز "
+                    "⚠️ معلوم نیست — توکن Railway تنظیم نشده. "
+                    "توی ریلوی برو توی Account Settings → Tokens یه توکن بساز "
                     "و به‌عنوان RAILWAY_API_TOKEN توی Variables سرویس اضافه کن."
                 )
             else:
@@ -3852,22 +4419,33 @@ class SelfBot:
                 # (its edge rejects plain requests with 403). Say so
                 # instead of pretending the token is missing.
                 lines.append(
-                    "\u26a0\ufe0f توکن تنظیمه ولی نتونستم وضعیت تریال رو از ریلوی بگیرم — "
+                    "⚠️ توکن تنظیمه ولی نتونستم وضعیت تریال رو از ریلوی بگیرم — "
                     "ریلوی درخواست رو رد کرد. یه بار دیگه بزن؛ اگه بازم نشد خبرم کن."
                 )
-        else:
-            used = trial.get("currentUsage")
-            left = trial_remaining(trial)
-            days = trial.get("trialDaysRemaining")
-            is_trial = trial.get("isTrialing")
-            if used is not None:
-                lines.append("\U0001f4c8 استفاده شده: <b>$%.2f</b>" % float(used))
-            if left is not None:
-                lines.append("\U0001f4b0 مونده: <b>$%.2f</b>" % float(left))
-            if days is not None:
-                lines.append("\U0001f4c5 روزهای مونده تریال: <b>%d روز</b>" % int(days))
-            if is_trial is False:
-                lines.append("\u2139\ufe0f تریال تموم شده — اشتراک فعاله.")
+            return "\n".join(lines)
+        used = _trial_number(trial.get("currentUsage"))
+        left = trial_remaining(trial)
+        days = _trial_number(trial.get("trialDaysRemaining"))
+        if used is not None:
+            lines.append("\U0001f4c8 استفاده شده: <b>$%.2f</b>" % used)
+        if left is not None:
+            lines.append("\U0001f4b0 مونده: <b>$%.2f</b>" % left)
+        if days is not None:
+            lines.append("\U0001f4c5 روزهای مونده تریال: <b>%d روز</b>" % int(days))
+        if trial.get("isTrialing") is False:
+            lines.append("ℹ️ تریال تموم شده — اشتراک فعاله.")
+        if cached_at:
+            age = max(0, int(time.time()) - cached_at)
+            if age < 3600:
+                age_text = "%d دقیقه" % max(1, age // 60)
+            elif age < 86400:
+                age_text = "%d ساعت" % (age // 3600)
+            else:
+                age_text = "%d روز" % (age // 86400)
+            lines.append(
+                "ℹ️ ریلوی الان جواب نداد — این آخرین وضعیت ثبت‌شده‌ست (%s پیش)."
+                % age_text
+            )
         return "\n".join(lines)
 
     async def specs_command(self, event):
@@ -4071,6 +4649,16 @@ class SelfBot:
         ok = False
         fail_reason = None
         os.makedirs(CACHE_DIR, exist_ok=True)
+        # Edit 50 — Shorts quality picker (helper ON): the link is
+        # already deleted; the helper sends the thumbnail photo
+        # with quality buttons + کنسل, and the tap downloads that
+        # quality. Helper OFF / no helper / picker send refused
+        # (helper not in this chat) -> the direct download below,
+        # exactly as before.
+        if is_shorts_url(link) and helper_is_on() \
+                and os.environ.get("GFWDEV_LICENSE"):
+            if await self._shorts_picker(link, chat_id):
+                return True
         if is_shorts_url(link):
             if os.environ.get("GFWDEV_LICENSE"):
                 # Edit 39 — the reason comes back now: a bare False
@@ -4144,6 +4732,133 @@ class SelfBot:
                     except OSError:
                         pass
         return True
+
+    async def _shorts_picker(self, link, chat_id):
+        """Edit 50 — send the Shorts quality picker via the helper
+        bot: thumbnail photo, quality buttons (primary) + کنسل
+        (danger). Returns True when the picker is up (the tap then
+        drives the download through helper_actions); False to fall
+        back to the direct download. The picker state (token, url,
+        options) is persisted per account; the license and the
+        Railway domain never appear anywhere in it."""
+        helper = get_helper(self.owner_id)
+        if not (helper or {}).get("username"):
+            return False
+        if int(chat_id or 0) == self.owner_id:
+            # Saved Messages: the helper bot cannot post there (the
+            # picker would land in the helper's PV) — direct
+            # download instead.
+            return False
+        ok, title, thumb, cands, _reason = await asyncio.to_thread(
+            _gfwdev_shorts_info, link)
+        if not ok or not cands:
+            return False
+        options = shorts_quality_options(cands)
+        if not options:
+            return False
+        import secrets
+
+        token = secrets.token_hex(4)
+        kb = shorts_picker_keyboard(options, token)
+        caption = (title or "کیفیت رو انتخاب کن")[:1000]
+        res = None
+        if thumb:
+            res = self.helper_api("sendPhoto", {
+                "chat_id": chat_id, "photo": thumb,
+                "caption": caption,
+                "reply_markup": {"inline_keyboard": kb},
+            })
+        if not res or not res.get("ok"):
+            res = self.helper_api("sendMessage", {
+                "chat_id": chat_id, "text": caption,
+                "reply_markup": {"inline_keyboard": kb},
+            })
+        if not res or not res.get("ok"):
+            log("shorts picker: helper could not send into chat %s, "
+                "direct download instead" % chat_id)
+            return False
+        msg_id = int(((res.get("result") or {}).get("message_id"))
+                     or 0)
+        set_state("shorts_picker", json.dumps({
+            "token": token, "chat_id": chat_id, "message_id": msg_id,
+            "url": link, "title": title or "",
+            "options": options, "ts": int(time.time()),
+        }, ensure_ascii=False))
+        log("shorts picker: %d qualities offered in chat %s"
+            % (len(options), chat_id))
+        return True
+
+    async def _exec_action_shorts_download(self, payload):
+        """Edit 50 — a quality was tapped on the picker: download
+        that quality, send the video, clean the picker up."""
+        try:
+            picker = json.loads(get_state("shorts_picker", "") or "{}")
+        except Exception:
+            picker = {}
+        if not picker or picker.get("token") != payload.get("token"):
+            log("shorts download: stale picker tap ignored")
+            return
+        options = picker.get("options") or []
+        try:
+            idx = int(payload.get("index"))
+        except (TypeError, ValueError):
+            idx = -1
+        if idx < 0 or idx >= len(options):
+            return
+        chat_id = int(picker.get("chat_id") or 0)
+        picker_msg = int(picker.get("message_id") or 0)
+        quality = int(options[idx].get("quality") or 0)
+        set_state("shorts_picker", "")
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        out_path = os.path.join(
+            CACHE_DIR, "dl_%s_pick.mp4" % chat_id)
+        ok, title, thumb, reason = await asyncio.to_thread(
+            download_shorts_quality, picker.get("url") or "",
+            quality, out_path)
+        if not ok:
+            # The picker becomes the failure notice + a dismiss
+            # button (کنسل), so the user sees why.
+            notice = _shorts_fail_notice(reason)
+            kb = [[_panel_button(
+                "بستن", "hq:cancel:%s" % picker.get("token"),
+                "danger")]]
+            edited = self.helper_api("editMessageCaption", {
+                "chat_id": chat_id, "message_id": picker_msg,
+                "caption": notice,
+                "reply_markup": {"inline_keyboard": kb},
+            })
+            if not edited or not edited.get("ok"):
+                self.helper_api("editMessageText", {
+                    "chat_id": chat_id, "message_id": picker_msg,
+                    "text": notice,
+                    "reply_markup": {"inline_keyboard": kb},
+                })
+            return
+        thumb_path = None
+        if thumb:
+            thumb_path = os.path.join(
+                CACHE_DIR, "dl_%s_pick_thumb.jpg" % chat_id)
+            if not _download_url_to_file(thumb, thumb_path):
+                thumb_path = None
+        try:
+            sent = await self.client.send_file(
+                chat_id, out_path,
+                caption=(title or picker.get("title") or None),
+                thumb=thumb_path)
+            self._mark_own(sent)
+        except Exception as e:
+            log("shorts picker send failed:", e)
+        finally:
+            for pth in (out_path, thumb_path):
+                if pth:
+                    try:
+                        os.remove(pth)
+                    except OSError:
+                        pass
+        # Clean up the picker.
+        if picker_msg:
+            self.helper_api("deleteMessage", {
+                "chat_id": chat_id, "message_id": picker_msg})
 
     # ----- ping measurement (the mini app ping box) -----
 
@@ -4517,6 +5232,12 @@ class SelfBot:
             except Exception as e:
                 log("fun: could not delete the command:", e)
             await self.send_fun_emoji(event.chat_id, payload)
+        elif key == "delete":
+            # Edit 50 — حذف <n> / حذف as a reply (owner-only).
+            asyncio.create_task(self.delete_command(payload, event))
+        elif key == "pv":
+            # Edit 50 — پیوی guard typed commands (owner-only).
+            asyncio.create_task(self.pv_command(payload, event))
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -4599,6 +5320,8 @@ class SelfBot:
             elif awaiting in ("media_sticker", "media_gif",
                              "media_videonote", "media_videolink"):
                 await self._panel_reply_media(event, state, awaiting)
+            elif awaiting == "delete_count":
+                await self._panel_reply_delete_count(event, state)
             else:
                 log("panel reply: unknown awaiting value:", awaiting)
         except Exception as e:
@@ -4621,13 +5344,17 @@ class SelfBot:
         spam_kind = ""
         spam_text = ""
         spam_path = ""
-        if text:
-            spam_kind = "text"
-            spam_text = text
-        elif kind == "sticker":
+        # Edit 50 — media wins over text: a GIF/sticker reply can
+        # carry a caption/alt text, and the old text-first check
+        # captured that caption as a TEXT spam (or, with the
+        # _media_kind order bug, refused the media entirely).
+        if kind == "sticker":
             spam_kind = "sticker"
         elif kind == "gif":
             spam_kind = "gif"
+        elif text:
+            spam_kind = "text"
+            spam_text = text
         else:
             self.edit_panel("متن یا استیکر یا گیف بفرست",
                             keyboard=panel_back_keyboard())
@@ -4870,6 +5597,24 @@ class SelfBot:
             except OSError:
                 pass
         self.edit_panel(outcome, keyboard=panel_back_keyboard())
+
+    async def _panel_reply_delete_count(self, event, state):
+        """awaiting=delete_count (Edit 50): a typed number (1..1000)
+        -> the حذف page with «شروع حذف» showing. An invalid number
+        keeps the input AND the awaiting value, and the panel says
+        so (the spam-count pattern)."""
+        text = (getattr(event.message, "text", None) or "").strip()
+        n = parse_panel_spam_count(text)
+        if n is None or n < 1 or n > DELETE_MAX:
+            self.edit_panel(
+                "عدد باید بین ۱ و ۱۰۰۰ باشه — دوباره بفرست",
+                keyboard=panel_delete_count_keyboard())
+            return
+        set_state("delete_count", str(n))
+        set_panel_state(self.owner_id, awaiting="", page="delete")
+        await self._panel_delete_input(event)
+        self.edit_panel(panel_delete_page_text(n),
+                        keyboard=panel_delete_page_keyboard(n))
 
     async def on_command_message(self, event):
         msg = event.message
@@ -5313,8 +6058,13 @@ class SelfBot:
                 log("clock: manual rename adopted as base: %r" % base)
             shown = hhmm
             if font_clock_is_on():
+                # Edit 50 — rotate through the SELECTED fonts
+                # (پروفایل picker), switching every minute; no
+                # selection = the legacy all-10 rotation.
                 shown = style_clock_digits(
-                    hhmm, minute % len(CLOCK_FONTS))
+                    hhmm,
+                    font_index_for_minute(clock_font_selection(),
+                                          minute))
             want_name = (base + " " + shown).strip()
             if cur_name != want_name:
                 kwargs["first_name"] = want_name
@@ -5346,7 +6096,9 @@ class SelfBot:
             shown_bio = hhmm
             if font_bio_clock_is_on():
                 shown_bio = style_clock_digits(
-                    hhmm, minute % len(CLOCK_FONTS))
+                    hhmm,
+                    font_index_for_minute(bio_clock_font_selection(),
+                                          minute))
             want_about = (shown_bio + " " + base_bio).strip()
             if cur_about != want_about and last_about != want_about:
                 kwargs["about"] = want_about
@@ -5554,6 +6306,20 @@ class SelfBot:
         if doc is not None:
             attrs = getattr(doc, "attributes", []) or []
             kinds = {type(a).__name__ for a in attrs}
+            # Edit 50 — sticker/animated FIRST: a GIF document
+            # carries DocumentAttributeVideo AND
+            # DocumentAttributeAnimated, and a video sticker
+            # carries the video attribute too — checking video
+            # first classified every GIF as "video" and video
+            # stickers as "video", so the panel spam capture
+            # refused them («متن یا استیکر یا گیف بفرست») even
+            # though the user sent exactly that. This was the
+            # اسپم sticker/GIF bug (old accounts included — it
+            # was never state, it was this order).
+            if "DocumentAttributeSticker" in kinds:
+                return "sticker"
+            if "DocumentAttributeAnimated" in kinds:
+                return "gif"
             if "DocumentAttributeVideo" in kinds:
                 for a in attrs:
                     if type(a).__name__ == "DocumentAttributeVideo" and getattr(a, "round_message", False):
@@ -5563,10 +6329,6 @@ class SelfBot:
                 for a in attrs:
                     if type(a).__name__ == "DocumentAttributeAudio" and getattr(a, "voice", False):
                         return "voice"
-            if "DocumentAttributeSticker" in kinds:
-                return "sticker"
-            if "DocumentAttributeAnimated" in kinds:
-                return "gif"
             return "document"
         return "document"
 
@@ -5580,6 +6342,11 @@ class SelfBot:
             return
         if not self_is_on():
             return  # Edit 48 — off: no manager cmds/enemy/recent
+        # Edit 50 — پیوی guard first: a locked/muted/blocked PV
+        # message is deleted for both sides and never reaches the
+        # enemy auto-reply or the recent cache.
+        if await self._pv_guard(event):
+            return
         text = (msg.text or "").strip()
         sender_id = getattr(event, "sender_id", None)
         # 1) A manager's dot-prefixed command (e.g. ".پینگ") — the dot
@@ -6093,6 +6860,9 @@ class SelfBot:
                 pass
             return False, err
         url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(os.path.basename(path))
+        # Edit 50 — ledger the real size for the مشخصات 500 MB bar
+        # (per account, expires with the dl/ file after 7 days).
+        record_video_link_usage(os.path.getsize(path))
         size_text = format_file_size(os.path.getsize(path))
         outcome = "<code>%s</code>\nحجم: %s" % (html.escape(url), size_text)
         if not panel:
@@ -6192,6 +6962,15 @@ class SelfBot:
                 if not self_is_on() and self._panel_spam_stop is not None:
                     self._panel_spam_stop.set()
                 await self.profile_clock_tick()
+            elif action == "clock_apply":
+                # Edit 50 — a ساعت/فونت toggle flipped in the panel:
+                # apply the profile name/bio THIS SECOND, not at
+                # the next minute tick (the typed commands already
+                # tick immediately; the panel path only wrote state
+                # and waited). Refresh first so a rename made while
+                # the clock was off becomes the base, never reverted.
+                await self._refresh_me()
+                await self.profile_clock_tick()
             elif not self_is_on() and action not in (
                     "panel_menu", "panel_home", "panel_close",
                     "spam_stop"):
@@ -6221,6 +7000,14 @@ class SelfBot:
                 if chat_id:
                     await self.send_fun_emoji(
                         chat_id, str(payload.get("emoji") or ""))
+            elif action == "delete_start":
+                # Edit 50 — شروع حذف from the panel: delete own
+                # messages in the panel chat with a live progress
+                # bar edited into the panel (throttled).
+                await self._exec_action_delete_start(payload)
+            elif action == "shorts_download":
+                # Edit 50 — a Shorts quality tap (helper picker).
+                await self._exec_action_shorts_download(payload)
             else:
                 log("helper action: unknown action:", action)
         except Exception as e:
@@ -6229,19 +7016,328 @@ class SelfBot:
             return
         mark_helper_action(row_id, "done")
 
+    # Edit 50 — سرگرمی cheat caps: Telegram rolls the value
+    # server-side, so the only way to land the best result is
+    # send -> check -> delete -> retry. 🎲/🎯/🎳 best is 6 (1/6 per
+    # try), ⚽ best is 5 (1/5); 40 attempts leave a ~0.07% / 0.01%
+    # chance of never hitting it. The small delay keeps the retry
+    # loop from hammering (and the flicker brief).
+    FUN_CHEAT_MAX_ATTEMPTS = 40
+    FUN_CHEAT_DELAY = 0.35
+
+    @staticmethod
+    def _fun_value(msg):
+        """The rolled value of a sent dice-emoji message, or None
+        when it cannot be read (no media / no value attribute)."""
+        media = getattr(msg, "media", None)
+        value = getattr(media, "value", None)
+        try:
+            return int(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
     async def send_fun_emoji(self, chat_id, emoji):
         """Edit 49 — send one سرگرمی animated emoji (🎲 ⚽ 🎯 🎳)
         as its own message; Telegram animates it. Only the four
-        known emojis are ever sent."""
+        known emojis are ever sent.
+        Edit 50 — CHEAT: re-roll until the BEST value lands (🎲 6,
+        🎯 bullseye 6, ⚽ goal 5, 🎳 strike 6). Each losing roll is
+        deleted at once, so only the final message stays; a brief
+        flicker of the retries is possible. Both the panel buttons
+        and the typed commands come through here. If the value
+        cannot be read back, the first send is kept as-is (no
+        blind delete-retry loop)."""
         if emoji not in FUN_EMOJIS or not self.client:
             return None
-        try:
-            msg = await self.client.send_message(chat_id, emoji)
+        best = FUN_BEST.get(emoji)
+        last = None
+        for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
+            try:
+                msg = await self.client.send_message(chat_id, emoji)
+            except FloodWaitError as e:
+                log("fun emoji flood-wait:", e.seconds)
+                return last
+            except Exception as e:
+                log("fun emoji send failed:", e)
+                return last
             self._mark_own(msg)
-            return msg
+            last = msg
+            value = self._fun_value(msg)
+            if value is None or best is None or value >= best:
+                return msg
+            if attempt >= self.FUN_CHEAT_MAX_ATTEMPTS:
+                log("fun cheat: %s never rolled %d in %d tries (last %d)"
+                    % (emoji, best, attempt, value))
+                return msg
+            try:
+                await msg.delete()
+            except Exception as e:
+                # A losing roll we cannot delete stays visible;
+                # stop rather than pile up more of them.
+                log("fun cheat: could not delete losing roll:", e)
+                return msg
+            await asyncio.sleep(self.FUN_CHEAT_DELAY)
+        return last
+
+    # ----- Edit 50: حذف (delete own messages) -----
+    # Semantics (reported to Ali): ONLY the account's OWN messages
+    # in that chat, newest first, deleted for everyone (revoke).
+    # Batches of 50 with a rest between batches (flood guard).
+    # Fewer own messages than asked -> all of them go, and the
+    # result says how many were actually found/deleted.
+    DELETE_BATCH = 50
+
+    def _delete_rest(self):
+        try:
+            return float(os.environ.get("SELFBOT_DELETE_REST", "2.0"))
+        except ValueError:
+            return 2.0
+
+    async def _collect_own_ids(self, chat_id, count, exclude=()):
+        """The newest `count` own message ids in chat_id (newest
+        first), excluding `exclude`. Primary path iter_messages
+        (from_user='me'); fallback scans recent history filtering
+        outgoing — a chat where the search path fails must not make
+        حذف silently do nothing."""
+        exclude = {int(x) for x in (exclude or ()) if x}
+        ids = []
+        try:
+            async for m in self.client.iter_messages(
+                    chat_id, from_user="me",
+                    limit=int(count) + len(exclude)):
+                mid = int(getattr(m, "id", 0) or 0)
+                if mid and mid not in exclude:
+                    ids.append(mid)
+                    if len(ids) >= count:
+                        break
+            return ids
         except Exception as e:
-            log("fun emoji send failed:", e)
-            return None
+            log("delete: iter_messages failed, history fallback:", e)
+        try:
+            msgs = await self.client.get_messages(
+                chat_id, limit=min(1000, int(count) * 4 + 50))
+            for m in msgs or []:
+                if m is None or not getattr(m, "out", False):
+                    continue
+                mid = int(getattr(m, "id", 0) or 0)
+                if mid and mid not in exclude:
+                    ids.append(mid)
+                    if len(ids) >= count:
+                        break
+        except Exception as e:
+            log("delete: history fallback failed:", e)
+        return ids
+
+    async def delete_own_messages(self, chat_id, count, progress=None,
+                                  exclude=()):
+        """Delete up to `count` own messages. progress(done,
+        requested) is called after every batch (the panel progress
+        bar; throttling is the caller's job). Returns
+        (deleted, found). Stops early when وضعیت سلف turns off."""
+        count = max(0, min(int(count or 0), DELETE_MAX))
+        ids = await self._collect_own_ids(chat_id, count, exclude)
+        found = len(ids)
+        done = 0
+        for i in range(0, found, self.DELETE_BATCH):
+            if not self_is_on():
+                log("delete: stopped, self turned off (%d/%d)"
+                    % (done, found))
+                break
+            batch = ids[i:i + self.DELETE_BATCH]
+            try:
+                await self.client.delete_messages(chat_id, batch)
+                done += len(batch)
+            except FloodWaitError as e:
+                log("delete: flood-wait %ss at %d/%d"
+                    % (e.seconds, done, found))
+                break
+            except Exception as e:
+                # One refused batch (service messages, rights) must
+                # not kill the rest of the run.
+                log("delete: batch failed:", e)
+            if progress is not None:
+                try:
+                    progress(done, count)
+                except Exception:
+                    pass
+            if i + self.DELETE_BATCH < found:
+                await asyncio.sleep(self._delete_rest())
+        return done, found
+
+    async def delete_command(self, n, event):
+        """Typed حذف: as a REPLY it deletes BOTH the command and
+        the replied message (whoever sent it — the account must be
+        able to delete it; a refusal is logged, nothing is left
+        half-done silently). حذف <n> deletes the command, then the
+        newest n OWN messages in this chat, then a short bold
+        result note that removes itself after 3 seconds."""
+        msg = event.message
+        chat_id = getattr(event, "chat_id", None)
+        reply_to = getattr(
+            getattr(msg, "reply_to", None), "reply_to_msg_id", None)
+        if n is None:
+            if not reply_to:
+                return  # bare حذف without a reply: silent
+            try:
+                await self.client.delete_messages(
+                    chat_id, [int(msg.id), int(reply_to)])
+            except Exception as e:
+                log("delete reply: batch failed, deleting singly:", e)
+                for mid in (int(reply_to), int(msg.id)):
+                    try:
+                        await self.client.delete_messages(chat_id, [mid])
+                    except Exception as e2:
+                        log("delete reply: could not delete %s:" % mid, e2)
+            return
+        try:
+            await msg.delete()
+        except Exception as e:
+            log("delete: could not delete the command:", e)
+        done, found = await self.delete_own_messages(
+            chat_id, n, exclude=(getattr(msg, "id", 0),))
+        if found < n:
+            note = "<b>%d پیام حذف شد</b> (فقط %d پیام از خودت بود)" % (
+                done, found)
+        else:
+            note = "<b>%d پیام حذف شد</b>" % done
+        try:
+            sent = await self.client.send_message(
+                chat_id, note, parse_mode="html")
+            self._mark_own(sent)
+            asyncio.create_task(self._delete_later(sent, 3.0))
+        except Exception as e:
+            log("delete: result note failed:", e)
+
+    async def _delete_later(self, msg, delay):
+        try:
+            await asyncio.sleep(delay)
+            await msg.delete()
+        except Exception:
+            pass
+
+    # ----- Edit 50: پیوی guard (قفل پیوی / پیوی بلاک / سکوت / بن) -----
+    # Exemptions (reported to Ali): the main owner (Ali himself, on
+    # a subscriber's self) and the account's managers are NEVER
+    # locked/muted/blocked by the guard; contacts are NOT exempt —
+    # قفل پیوی means every PV. While وضعیت سلف is OFF the guard is
+    # paused like every other automatic behaviour.
+    async def _pv_block_user(self, user_id):
+        try:
+            entity = await self.client.get_entity(int(user_id))
+        except Exception:
+            entity = int(user_id)
+        await self.client(BlockRequest(entity))
+        banned = pv_banned_users()
+        banned.add(int(user_id))
+        _pv_user_set_save("pv_banned", banned)
+
+    async def pv_command(self, payload, event):
+        """Typed پیوی commands. lock/block flip the persisted state
+        (the panel toggles mirror it) and confirm in the command
+        message. mute/unmute/ban resolve the target from the reply
+        or the PV peer; the command is deleted and the confirmation
+        goes to Saved Messages (the enemy pattern — nothing is left
+        in front of the other user)."""
+        action, on = payload
+        if action in ("lock", "block"):
+            key = "pv_lock_on" if action == "lock" else "pv_block_on"
+            set_state(key, "1" if on else "0")
+            if action == "lock":
+                # A fresh lock notifies each user once again.
+                _pv_user_set_save("pv_lock_notified", set())
+            label = "قفل پیوی" if action == "lock" else "پیوی بلاک"
+            await self._notify(
+                event, "%s %s شد" % (label, "روشن" if on else "خاموش"))
+            return
+        target_id, username, first_name = await self._resolve_target(event)
+        if not target_id:
+            await self._notify(
+                event, "روی پیام طرف ریپلای کن یا توی پیویش بزن")
+            return
+        who = (first_name or "").strip()
+        if username:
+            who += " (@" + username + ")"
+        who = who or str(target_id)
+        if action == "mute":
+            muted = pv_muted_users()
+            muted.add(int(target_id))
+            _pv_user_set_save("pv_muted", muted)
+            note = "%s سکوت شد — پیام‌های پیویش خودکار حذف میشن" % who
+        elif action == "unmute":
+            muted = pv_muted_users()
+            muted.discard(int(target_id))
+            _pv_user_set_save("pv_muted", muted)
+            note = "سکوت %s برداشته شد" % who
+        elif action == "ban":
+            try:
+                await self._pv_block_user(target_id)
+                note = "%s بن شد (بلاک)" % who
+            except Exception as e:
+                log("pv ban failed:", e)
+                note = "بن %s نشد" % who
+        else:
+            return
+        try:
+            await event.message.delete()
+        except Exception as e:
+            log("pv: could not delete the command:", e)
+        try:
+            sent = await self.client.send_message(
+                "me", "<b>%s</b>" % html.escape(note), parse_mode="html")
+            self._mark_own(sent)
+        except Exception as e:
+            log("pv: saved-messages note failed:", e)
+
+    async def _pv_guard(self, event):
+        """Incoming PV guard. Returns True when the message was
+        handled (deleted) and must go no further (no enemy reply,
+        no recent cache). Order: پیوی بلاک > سکوت > قفل پیوی."""
+        if not getattr(event, "is_private", False):
+            return False
+        sender_id = getattr(event, "sender_id", None)
+        if not sender_id:
+            return False
+        sender_id = int(sender_id)
+        if sender_id == self.owner_id or sender_id == OWNER_ID:
+            return False
+        if is_self_manager(sender_id):
+            return False
+        block_on = pv_block_is_on()
+        muted = sender_id in pv_muted_users()
+        lock_on = pv_lock_is_on()
+        if not (block_on or muted or lock_on):
+            return False
+        msg = event.message
+        try:
+            # revoke=True: deleted for BOTH sides.
+            await self.client.delete_messages(
+                event.chat_id, [int(msg.id)], revoke=True)
+        except Exception as e:
+            log("pv guard: delete failed:", e)
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+        if block_on:
+            try:
+                await self._pv_block_user(sender_id)
+            except Exception as e:
+                log("pv guard: block failed:", e)
+        elif lock_on and not muted:
+            notified = pv_lock_notified_users()
+            if sender_id not in notified:
+                notified.add(sender_id)
+                _pv_user_set_save("pv_lock_notified", notified)
+                try:
+                    sent = await self.client.send_message(
+                        event.chat_id,
+                        "پیوی قفل شده بعدا تلاش کنید...",
+                        parse_mode=None)
+                    self._mark_own(sent)
+                    asyncio.create_task(self._delete_later(sent, 5.0))
+                except Exception as e:
+                    log("pv guard: lock notice failed:", e)
+        return True
 
     async def _exec_action_spam_start(self, payload, row):
         """spam_start: start the panel spam task (the task itself
@@ -6406,6 +7502,54 @@ class SelfBot:
             return
         if self._panel_spam_stop is not None:
             self._panel_spam_stop.set()
+
+    async def _exec_action_delete_start(self, payload):
+        state = get_panel_state(self.owner_id)
+        chat_id = int(payload.get("chat_id") or 0) \
+            or int(state.get("panel_chat_id") or 0)
+        try:
+            count = int(payload.get("count")
+                        or get_state("delete_count", "0") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if not chat_id or count < 1 or count > DELETE_MAX:
+            self.edit_panel("عدد حذف درست نیست — دوباره انتخاب کن",
+                            keyboard=panel_delete_page_keyboard(0))
+            return
+        if getattr(self, "_delete_task", None) is not None \
+                and not self._delete_task.done():
+            self.edit_panel("حذف در حال اجراست",
+                            keyboard=panel_back_keyboard())
+            return
+        self._delete_task = asyncio.create_task(
+            self._run_panel_delete(chat_id, count))
+
+    async def _run_panel_delete(self, chat_id, count):
+        """The panel حذف run: progress edits throttled to ~1.2s
+        (Bot API edit flood guard), completion state + بازگشت."""
+        last_edit = [0.0]
+
+        def progress(done, requested):
+            now = time.time()
+            if done < requested and now - last_edit[0] < 1.2:
+                return
+            last_edit[0] = now
+            self.edit_panel(
+                panel_delete_progress_text(done, requested))
+
+        self.edit_panel(panel_delete_progress_text(0, count))
+        try:
+            done, found = await self.delete_own_messages(
+                chat_id, count, progress=progress)
+        except Exception as e:
+            log("panel delete failed:", e)
+            self.edit_panel("حذف قطع شد — دوباره تلاش کن",
+                            keyboard=panel_back_keyboard())
+            return
+        self.edit_panel(
+            panel_delete_progress_text(done, count, finished=True,
+                                       found=found),
+            keyboard=panel_back_keyboard())
 
     async def _exec_action_ping(self, payload):
         """ping: measure one real round trip and edit the panel."""

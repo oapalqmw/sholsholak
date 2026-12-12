@@ -123,12 +123,17 @@ _AWAITING_PAGES = {
     "sticker": "media_sticker", "gif": "media_gif",
     "videonote": "media_videonote", "videolink": "media_videolink",
     "save": "save_link",
+    # Edit 50 — حذف typed count (reply capture by the self).
+    "delete_count": "delete_count",
 }
 _KNOWN_PAGES = (
     "home", "menu", "profile", "recent", "downloader", "spam", "enemy",
     "manager", "ping", "install", "download", "update", "sticker",
     "gif", "videonote", "save", "videolink", "specs", "id", "sethelper",
     "selfstatus", "fun",
+    # Edit 50 — حذف / پیوی / پنل options / font pickers.
+    "delete", "delete_count", "delete_running", "pv", "panelopts",
+    "fontclock", "fontbio",
 )
 _TOGGLE_PAGES = {
     "clock_on": "profile", "font_clock_on": "profile",
@@ -423,10 +428,10 @@ def _tok(data, token):
 
 
 def main_menu_keyboard(token=""):
-    """The OPTIONS MENU (Edit 44 order + Edit 48 colors/rows):
-    وضعیت سلف (danger) above راهنما (now success), بازگشت LAST.
-    Edit 48 colors — دشمن/اسپم/آیدی/مدیر/پینگ/نصب اتکرها primary,
-    راهنما success; everything else keeps its Edit 46 color."""
+    """The OPTIONS MENU (Edit 44 order + Edit 48/49/50 rows/colors).
+    Edit 50 — سیو success, سرگرمی danger, وضعیت سلف danger; under
+    وضعیت سلف: [حذف primary|پیوی primary], then [پنل primary],
+    then راهنما, بازگشت LAST. Everything else untouched."""
     return [
         [btn("پروفایل", "hm:profile", "primary")],
         [btn("دانلودر", "hm:downloader", "success"), btn("ریسنت", "hm:recent", "success")],
@@ -436,8 +441,10 @@ def main_menu_keyboard(token=""):
         [btn("دانلود", "hm:download", "success"), btn("آپدیت", "hm:update", "success")],
         [btn("ساخت استیکر", "hm:sticker", "primary"), btn("تبدیل به گیف", "hm:gif", "primary")],
         [btn("تبدیل به ویدیو مسیج", "hm:videonote", "danger"), btn("تبدیل ویدیو به لینک", "hm:videolink", "danger")],
-        [btn("سرگرمی", "hm:fun", "primary"), btn("سیو", "hm:save", "danger"), btn("ست هلپر", "hm:sethelper", "danger")],
-        [btn("وضعیت سلف", "hm:selfstatus", "primary")],
+        [btn("سرگرمی", "hm:fun", "danger"), btn("سیو", "hm:save", "success"), btn("ست هلپر", "hm:sethelper", "danger")],
+        [btn("وضعیت سلف", "hm:selfstatus", "danger")],
+        [btn("حذف", "hm:delete", "primary"), btn("پیوی", "hm:pv", "primary")],
+        [btn("پنل", "hm:panelopts", "primary")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
@@ -469,6 +476,13 @@ def toggle_button(label, key, toggles):
     when off — read LIVE from the db on every render."""
     on = bool(toggles.get(key))
     return btn(("✓ " if on else "✗ ") + label, "ht:" + key,
+               "success" if on else "danger")
+
+
+def _state_toggle(label, data, on):
+    """Edit 50 — same ✓/✗ glass toggle for the پیوی / پنل pages
+    (state read live from selfbot_state on every render)."""
+    return btn(("✓ " if on else "✗ ") + label, data,
                "success" if on else "danger")
 
 
@@ -590,6 +604,101 @@ def render_page(uid, page, state, extra=None, db_path=None):
         kb = [
             [toggle_button("ساعت", "clock_on", toggles), toggle_button("فونت ساعت", "font_clock_on", toggles)],
             [toggle_button("ساعت بیو", "bio_clock_on", toggles), toggle_button("فونت ساعت بیو", "font_bio_clock_on", toggles)],
+            # Edit 50 — font pickers under the toggles.
+            [btn("انتخاب فونت ساعت", "hm:fontclock", "primary")],
+            [btn("انتخاب فونت ساعت بیو", "hm:fontbio", "primary")],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page in ("fontclock", "fontbio"):
+        # Edit 50 — numbers 1..10, each label rendered IN its clock
+        # font, primary; selected = success. The clock rotates
+        # through the selected set every minute (one = always it;
+        # none = the old all-10 rotation).
+        is_bio = page == "fontbio"
+        selected = (M.bio_clock_font_selection(path=db_path)
+                    if is_bio else M.clock_font_selection(path=db_path))
+        title = "انتخاب فونت ساعت بیو" if is_bio else "انتخاب فونت ساعت"
+        text = ("<b>🔤 %s:</b>\n\n"
+                "فونت‌هایی که می‌خوای رو انتخاب کن (۱ تا ۱۰ تا). "
+                "ساعت هر دقیقه بین فونت‌های انتخاب‌شده می‌چرخه؛ "
+                "یکی انتخاب کنی همیشه همونه." % title)
+        kb = []
+        row = []
+        for i in range(10):
+            row.append(btn(
+                M.clock_font_label(i),
+                "hfont:%s:%d" % ("bio" if is_bio else "clock", i),
+                "success" if i in selected else "primary"))
+            if len(row) == 5:
+                kb.append(row)
+                row = []
+        if row:
+            kb.append(row)
+        kb.append([btn("↩️ بازگشت", "hm:profile", "danger")])
+        return text, kb
+    if page == "delete":
+        # Edit 50 — حذف page (same text/keyboard the self renders
+        # for its reply-capture/progress edits).
+        try:
+            count = int(M.get_state("delete_count", "0",
+                                    path=db_path) or 0)
+        except (TypeError, ValueError):
+            count = 0
+        return (M.panel_delete_page_text(count),
+                M.panel_delete_page_keyboard(count))
+    if page == "delete_count":
+        text = ("<b>🗑️ حذف:</b>\n\nتعداد رو انتخاب کن، یا عدد رو "
+                "به همین پیام ریپلای کن (۱ تا ۱۰۰۰).")
+        return text, M.panel_delete_count_keyboard()
+    if page == "delete_running":
+        try:
+            count = int(M.get_state("delete_count", "0",
+                                    path=db_path) or 0)
+        except (TypeError, ValueError):
+            count = 0
+        return M.panel_delete_progress_text(0, count), []
+    if page == "pv":
+        # Edit 50 — پیوی guard: four glass toggles mirroring the
+        # typed commands. سکوت/بن are per-user (typed, reply/PV);
+        # their toggles show whether anyone is muted/banned and
+        # tapping clears the list.
+        muted = M.pv_muted_users(path=db_path)
+        banned = M.pv_banned_users(path=db_path)
+        text = ("<b>🔒 پیوی:</b>\n\n"
+                "<code>قفل پیوی روشن</code> / <code>قفل پیوی خاموش</code>\n"
+                "<code>پیوی بلاک روشن</code> / <code>پیوی بلاک خاموش</code>\n"
+                "<code>سکوت</code> / <code>حذف سکوت</code>\n"
+                "<code>بن پیوی</code>\n\n"
+                "سکوت و بن رو روی پیام طرف ریپلای کن یا توی پیویش بزن.")
+        kb = [
+            [_state_toggle("قفل پیوی", "hv:lock",
+                           M.pv_lock_is_on(path=db_path)),
+             _state_toggle("پیوی بلاک", "hv:block",
+                           M.pv_block_is_on(path=db_path))],
+            [_state_toggle("سکوت پیوی (%d)" % len(muted), "hv:mute",
+                           bool(muted)),
+             _state_toggle("بن پیوی (%d)" % len(banned), "hv:ban",
+                           bool(banned))],
+            [btn("↩️ بازگشت", "hm:menu", "danger")],
+        ]
+        return text, kb
+    if page == "panelopts":
+        # Edit 50 — پنل page: what the PHOTO panel (پنل هلپر)
+        # shows. Default OFF (red ✗); tap = on (green ✓).
+        text = ("<b>🖼️ پنل:</b>\n\n"
+                "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس "
+                "پنل نشون داده میشه رو انتخاب کن.")
+        kb = [
+            [_state_toggle("مشخصات", "hn:panel_opt_specs",
+                           M.panel_option_is_on("panel_opt_specs",
+                                                path=db_path))],
+            [_state_toggle("قیمت ارز", "hn:panel_opt_currency",
+                           M.panel_option_is_on("panel_opt_currency",
+                                                path=db_path))],
+            [_state_toggle("بیوگرافی", "hn:panel_opt_bio",
+                           M.panel_option_is_on("panel_opt_bio",
+                                                path=db_path))],
             [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
@@ -1161,7 +1270,11 @@ def handle_callback(uid, token, cb, db_path=None):
     # reply-capture needs, and an inline callback carries no chat
     # id at all. Message form: set chat+message ids as before AND
     # clear inline_message_id.
-    if is_inline:
+    # Edit 50 — Shorts picker taps (hq:) are NOT the panel: they
+    # must not overwrite the recorded panel identity.
+    if data.startswith("hq:"):
+        pass
+    elif is_inline:
         M.set_panel_state(uid, path=db_path, inline_message_id=inline_id)
     else:
         M.set_panel_state(uid, path=db_path, panel_chat_id=chat_id,
@@ -1182,7 +1295,8 @@ def handle_callback(uid, token, cb, db_path=None):
         if not M.self_is_on(path=db_path) and data not in (
                 "hm:menu", "hm:home", "hm:guide", "hm:selfstatus",
                 "ht:self_enabled", "ha:close", "ha:miniapp",
-                "hp:guide", "hp:menu"):
+                "hp:guide", "hp:menu") \
+                and not data.startswith("hq:cancel:"):
             answer(token, cb_id,
                    "سلف خاموشه — از وضعیت سلف روشنش کن", alert=True)
             answered[0] = True
@@ -1276,9 +1390,229 @@ def handle_callback(uid, token, cb, db_path=None):
                 return True
             toggles = get_toggles(uid, path=db_path)
             set_toggle(uid, key, not toggles.get(key), path=db_path)
+            # Edit 50 — clock/font toggles apply THAT SECOND: tell
+            # the self to tick now instead of waiting for the next
+            # minute boundary (the typed commands already do).
+            if key in ("clock_on", "font_clock_on", "bio_clock_on",
+                       "font_bio_clock_on"):
+                M.queue_helper_action(
+                    uid, "clock_apply",
+                    _action_target(uid, chat_id, msg_id, is_inline,
+                                   db_path=db_path, instance=instance),
+                    path=db_path)
             owning = _TOGGLE_PAGES.get(key, "menu")
             return finish_edit(show_page(token, uid, owning, db_path=db_path,
                                          chat_id=chat_id, message_id=msg_id))
+
+        # Edit 50 — حذف flow: انتخاب عدد (glass 50/150/200/250 or a
+        # typed reply), then شروع حذف queues the run for the self
+        # (progress edits come from the self).
+        if data.startswith("hd:"):
+            rest = data[3:]
+            if rest == "count":
+                M.set_panel_state(uid, path=db_path,
+                                  page="delete_count",
+                                  awaiting="delete_count")
+                return finish_edit(show_page(
+                    token, uid, "delete_count", db_path=db_path,
+                    chat_id=chat_id, message_id=msg_id))
+            if rest.startswith("count:"):
+                try:
+                    n = int(rest[6:])
+                except (TypeError, ValueError):
+                    n = 0
+                if n < 1 or n > M.DELETE_MAX:
+                    answer_fail("عدد باید بین ۱ و ۱۰۰۰ باشه",
+                                "data=" + data + " invalid delete count")
+                    return True
+                M.set_state("delete_count", str(n), path=db_path)
+                M.set_panel_state(uid, path=db_path, page="delete",
+                                  awaiting="")
+                return finish_edit(show_page(
+                    token, uid, "delete", db_path=db_path,
+                    chat_id=chat_id, message_id=msg_id))
+            if rest == "start":
+                try:
+                    n = int(M.get_state("delete_count", "0",
+                                        path=db_path) or 0)
+                except (TypeError, ValueError):
+                    n = 0
+                if n < 1 or n > M.DELETE_MAX:
+                    answer_fail("اول عدد رو انتخاب کن",
+                                "data=" + data + " delete start no count")
+                    return True
+                payload = _action_target(
+                    uid, chat_id, msg_id, is_inline, db_path=db_path,
+                    instance=instance)
+                payload["count"] = n
+                M.queue_helper_action(uid, "delete_start", payload,
+                                      path=db_path)
+                M.set_panel_state(uid, path=db_path,
+                                  page="delete_running", awaiting="")
+                return finish_edit(show_page(
+                    token, uid, "delete_running", db_path=db_path,
+                    chat_id=chat_id, message_id=msg_id))
+            answer_fail("دستور ناشناخته‌ست",
+                        "data=" + data + " unknown hd: action")
+            return True
+
+        # Edit 50 — پیوی toggles: lock/block flip the persisted
+        # state (typed commands mirror it); mute/ban toggles clear
+        # their per-user list when anyone is in it.
+        if data.startswith("hv:"):
+            sub = data[3:]
+            if sub == "lock":
+                now_on = not M.pv_lock_is_on(path=db_path)
+                M.set_state("pv_lock_on", "1" if now_on else "0",
+                            path=db_path)
+                M._pv_user_set_save("pv_lock_notified", set(),
+                                    path=db_path)
+            elif sub == "block":
+                now_on = not M.pv_block_is_on(path=db_path)
+                M.set_state("pv_block_on", "1" if now_on else "0",
+                            path=db_path)
+            elif sub == "mute":
+                if M.pv_muted_users(path=db_path):
+                    M._pv_user_set_save("pv_muted", set(),
+                                        path=db_path)
+                else:
+                    answer(token, cb_id,
+                           "کسی سکوت نیست — سکوت رو روی پیام طرف "
+                           "ریپلای کن یا توی پیویش بزن", alert=True)
+                    answered[0] = True
+                    return True
+            elif sub == "ban":
+                if M.pv_banned_users(path=db_path):
+                    M._pv_user_set_save("pv_banned", set(),
+                                        path=db_path)
+                else:
+                    answer(token, cb_id,
+                           "کسی بن نیست — بن پیوی رو روی پیام طرف "
+                           "ریپلای کن یا توی پیویش بزن", alert=True)
+                    answered[0] = True
+                    return True
+            else:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown hv: action")
+                return True
+            M.set_panel_state(uid, path=db_path, page="pv",
+                              awaiting="")
+            return finish_edit(show_page(
+                token, uid, "pv", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+
+        # Edit 50 — پنل photo options (مشخصات/قیمت ارز/بیوگرافی).
+        if data.startswith("hn:"):
+            key = data[3:]
+            if key not in M.PANEL_OPTION_KEYS:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown hn: option")
+                return True
+            now_on = not M.panel_option_is_on(key, path=db_path)
+            M.set_state(key, "1" if now_on else "0", path=db_path)
+            M.set_panel_state(uid, path=db_path, page="panelopts",
+                              awaiting="")
+            return finish_edit(show_page(
+                token, uid, "panelopts", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+
+        # Edit 50 — clock font pickers: tap toggles one font in
+        # the selected set (persisted), then the clock applies at
+        # once so the user sees the change this second.
+        if data.startswith("hfont:"):
+            parts = data.split(":")
+            if len(parts) != 3 or parts[1] not in ("clock", "bio"):
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown hfont: action")
+                return True
+            try:
+                idx = int(parts[2])
+            except (TypeError, ValueError):
+                idx = -1
+            if idx < 0 or idx > 9:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " hfont index range")
+                return True
+            is_bio = parts[1] == "bio"
+            selected = (M.bio_clock_font_selection(path=db_path)
+                        if is_bio
+                        else M.clock_font_selection(path=db_path))
+            if idx in selected:
+                selected.remove(idx)
+            else:
+                selected.append(idx)
+            M.set_state("bio_clock_fonts" if is_bio else "clock_fonts",
+                        ",".join(str(i) for i in sorted(selected)),
+                        path=db_path)
+            M.queue_helper_action(
+                uid, "clock_apply",
+                _action_target(uid, chat_id, msg_id, is_inline,
+                               db_path=db_path, instance=instance),
+                path=db_path)
+            page = "fontbio" if is_bio else "fontclock"
+            M.set_panel_state(uid, path=db_path, page=page,
+                              awaiting="")
+            return finish_edit(show_page(
+                token, uid, page, db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+
+        # Edit 50 — Shorts quality picker taps (message form: the
+        # picker is the helper's own photo message). کنسل deletes
+        # the picker; a quality queues the download for the self
+        # and the picker shows «در حال دانلود» meanwhile.
+        if data.startswith("hq:"):
+            rest = data[3:]
+            try:
+                picker = json.loads(
+                    M.get_state("shorts_picker", "", path=db_path)
+                    or "{}")
+            except Exception:
+                picker = {}
+            if rest.startswith("cancel:"):
+                ptoken = rest[len("cancel:"):]
+                if picker.get("token") == ptoken:
+                    M.set_state("shorts_picker", "", path=db_path)
+                if chat_id and msg_id:
+                    bot_api(token, "deleteMessage",
+                            {"chat_id": chat_id,
+                             "message_id": msg_id})
+                answer_ok()
+                return True
+            parts = rest.split(":")
+            if len(parts) != 2 or picker.get("token") != parts[0]:
+                answer(token, cb_id, "این انتخاب منقضی شده",
+                       alert=True)
+                answered[0] = True
+                return True
+            try:
+                idx = int(parts[1])
+            except (TypeError, ValueError):
+                idx = -1
+            options = picker.get("options") or []
+            if idx < 0 or idx >= len(options):
+                answer(token, cb_id, "این انتخاب منقضی شده",
+                       alert=True)
+                answered[0] = True
+                return True
+            M.queue_helper_action(
+                uid, "shorts_download",
+                {"token": parts[0], "index": idx,
+                 "chat_id": chat_id, "message_id": msg_id},
+                path=db_path)
+            if chat_id and msg_id:
+                res = bot_api(token, "editMessageCaption", {
+                    "chat_id": chat_id, "message_id": msg_id,
+                    "caption": "⏳ در حال دانلود %s..."
+                               % options[idx].get("label", ""),
+                })
+                if not (isinstance(res, dict) and res.get("ok")):
+                    bot_api(token, "editMessageText", {
+                        "chat_id": chat_id, "message_id": msg_id,
+                        "text": "⏳ در حال دانلود %s..."
+                                % options[idx].get("label", ""),
+                    })
+            answer_ok()
+            return True
 
         # Spam flow.
         if data.startswith("hs:"):
