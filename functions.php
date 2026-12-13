@@ -3452,7 +3452,8 @@ function selfDbFor($uid)
         return $db;
     }
     $row = selfAccountRow((int)$uid);
-    if (!$row || ($row["status"] ?? "") !== "active") {
+    if (!$row || ($row["status"] ?? "") !== "active"
+        || !selfSubscriptionLive($row)) {
         return null;
     }
     try {
@@ -3476,18 +3477,40 @@ function selfAccountRow($uid)
         return null;
     }
 }
+function selfSubscriptionLive($row)
+{
+    // Edit 52 fix — an "active" row past expires_at is NOT
+    // active (same rule as the Python helper gate).
+    $expires = (int)($row["expires_at"] ?? 0);
+    return $expires === 0 || $expires > time();
+}
 function selfAccountIsActive($uid)
 {
     if ((int)$uid === (int)OWNER_ID) {
         return true;
     }
     $row = selfAccountRow($uid);
-    return $row && ($row["status"] ?? "") === "active";
+    return $row && ($row["status"] ?? "") === "active"
+        && selfSubscriptionLive($row);
 }
 function selfDb()
 {
-    global $selfDb, $db;
-    return $selfDb ?? $db;
+    global $selfDb, $db, $selfUid;
+    if ($selfDb) return $selfDb;
+    // Edit 52 fix — an expired/unknown subscriber must never
+    // fall back to the MAIN db (Ali's state): an isolated empty
+    // db makes every self* read empty and every write harmless
+    // until the API gate refuses the request.
+    if (!empty($selfUid) && (int)$selfUid !== (int)OWNER_ID) {
+        static $isolated = null;
+        if ($isolated === null) {
+            $isolated = new PDO("sqlite::memory:");
+            $isolated->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            ensureSelfbotSchema($isolated);
+        }
+        return $isolated;
+    }
+    return $db;
 }
 
 function selfIsActive($uid)
@@ -3956,12 +3979,17 @@ function selfSetToggle($key, $on)
 function selfReset()
 {
     // Edit 37 — "ریست سلف": delete everything that belongs to the
-    // user WITHOUT logging out: enemies, managers, the recent cache
-    // (rows + their downloaded media files) and all toggles off.
-    // The session (self_accounts) and the subscription
-    // (selfbot_accounts) are NOT touched. The stored clock/bio bases
-    // are KEPT on purpose: the Python tick needs them to restore
-    // the name and bio within a minute of the flags going off.
+    // user WITHOUT logging out. Edit 52 fix: ALL Edit 52 state
+    // resets too (presence, chat format, panel options, pv
+    // lists, counter, last-seen watch, word filter, font sets,
+    // cleanup scan, game state, stale panel results), not just
+    // the old 8 toggles. The session (self_accounts) and the
+    // subscription (selfbot_accounts) are NOT touched. The
+    // stored clock/bio bases are KEPT on purpose: the Python
+    // tick needs them to restore the name and bio within a
+    // minute of the flags going off. Uptime and the shared dl/
+    // ledger (main db) also stay. وضعیت سلف returns to its
+    // default ON so the user can always recover.
     $db = selfDb();
     try {
         $db->exec("DELETE FROM selfbot_enemies");
@@ -3982,9 +4010,388 @@ function selfReset()
     } catch (Exception $e) {
     }
     try {
-        foreach (selfToggleKeys() as $k) {
-            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, '0') ON CONFLICT(key) DO UPDATE SET value = '0'")->execute([$k]);
+        $keep = ["clock_base_name", "bio_clock_base",
+            "bio_clock_last", "self_uptime_since", "dl_ledger"];
+        $keys = $db->query("SELECT key FROM selfbot_state")
+            ->fetchAll(PDO::FETCH_COLUMN);
+        $del = $db->prepare("DELETE FROM selfbot_state WHERE key = ?");
+        foreach ($keys as $k) {
+            if (!in_array($k, $keep, true)) $del->execute([$k]);
         }
+        $set = $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        foreach (selfToggleKeys() as $k) {
+            $set->execute([$k, "0"]);
+        }
+        foreach (["pv_lock_on", "pv_block_on", "panel_opt_specs",
+            "panel_opt_currency", "panel_opt_bio",
+            "presence_online", "presence_offline",
+            "presence_typing", "presence_video", "presence_game",
+            "msg_bold", "msg_copy", "msg_strike",
+            "counter_on"] as $k) {
+            $set->execute([$k, "0"]);
+        }
+        $set->execute(["self_enabled", "1"]);
+    } catch (Exception $e) {
+    }
+    try {
+        // Panel back to a clean menu; no stale awaiting/spam.
+        $db->exec("UPDATE helper_panel_state SET page = 'menu', awaiting = '', spam_running = 0, spam_job_id = 0, spam_text = '', spam_media_path = '', spam_count = 0");
+        // Cancel queued work from before the reset, then tell
+        // the live self to re-apply clocks/presence/status.
+        $db->exec("DELETE FROM helper_actions WHERE status = 'pending'");
+    } catch (Exception $e) {
+    }
+    selfQueueHelperAction("self_status", []);
+    selfQueueHelperAction("clock_apply", []);
+    selfQueueHelperAction("presence_apply", []);
+    return true;
+}
+// Edit 52 — کنترل تنظیمات mirrors the helper options EXACTLY:
+// every toggle the panel has, same state keys, so mini app and
+// panel stay in sync both ways (both read/write selfbot_state).
+function selfOptionKeys()
+{
+    return array_merge(selfToggleKeys(), [
+        "self_enabled", "pv_lock", "pv_block",
+        "panel_specs", "panel_currency", "panel_bio",
+        "presence_online", "presence_offline", "presence_typing",
+        "presence_video", "presence_game",
+        "msg_bold", "msg_copy", "msg_strike",
+    ]);
+}
+function selfStateMap()
+{
+    $out = [];
+    try {
+        $rows = selfDb()->query("SELECT key, value FROM selfbot_state")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            $out[$r["key"]] = (string)$r["value"];
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+function selfOptionsGet()
+{
+    $state = selfStateMap();
+    $toggles = selfToggles();
+    $defaults = [
+        "self_enabled" => true, "pv_lock" => false, "pv_block" => false,
+        "panel_specs" => false, "panel_currency" => false,
+        "panel_bio" => false,
+        "presence_online" => false, "presence_offline" => false,
+        "presence_typing" => false, "presence_video" => false,
+        "presence_game" => false,
+        "msg_bold" => false, "msg_copy" => false, "msg_strike" => false,
+    ];
+    // State-key aliases the Python side uses.
+    $aliases = [
+        "pv_lock" => "pv_lock_on", "pv_block" => "pv_block_on",
+        "panel_specs" => "panel_opt_specs",
+        "panel_currency" => "panel_opt_currency",
+        "panel_bio" => "panel_opt_bio",
+    ];
+    foreach ($defaults as $k => $def) {
+        $sk = $aliases[$k] ?? $k;
+        $toggles[$k] = isset($state[$sk]) ? ($state[$sk] === "1") : $def;
+    }
+    $countList = function ($key) use ($state) {
+        $raw = $state[$key] ?? "";
+        if ($raw === "") return 0;
+        $data = json_decode($raw, true);
+        return is_array($data) ? count($data) : 0;
+    };
+    // Edit 52 fix — the API speaks CHIP numbers (1..10); state
+    // stores 0-based font indices. Display used to return the
+    // raw indices, shifting every selected chip by one (font 0
+    // and chip 10 never showed selected).
+    $fonts = function ($key) use ($state) {
+        $raw = trim($state[$key] ?? "");
+        if ($raw === "") return [];
+        $out = [];
+        foreach (explode(",", $raw) as $v) {
+            $idx = (int)trim($v);
+            if ($idx >= 0 && $idx <= 9) $out[] = $idx + 1;
+        }
+        sort($out);
+        return $out;
+    };
+    $lastseen = json_decode($state["lastseen_watch"] ?? "", true);
+    if (!is_array($lastseen) || empty($lastseen["user_id"])) {
+        $lastseen = ["on" => false, "username" => "", "name" => ""];
+    } else {
+        $lastseen = ["on" => true,
+            "username" => (string)($lastseen["username"] ?? ""),
+            "name" => (string)($lastseen["name"] ?? "")];
+    }
+    $counter = json_decode($state["counter_state"] ?? "", true);
+    $counterOn = (($state["counter_on"] ?? "0") === "1");
+    $words = json_decode($state["word_filter"] ?? "", true);
+    return [
+        "toggles" => $toggles,
+        "counts" => [
+            "pv_muted" => $countList("pv_muted"),
+            "pv_banned" => $countList("pv_banned"),
+        ],
+        "fonts" => [
+            "clock" => $fonts("clock_fonts"),
+            "bio" => $fonts("bio_clock_fonts"),
+        ],
+        "lastseen" => $lastseen,
+        "counter" => [
+            "on" => $counterOn,
+            "count" => $counterOn && is_array($counter)
+                ? (int)($counter["count"] ?? 0) : 0,
+            "chat_id" => $counterOn && is_array($counter)
+                ? (int)($counter["chat_id"] ?? 0) : 0,
+        ],
+        "word_filter" => is_array($words)
+            ? array_values(array_filter(array_map("strval", $words))) : [],
+    ];
+}
+function selfOptionSet($key, $on)
+{
+    // Edit 52 — font picker chips: font_clock_1..10 / font_bio_1..10
+    // toggle one font in the selected set (0-based in state).
+    if (preg_match('/^font_(clock|bio)_(\d{1,2})$/', $key, $m)) {
+        $idx = (int)$m[2] - 1;
+        if ($idx < 0 || $idx > 9) return false;
+        $stateKey = $m[1] === "bio" ? "bio_clock_fonts" : "clock_fonts";
+        $state = selfStateMap();
+        $sel = [];
+        foreach (explode(",", trim($state[$stateKey] ?? "")) as $v) {
+            if (trim($v) === "") continue;
+            $idx2 = (int)trim($v);
+            if ($idx2 >= 0 && $idx2 <= 9 && !in_array($idx2, $sel, true)) {
+                $sel[] = $idx2;
+            }
+        }
+        if ($on && !in_array($idx, $sel, true)) $sel[] = $idx;
+        if (!$on) $sel = array_values(array_diff($sel, [$idx]));
+        sort($sel);
+        try {
+            selfDb()->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+                ->execute([$stateKey, implode(",", $sel)]);
+        } catch (Exception $e) {
+            return false;
+        }
+        selfQueueHelperAction("clock_apply", []);
+        return true;
+    }
+    if (in_array($key, selfToggleKeys(), true)) {
+        if (!selfSetToggle($key, $on)) return false;
+        // Clock/font flips apply at once (same as the panel).
+        if (in_array($key, ["clock_on", "font_clock_on", "bio_clock_on", "font_bio_clock_on"], true)) {
+            selfQueueHelperAction("clock_apply", []);
+        }
+        return true;
+    }
+    $aliases = [
+        "pv_lock" => "pv_lock_on", "pv_block" => "pv_block_on",
+        "panel_specs" => "panel_opt_specs",
+        "panel_currency" => "panel_opt_currency",
+        "panel_bio" => "panel_opt_bio",
+    ];
+    $plain = ["self_enabled", "presence_online", "presence_offline",
+        "presence_typing", "presence_video", "presence_game",
+        "msg_bold", "msg_copy", "msg_strike"];
+    if (!isset($aliases[$key]) && !in_array($key, $plain, true)) {
+        return false;
+    }
+    $db = selfDb();
+    $set = function ($k, $v) use ($db) {
+        $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            ->execute([$k, $v ? "1" : "0"]);
+    };
+    try {
+        if ($on && $key === "presence_online") $set("presence_offline", false);
+        if ($on && $key === "presence_offline") $set("presence_online", false);
+        if ($on && in_array($key, ["presence_typing", "presence_video", "presence_game"], true)) {
+            foreach (["presence_typing", "presence_video", "presence_game"] as $o) {
+                if ($o !== $key) $set($o, false);
+            }
+        }
+        $set($aliases[$key] ?? $key, $on);
+    } catch (Exception $e) {
+        return false;
+    }
+    if (strpos($key, "presence_") === 0) {
+        selfQueueHelperAction("presence_apply", []);
+    }
+    if ($key === "self_enabled") {
+        selfQueueHelperAction("self_status", []);
+    }
+    return true;
+}
+function selfQueueHelperAction($action, $payload)
+{
+    global $uid, $selfUid;
+    $uid = (int)($uid ?? $selfUid ?? OWNER_ID);
+    try {
+        selfDb()->prepare("INSERT INTO helper_actions (user_id, action, payload, status, created_at) VALUES (?, ?, ?, 'pending', ?)")
+            ->execute([(int)$uid, $action, json_encode($payload ?: new stdClass()), time()]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+// Edit 52 — mini-app action buttons queue a mini_* helper
+// action for the self; the result (text + structured data) is
+// read back from state (panel_result_<action>). Edit 52 fix:
+// every tap carries a fresh NONCE and the poll only accepts a
+// result with the same nonce — a previous action's stale
+// result can never surface, and پروکسی/پاکسازی چنل/نرخ ارز/
+// پاکسازی فضای ذخیره run through the result path like the rest
+// (they used to edit only the helper panel, so the mini app
+// showed an empty «✅ انجام شد»).
+function selfPanelAction($panelAction, $payload)
+{
+    $map = [
+        "currency" => "mini_currency",
+        "proxy" => "mini_proxy",
+        "storage_wipe" => "mini_storage_wipe",
+        "cleanup_scan" => "mini_cleanup_scan",
+        "cleanup_run" => "mini_cleanup_run",
+        "counter" => "mini_counter",
+        "lastseen" => "mini_lastseen",
+        "word_filter" => "mini_word_filter",
+        "game_ttt" => "mini_game_ttt",
+        "game_dice" => "mini_game_dice",
+        "reset_all" => "reset_all",
+        "ping" => "mini_ping",
+        "specs" => "mini_specs",
+        "id" => "mini_id",
+        "install" => "mini_install",
+        "enemy_list" => "mini_enemy_list",
+        "manager_list" => "mini_manager_list",
+        "update" => "mini_update",
+        "panel" => "mini_panel",
+        "group_commands" => "mini_group_commands",
+        "pv_clear_muted" => "mini_pv_clear_muted",
+        "pv_clear_banned" => "mini_pv_clear_banned",
+        "spam" => "mini_spam",
+        "delete" => "mini_delete",
+        "download" => "mini_download",
+        "fun" => "mini_fun",
+        "autoclicker" => "mini_autoclicker",
+    ];
+    if (!isset($map[$panelAction])) return false;
+    $payload = is_array($payload) ? $payload : [];
+    try {
+        $nonce = bin2hex(random_bytes(8));
+    } catch (Exception $e) {
+        $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
+    }
+    $payload["_nonce"] = $nonce;
+    if (!selfQueueHelperAction($map[$panelAction], $payload)) {
+        return false;
+    }
+    return $nonce;
+}
+function selfPanelResult($panelAction, $nonce = "")
+{
+    $state = selfStateMap();
+    $raw = $state["panel_result_" . $panelAction] ?? "";
+    $text = "";
+    $data = [];
+    $resultNonce = null;
+    $decoded = json_decode($raw, true);
+    if (is_array($decoded) && array_key_exists("text", $decoded)) {
+        $text = (string)$decoded["text"];
+        $data = is_array($decoded["data"] ?? null)
+            ? $decoded["data"] : [];
+        $resultNonce = (string)($decoded["nonce"] ?? "");
+    } elseif ($raw !== "") {
+        $text = $raw; // legacy plain-text result
+    }
+    // Nonce gate: with a nonce, ONLY its own result counts.
+    if ($nonce !== "" && $resultNonce !== (string)$nonce) {
+        return ["done" => false, "text" => "", "data" => []];
+    }
+    $done = false;
+    if ($nonce !== "" && $resultNonce === (string)$nonce) {
+        $done = true;
+    } else {
+        $queuedAction = $panelAction === "reset_all"
+            ? "reset_all" : "mini_" . $panelAction;
+        try {
+            $stmt = selfDb()->prepare("SELECT status FROM helper_actions WHERE action = ? ORDER BY id DESC LIMIT 1");
+            $stmt->execute([$queuedAction]);
+            $status = $stmt->fetchColumn();
+            $done = ($status === "done" || $status === "failed");
+        } catch (Exception $e) {
+        }
+    }
+    return ["done" => $done, "text" => $text, "data" => $data];
+}
+// Edit 52 — «حذف کامل اطلاعات»: wipe ALL of the user's stored
+// data (helper row, panel state, toggles/state, enemies/managers,
+// recent rows+files, session) so an old account behaves exactly
+// like a new one. Subscription stays. Also drops a stale main-db
+// helper row for this uid (pre-Edit-39 leftover).
+function selfResetAll($uid)
+{
+    global $db;
+    $uid = (int)$uid;
+    $userDb = selfDb();
+    try {
+        $paths = $userDb->query("SELECT media_path FROM selfbot_recent WHERE media_path != ''")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($paths as $p) {
+            if (is_string($p) && $p !== "") @unlink($p);
+        }
+    } catch (Exception $e) {
+    }
+    // Cache-dir files + dl/ files ledgered to this user (the
+    // Python reset does the same; doing it here too means the
+    // wipe is complete even while the self process is down).
+    $baseDir = dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db"));
+    $cacheDir = $baseDir . ($uid === (int)OWNER_ID
+        ? "/selfbot_cache" : "/selfbot_cache_" . $uid);
+    if (is_dir($cacheDir)) {
+        foreach (glob($cacheDir . "/*") ?: [] as $f) {
+            if (is_file($f)) @unlink($f);
+        }
+    }
+    try {
+        $raw = $db->query("SELECT value FROM selfbot_state WHERE key = 'dl_ledger'")->fetchColumn();
+        $ledger = json_decode((string)$raw, true);
+        if (is_array($ledger)) {
+            $keep = [];
+            foreach ($ledger as $name => $meta) {
+                if ((int)($meta[1] ?? 0) === $uid) {
+                    @unlink($baseDir . "/dl/" . basename((string)$name));
+                } else {
+                    $keep[$name] = $meta;
+                }
+            }
+            $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('dl_ledger', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+                ->execute([json_encode($keep ?: new stdClass())]);
+        }
+    } catch (Exception $e) {
+    }
+    // Edit 52 fix — self_login goes too: phone, code, password
+    // AND the stored API ID/Hash (a fresh account has no row).
+    foreach (["selfbot_enemies", "selfbot_managers", "selfbot_recent", "selfbot_state", "self_accounts", "self_lease", "self_login"] as $t) {
+        try { $userDb->exec("DELETE FROM " . $t); } catch (Exception $e) {}
+    }
+    foreach (["self_helper", "helper_panel_state", "helper_actions"] as $t) {
+        try {
+            $userDb->prepare("DELETE FROM " . $t . " WHERE user_id = ?")->execute([$uid]);
+        } catch (Exception $e) {}
+    }
+    if ($db !== $userDb) {
+        try {
+            $db->prepare("DELETE FROM self_helper WHERE user_id = ?")->execute([$uid]);
+        } catch (Exception $e) {}
+    }
+    // Edit 52 fix — signal the LIVE self process: it polls this
+    // flag (action loop + run loop), wipes again and
+    // disconnects, so it cannot rewrite state/session after
+    // this wipe. Same completeness as the helper path.
+    try {
+        $userDb->exec("CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)");
+        $userDb->prepare("INSERT INTO selfbot_state (key, value) VALUES ('reset_all_requested', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            ->execute([(string)time()]);
     } catch (Exception $e) {
     }
     return true;
