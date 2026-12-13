@@ -795,7 +795,49 @@ switch ($action) {
         // out — the session and the subscription stay.
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfReset();
-        apiOut(["ok" => true, "toggles" => selfToggles()]);
+        $opts = selfOptionsGet();
+        apiOut(["ok" => true, "toggles" => $opts["toggles"],
+            "counts" => $opts["counts"], "fonts" => $opts["fonts"],
+            "lastseen" => $opts["lastseen"],
+            "counter" => $opts["counter"],
+            "word_filter" => $opts["word_filter"]]);
+
+    case "self_options_get":
+        // Edit 52 — کنترل تنظیمات mirrors the helper options.
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $opts = selfOptionsGet();
+        apiOut(["ok" => true, "toggles" => $opts["toggles"], "counts" => $opts["counts"], "fonts" => $opts["fonts"], "lastseen" => $opts["lastseen"], "counter" => $opts["counter"], "word_filter" => $opts["word_filter"]]);
+
+    case "self_option_set":
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $key = (string)($input["key"] ?? "");
+        $on = !empty($input["on"]);
+        if (!selfOptionSet($key, $on)) apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
+        $opts = selfOptionsGet();
+        apiOut(["ok" => true, "toggles" => $opts["toggles"], "counts" => $opts["counts"], "fonts" => $opts["fonts"], "lastseen" => $opts["lastseen"], "counter" => $opts["counter"], "word_filter" => $opts["word_filter"]]);
+
+    case "self_panel_action":
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $panelAction = (string)($input["panel_action"] ?? "");
+        $payload = $input["payload"] ?? [];
+        $nonce = selfPanelAction($panelAction, is_array($payload) ? $payload : []);
+        if (!$nonce) {
+            apiOut(["ok" => false, "error" => "اکشن نامعتبر."], 400);
+        }
+        apiOut(["ok" => true, "queued" => true, "nonce" => $nonce]);
+
+    case "self_panel_result":
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $panelAction = (string)($input["panel_action"] ?? "");
+        $r = selfPanelResult($panelAction, (string)($input["nonce"] ?? ""));
+        apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
+
+    case "self_reset_all":
+        // Edit 52 — «حذف کامل اطلاعات»: everything wiped incl.
+        // session; the user logs in fresh like a new account.
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        selfResetAll($uid);
+        apiOut(["ok" => true]);
 
     case "self_accounts_list":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);

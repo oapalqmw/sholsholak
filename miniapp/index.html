@@ -555,6 +555,149 @@
     font-size:15px;font-weight:800;transition:transform .12s ease;
   }
   .ctl-reset:active{transform:scale(.97)}
+  /* Edit 52 fix — کنترل تنظیمات stays PURPLE NEON in every
+     theme (Ali): pin the accent variables on the entry box and
+     the whole controls view, whatever theme the app uses.
+     Green/red toggle semantics stay as they are. */
+  .self-controls-entry, #view-self-controls{
+    --acc:168,85,247; --acc-solid:#a855f7; --acc-deep:#7e22ce;
+    --acc-deep-rgb:126,34,206; --acc-light:#c084fc;
+    --acc-neon:#d8b4fe; --acc-dark:#4c1d95;
+    --violet:#a855f7; --violet-dark:#7e22ce; --violet-light:#c084fc;
+    --neon:#d8b4fe; --text:#f3e8ff; --muted:#c4b5fd;
+    --border:rgba(168,85,247,.25); --card:rgba(168,85,247,.1);
+    --card-border:rgba(168,85,247,.25);
+  }
+  /* Edit 52 — کنترل تنظیمات entry: much bigger box, strong purple
+     neon glow, big bold centered title (Ali: it must stand out). */
+  .self-controls-entry{
+    padding:28px 18px;cursor:pointer;text-align:center;
+    border:2px solid rgba(var(--acc),.95);
+    background:linear-gradient(135deg, rgba(var(--acc),.36), rgba(var(--acc),.10));
+    box-shadow:0 0 28px rgba(var(--acc),.70),0 0 68px rgba(var(--acc-deep-rgb),.50),inset 0 0 28px rgba(var(--acc),.30);
+  }
+  .self-controls-entry:active{transform:scale(.97)}
+  .ctl-entry-title{
+    font-size:21px;font-weight:900;color:#fff;text-align:center;
+    text-shadow:0 0 16px rgba(var(--acc),.95),0 0 34px rgba(var(--acc-deep-rgb),.8);
+  }
+  /* Edit 52 — the options menu mirrors the helper-bot menu exactly
+     (same rows, same order), purple neon glass buttons. */
+  #view-self-controls .page-title{font-size:24px;font-weight:900;margin-bottom:6px}
+  #view-self-controls .page-sub{color:var(--muted);font-size:13.5px;line-height:1.8;margin-bottom:16px}
+  .opt-row{display:flex;gap:8px;margin-bottom:8px}
+  .opt-btn{
+    flex:1;min-width:0;cursor:pointer;padding:15px 6px;border-radius:14px;
+    font-family:inherit;font-size:14.5px;font-weight:800;color:var(--text);
+    border:1.5px solid rgba(var(--acc),.60);
+    background:linear-gradient(135deg, rgba(var(--acc),.24), rgba(var(--acc),.06));
+    box-shadow:0 0 14px rgba(var(--acc),.30);
+    transition:transform .12s ease;
+  }
+  .opt-btn:active{transform:scale(.96)}
+  .opt-sec-lbl{font-size:14px;font-weight:800;color:var(--neon);margin:16px 2px 9px}
+  .opt-input{
+    width:100%;padding:13px 14px;border-radius:13px;font-size:15px;font-family:inherit;
+    color:var(--text);background:rgba(255,255,255,.07);
+    border:1px solid rgba(var(--acc),.40);margin-bottom:10px;
+  }
+  .opt-input:focus{border-color:var(--violet-light);box-shadow:0 0 0 3px rgba(var(--acc),.28)}
+  .opt-presets{display:flex;gap:8px;margin-bottom:12px}
+  .opt-preset{
+    flex:1;cursor:pointer;padding:11px 4px;border-radius:12px;font-family:inherit;
+    font-size:14px;font-weight:800;color:var(--text);
+    border:1.5px solid rgba(var(--acc),.50);background:rgba(var(--acc),.14);
+    box-shadow:0 0 12px rgba(var(--acc),.22);transition:transform .12s ease;
+  }
+  .opt-preset:active{transform:scale(.95)}
+  .opt-run{
+    width:100%;margin-bottom:10px;padding:14px;border:none;border-radius:99px;cursor:pointer;
+    font-size:15.5px;font-weight:800;font-family:inherit;color:#fff;
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    box-shadow:0 6px 22px rgba(var(--acc),.55);
+    transition:transform .12s ease,filter .2s;
+  }
+  .opt-run:active{transform:scale(.97);filter:brightness(1.15)}
+  .opt-run:disabled{opacity:.55}
+  .opt-result{
+    white-space:pre-wrap;word-break:break-word;line-height:1.9;
+    padding:13px 15px;border-radius:14px;margin:4px 0 12px;
+    font-size:14px;font-weight:700;color:var(--text);
+    border:1.5px solid rgba(var(--acc),.50);
+    background:linear-gradient(135deg, rgba(var(--acc),.18), rgba(var(--acc),.05));
+    box-shadow:0 0 16px rgba(var(--acc),.25);
+  }
+  .opt-back{
+    width:100%;margin-top:16px;padding:13px;border-radius:14px;cursor:pointer;
+    font-family:inherit;font-size:14.5px;font-weight:800;color:var(--neon);
+    border:1.5px solid rgba(var(--acc),.50);background:rgba(var(--acc),.10);
+    transition:transform .12s ease;
+  }
+  .opt-back:active{transform:scale(.97)}
+  .opt-sep{text-align:center;color:var(--muted);font-weight:800;letter-spacing:2px;margin:10px 0}
+  .opt-danger{background:linear-gradient(135deg,#b91c1c,#ef4444);box-shadow:0 6px 22px rgba(239,68,68,.45)}
+  .opt-green{background:linear-gradient(135deg,#15803d,#22c55e);box-shadow:0 6px 22px rgba(34,197,94,.40)}
+  .opt-blue{background:linear-gradient(135deg,#1d4ed8,#3b82f6);box-shadow:0 6px 22px rgba(59,130,246,.45)}
+  .proxy-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin:4px 0 12px}
+  .proxy-link{
+    text-align:center;padding:10px 2px;border-radius:11px;font-size:13px;font-weight:800;
+    color:#fff;text-decoration:none;border:1.5px solid rgba(168,85,247,.75);
+    background:linear-gradient(135deg, rgba(168,85,247,.38), rgba(126,34,206,.16));
+    box-shadow:0 0 13px rgba(168,85,247,.38);
+  }
+  .proxy-link:active{transform:scale(.94)}
+  .cleanup-cat{
+    width:100%;margin-bottom:9px;padding:14px;border-radius:14px;cursor:pointer;
+    font-family:inherit;font-size:14.5px;font-weight:800;color:#fff;
+    transition:transform .12s ease;
+  }
+  .cleanup-cat:active{transform:scale(.97)}
+  .cleanup-cat.danger{border:1.5px solid rgba(248,113,113,.85);background:linear-gradient(135deg, rgba(220,38,38,.55), rgba(248,113,113,.14));box-shadow:0 0 16px rgba(248,113,113,.35)}
+  .cleanup-cat.success{border:1.5px solid rgba(74,222,128,.85);background:linear-gradient(135deg, rgba(22,163,74,.50), rgba(74,222,128,.12));box-shadow:0 0 16px rgba(74,222,128,.32)}
+  .confirm-row{display:flex;gap:9px;margin-bottom:9px}
+  .confirm-row .opt-run{flex:1;margin-bottom:0}
+  .game-grid{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  .game-round{
+    flex:1 1 16%;min-width:52px;padding:13px 4px;border-radius:12px;cursor:pointer;
+    font-family:inherit;font-size:15px;font-weight:800;color:#fff;
+    border:1.5px solid rgba(59,130,246,.85);
+    background:linear-gradient(135deg,#1d4ed8,#3b82f6);
+    box-shadow:0 0 14px rgba(59,130,246,.40);transition:transform .12s ease;
+  }
+  .game-round:active{transform:scale(.94)}
+  .font-grid{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:6px}
+  .font-chip{
+    cursor:pointer;min-width:44px;padding:10px 8px;border-radius:12px;font-family:inherit;
+    font-size:14px;font-weight:800;transition:transform .12s ease;
+  }
+  .font-chip:active{transform:scale(.93)}
+  .font-chip.on{color:#4ade80;border:1.5px solid rgba(74,222,128,.80);background:rgba(74,222,128,.16);box-shadow:0 0 14px rgba(74,222,128,.32)}
+  .font-chip.off{color:var(--muted);border:1.5px solid rgba(var(--acc),.40);background:rgba(var(--acc),.08)}
+  /* Edit 52 — حذف کامل اطلاعات: red, stronger than ریست سلف, with
+     an inline two-step confirmation. */
+  .ctl-wipe{
+    cursor:pointer;border-radius:16px;padding:16px;margin:12px 0;text-align:center;
+    border:2px solid rgba(248,113,113,.95);color:#fca5a5;
+    background:linear-gradient(135deg, rgba(248,113,113,.30), rgba(248,113,113,.08));
+    box-shadow:0 0 22px rgba(248,113,113,.45);
+    font-size:16px;font-weight:900;transition:transform .12s ease;
+  }
+  .ctl-wipe:active{transform:scale(.97)}
+  .wipe-confirm{
+    border-radius:16px;padding:16px;margin:0 0 12px;text-align:center;
+    border:1.5px solid rgba(248,113,113,.80);
+    background:linear-gradient(135deg, rgba(248,113,113,.20), rgba(248,113,113,.05));
+    box-shadow:0 0 18px rgba(248,113,113,.30);
+  }
+  .wipe-confirm p{font-size:14px;font-weight:800;line-height:1.9;color:var(--text);margin-bottom:14px}
+  .wipe-btns{display:flex;gap:10px}
+  .wipe-yes,.wipe-no{
+    flex:1;cursor:pointer;padding:12px 8px;border-radius:12px;font-family:inherit;
+    font-size:14px;font-weight:800;transition:transform .12s ease;
+  }
+  .wipe-yes{color:#fff;border:1.5px solid rgba(248,113,113,.95);background:rgba(220,38,38,.55);box-shadow:0 0 16px rgba(248,113,113,.45)}
+  .wipe-no{color:#4ade80;border:1.5px solid rgba(74,222,128,.85);background:rgba(74,222,128,.14);box-shadow:0 0 14px rgba(74,222,128,.35)}
+  .wipe-yes:active,.wipe-no:active{transform:scale(.95)}
   /* Edit 34 — the blinking green neon online dot on the avatar's
      bottom corner, and the آنلاین line under the account name. */
   #selfAvatarHost{position:relative;display:inline-block;line-height:0}
@@ -839,14 +982,25 @@
         <div class="cmd-card" id="selfCmds"></div>
       </div>
     </div>
-    <!-- Edit 37 — the control page (کنترل گزینه‌ها): all toggleable
-         options as neon boxes (green on / red off), plus ریست سلف. -->
+    <!-- Edit 52 — کنترل تنظیمات: mirrors the helper-bot options
+         menu exactly (same rows/order); each option opens its own
+         sub-page. ریست سلف + حذف کامل اطلاعات live under the menu. -->
     <div id="view-self-controls" style="display:none">
       <button class="back-btn" id="selfControlsBackBtn">› بازگشت</button>
       <h1 class="page-title" id="selfControlsTitle"></h1>
       <p class="page-sub" id="selfControlsHint"></p>
       <div id="selfControlsBoxes"></div>
-      <div class="ctl-reset" id="selfResetBtn"></div>
+      <div id="selfControlsFoot">
+        <div class="ctl-reset" id="selfResetBtn"></div>
+        <div class="ctl-wipe" id="selfWipeBtn"></div>
+        <div class="wipe-confirm" id="selfWipeConfirm" style="display:none">
+          <p id="selfWipeWarn"></p>
+          <div class="wipe-btns">
+            <button class="wipe-yes" id="selfWipeYes"></button>
+            <button class="wipe-no" id="selfWipeNo"></button>
+          </div>
+        </div>
+      </div>
     </div>
     <!-- self attacker login (Edit 27): phone -> code -> 2FA password -->
     <div id="view-self-login" style="display:none">
@@ -915,39 +1069,33 @@
   var myRole = "user"; // main_owner | owner | admin | user
   var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
   var selfAllowed = false; // Edit 33 — Ali or an active subscriber (me.self_allowed)
+  var meData = null; // full user object from the server (photo + names)
   // Edit 48 — the panel's مینی اپ button deep-links with
   // ?startapp=self: owner/active subscribers land straight in
-  // بخش سلف اتکر; a plain user lands on the MAIN PAGE (the Edit 47
-  // «شما دسترسی ندارید» screen is gone).
+  // بخش سلف اتکر; a plain user lands on the MAIN PAGE.
   // Edit 49 — read the start param from EVERY place Telegram may
   // put it: initDataUnsafe.start_param, the raw initData string
   // (start_param=...), the URL hash (tgWebAppStartParam=...) and
-  // the query string. Edit 48 read only initDataUnsafe and Ali
-  // still landed on the main page — one missing field must not
-  // lose the deep link.
+  // the query string. Edit 50 — re-read at boot and when api "me"
+  // resolves, in case the Telegram objects populated late.
+  var MAIN_OWNER_ID = 8966326173;
   function readStartParam(){
     try {
-      if (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param)
-        return String(tg.initDataUnsafe.start_param);
+      var w = (window.Telegram && window.Telegram.WebApp)
+        ? window.Telegram.WebApp : tg;
+      if (w && w.initDataUnsafe && w.initDataUnsafe.start_param)
+        return String(w.initDataUnsafe.start_param);
+      var raw = (w && w.initData) || initData || "";
+      var m = /(?:^|&)start_param=([^&]*)/.exec(raw);
+      if (m) return decodeURIComponent(m[1]);
+      m = /[#?&]tgWebAppStartParam=([^&]*)/.exec(location.hash || "");
+      if (m) return decodeURIComponent(m[1]);
+      m = /[?&](?:startapp|tgWebAppStartParam)=([^&]*)/.exec(location.search || "");
+      if (m) return decodeURIComponent(m[1]);
     } catch (e) {}
-    var sources = [initData || "",
-                   (window.location && window.location.hash) || "",
-                   (window.location && window.location.search) || ""];
-    for (var i = 0; i < sources.length; i++) {
-      var m = /(?:^|[?&#])(?:start_param|tgWebAppStartParam|startapp)=([^&#]*)/.exec(sources[i]);
-      if (m) { try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; } }
-    }
     return "";
   }
   var startParam = readStartParam();
-  // Edit 50 — the main owner's id (same constant as the server):
-  // with ?startapp=self he lands in بخش سلف اتکر IMMEDIATELY at
-  // boot, without waiting for api "me" — Edit 49 still landed him
-  // on the main page, so the landing must not depend on one
-  // request resolving in time (or at all). The server answer then
-  // only refreshes the page (or drops to the login step).
-  var MAIN_OWNER_ID = 8966326173;
-  var meData = null; // full user object from the server (photo + names)
 
   /* ---------- i18n + appearance settings (Edit 17) ---------- */
   var LANG = "fa";
@@ -1025,14 +1173,33 @@
       self_cmd_group_recent: "ریسنت و دانلود", self_cmd_group_spam: "اسپم",
       self_cmd_group_enemy: "دشمن", self_cmd_group_manager: "مدیر",
       self_cmd_group_tools: "ابزار",
+      self_cmd_group_new: "جدیدها",
+      self_cmd_delete: "حذف پیام‌های خودت توی همین چت (۱ تا ۱۰۰۰)",
+      self_cmd_pv: "قفل/بلاک/سکوت/بن پیوی",
+      self_cmd_fun: "تاس، فوتبال، دارت، بولینگ — تا بهترین عدد تکرار می‌شه",
+      self_cmd_self_status: "روشن/خاموش کردن سلف",
+      self_cmd_misc: "نمایش آنلاین/آفلاین/تایپ/ارسال ویدیو/بازی، نرخ ارز، چک لست سین، شمارش پیام",
+      self_cmd_proxy: "پروکسی‌های MTProto جدید و تست‌شده",
+      self_cmd_autoclicker: "روی پیام/لینک ربات جوین اجباری ریپلای کن",
+      self_cmd_group_cmds: "بن/سکوت/پین و حذفشون، با زمان یا بدون زمان",
+      self_cmd_game: "دوز و بازی‌های ایموجی",
+      self_cmd_cleanup: "شناسایی و پاکسازی چنل‌ها، گپ‌ها، بات‌ها و پیوی‌های قدیمی",
+      self_cmd_chat: "پیام بولد/کپی شونده/خط خورده و فیلتر کلمه پیوی",
       self_own_api: "API خودم رو دارم",
       self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها", self_box_helper: "هلپر",
       self_box_sub: "مدت زمان اشتراک", self_sub_unlimited: "نامحدود",
       self_box_ping: "پینگ سلف", self_ping_tap: "برای پینگ جدید بزن",
       self_confirm_q: "مطمئنی سلف لاگ اوت بزنه؟",
       self_confirm_yes: "بله", self_confirm_no: "خیر",
-      self_controls_title: "کنترل گزینه‌ها",
-      self_controls_hint: "روی هر گزینه بزن تا خاموش/روشن بشه",
+      self_controls_title: "کنترل تنظیمات",
+      self_controls_hint: "دقیقاً مثل منوی گزینه‌های هلپر — روی هر گزینه بزن تا صفحه‌ش باز بشه",
+      self_wipe: "حذف کامل اطلاعات",
+      self_wipe_warn: "⚠️ همه اطلاعاتت پاک می‌شه: سشن ورود، دشمن‌ها، مدیرها، ریسنت، هلپر و همه تنظیمات. لاگ اوت هم می‌زنی و باید از اول وارد بشی. مطمئنی؟",
+      self_wipe_yes: "بله، همه رو حذف کن", self_wipe_no: "نه",
+      self_wipe_done: "همه اطلاعاتت حذف شد",
+      opt_doing: "در حال انجام…",
+      opt_timeout: "جواب نیومد — یه بار دیگه بزن.",
+      opt_cmds: "دستورات — بزن تا کپی بشه",
       self_ctl_clock: "ساعت", self_ctl_font_clock: "فونت ساعت",
       self_ctl_bio_clock: "ساعت بیو", self_ctl_font_bio_clock: "فونت ساعت بیو",
       self_ctl_recent: "ریسنت", self_ctl_downloader: "دانلودر",
@@ -1200,14 +1367,33 @@
       self_cmd_group_recent: "Recent & download", self_cmd_group_spam: "Spam",
       self_cmd_group_enemy: "Enemy", self_cmd_group_manager: "Manager",
       self_cmd_group_tools: "Tools",
+      self_cmd_group_new: "New",
+      self_cmd_delete: "Delete your own messages in this chat (1-1000)",
+      self_cmd_pv: "PV lock/block/mute/ban",
+      self_cmd_fun: "Dice, football, dart, bowling — re-rolled to the best value",
+      self_cmd_self_status: "Turn the self on/off",
+      self_cmd_misc: "Online/offline/typing/video/game presence, currency, last-seen check, message counter",
+      self_cmd_proxy: "Fresh checked MTProto proxies",
+      self_cmd_autoclicker: "Reply to a forced-join bot message/link",
+      self_cmd_group_cmds: "Ban/mute/pin and their undo, timed or permanent",
+      self_cmd_game: "Tic-tac-toe and emoji games",
+      self_cmd_cleanup: "Scan and clean channels, groups, bots and old PVs",
+      self_cmd_chat: "Bold/copyable/strikethrough messages and PV word filter",
       self_own_api: "I have my own API",
       self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media", self_box_helper: "Helper",
       self_box_sub: "Subscription", self_sub_unlimited: "Unlimited",
       self_box_ping: "Self ping", self_ping_tap: "Tap for a new ping",
       self_confirm_q: "Are you sure you want to log the self out?",
       self_confirm_yes: "Yes", self_confirm_no: "No",
-      self_controls_title: "Control options",
-      self_controls_hint: "Tap an option to turn it on/off",
+      self_controls_title: "Control settings",
+      self_controls_hint: "Exactly like the helper options menu — tap an option to open its page",
+      self_wipe: "Delete all my data",
+      self_wipe_warn: "⚠️ Everything will be deleted: login session, enemies, managers, recent cache, helper and all settings. You will be logged out and must log in again. Are you sure?",
+      self_wipe_yes: "Yes, delete everything", self_wipe_no: "No",
+      self_wipe_done: "All your data was deleted",
+      opt_doing: "Working…",
+      opt_timeout: "No answer came back — tap again.",
+      opt_cmds: "Commands — tap to copy",
       self_ctl_clock: "Clock", self_ctl_font_clock: "Clock font",
       self_ctl_bio_clock: "Bio clock", self_ctl_font_bio_clock: "Bio clock font",
       self_ctl_recent: "Recent", self_ctl_downloader: "Downloader",
@@ -2436,11 +2622,9 @@
      only once (a re-render would wipe what he is typing). */
   var selfLoginTimer = null;
   var selfLoginStep = "";
-  /* Edit 51 — the poller is ARMED only by a real user submit
-     (send code / verify). It used to react to whatever stale
-     state the server held, so merely opening the login view and
-     tapping the phone box flashed «درحال ورود به اکانت» from a
-     leftover 'active' row — a login attempt nobody made. */
+  // Edit 51 — the poller is armed ONLY by a real submit (send
+  // code / verify). Merely opening the login page or tapping the
+  // phone box must never start a login from a stale server state.
   var selfLoginArmed = false;
   function stopSelfLoginPoll(){ if (selfLoginTimer) { clearInterval(selfLoginTimer); selfLoginTimer = null; } }
   function startSelfLoginPoll(){
@@ -2538,17 +2722,16 @@
   var selfLoginPhone = "";
   var selfLoginPrefix = "+98";
   function sendSelfCode(btn){
+    // Edit 51 — a real submit arms the poller.
+    selfLoginArmed = true;
+    startSelfLoginPoll();
     api("self_send_code", {phone: selfLoginPhone, prefix: selfLoginPrefix}).then(function(res){
       if (btn) btn.disabled = false;
-      if (res && res.ok) {
-        selfLoginArmed = true;
-        startSelfLoginPoll();
-        if (res.starting) { toast(t("self_starting")); }
-        else { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
-      }
-      else if (res && res.need_api) { renderSelfApiStep(); }
-      else toast("❌ " + ((res && res.error) || t("err_generic")), true);
-    }).catch(function(){ if (btn) btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+      if (res && res.ok && res.starting) { toast(t("self_starting")); }
+      else if (res && res.ok) { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
+      else if (res && res.need_api) { selfLoginArmed = false; renderSelfApiStep(); }
+      else { selfLoginArmed = false; toast("❌ " + ((res && res.error) || t("err_generic")), true); }
+    }).catch(function(){ if (btn) btn.disabled = false; selfLoginArmed = false; toast("❌ " + t("err_conn"), true); });
   }
   /* Edit 28 — API ID/Hash step: shown after the phone step when the
      self-bot has no API creds yet (neither Railway vars nor a saved
@@ -2695,7 +2878,9 @@
       [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
       [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
       [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
-      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]]
+      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]],
+      // Edit 52 — the new commands, unnumbered like the guide.
+      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["اتو کلیکر", t("self_cmd_autoclicker")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی چنل", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")]]]
     ];
     cmdGroups.forEach(function(g){
       var gb = document.createElement("div");
@@ -2823,11 +3008,12 @@
       sub.appendChild(st);
       host.appendChild(sub);
       // Edit 37 — the control page box, directly ABOVE the ping box.
+      // Edit 52 — bigger box, strong purple neon, big bold title.
       var ctl = document.createElement("div");
-      ctl.className = "self-neon-box self-ping-box";
+      ctl.className = "self-neon-box self-controls-entry";
       ctl.id = "selfControlsBox";
       var cl = document.createElement("div");
-      cl.className = "ping-lbl";
+      cl.className = "ctl-entry-title";
       cl.textContent = t("self_controls_title");
       ctl.appendChild(cl);
       ctl.addEventListener("click", function(){ openSelfControls(); });
@@ -2876,49 +3062,810 @@
     }).catch(function(){});
   }
 
-  /* Edit 37 — the control page (کنترل گزینه‌ها): neon toggle
-     boxes (green on / red off) that read the real state from the
-     server and flip it on tap, plus ریست سلف with a confirm.
-     Edit 41 — two new toggles (تبدیل به لینک, هلپر), and
-     EVERY toggle is its own separated block (its own .ctl-item
-     wrapper with its own divider), not one continuous list. */
-  var selfControlsList = [
-    ["clock_on", "self_ctl_clock"],
-    ["font_clock_on", "self_ctl_font_clock"],
-    ["bio_clock_on", "self_ctl_bio_clock"],
-    ["font_bio_clock_on", "self_ctl_font_bio_clock"],
-    ["recent_on", "self_ctl_recent"],
-    ["downloader_on", "self_ctl_downloader"],
-    ["video_link_on", "self_ctl_video_link"],
-    ["helper_on", "self_ctl_helper"],
+  /* Edit 52 — کنترل تنظیمات mirrors the helper-bot options menu
+     EXACTLY: same options, same rows, same order, purple neon.
+     Each option opens a sub-page mirroring the helper page:
+     toggles flip via self_option_set (green on / red off, the
+     server applies clock/font linkage and we re-render from its
+     answer), command text is copyable, and actions that need the
+     self are queued via self_panel_action and polled with
+     self_panel_result. The old 8 toggles live on inside
+     پروفایل / دانلودر / ریسنت / تبدیل به لینک / ست هلپر. */
+  var OPT_MENU = [
+    [["profile", "پروفایل"]],
+    [["downloader", "دانلودر"], ["recent", "ریسنت"]],
+    [["spam", "اسپم"], ["enemy", "دشمن"]],
+    [["ping", "پینگ"], ["specs", "مشخصات"], ["id", "آیدی"]],
+    [["install", "نصب اتکرها"], ["manager", "مدیر"]],
+    [["download", "دانلود"], ["update", "آپدیت"]],
+    [["sticker", "ساخت استیکر"], ["gif", "تبدیل به گیف"]],
+    [["video_note", "تبدیل به ویدیو مسیج"], ["video_link", "تبدیل به لینک"]],
+    [["fun", "سرگرمی"], ["save", "سیو"], ["helper", "ست هلپر"]],
+    [["self_status", "وضعیت سلف"]],
+    [["delete", "حذف"], ["pv", "پیوی"]],
+    [["panel", "پنل"], ["misc", "متفرقه"], ["proxy", "پروکسی"]],
+    [["autoclicker", "اتو کلیکر"]],
+    [["group_cmds", "دستورات گروه"], ["game", "بازی"]],
+    [["cleanup", "پاکسازی چنل"], ["chat", "چت"]],
+    [["guide", "راهنما"]]
   ];
-  function renderControls(toggles){
-    var host = $("selfControlsBoxes");
+  /* Page spec: desc, toggles [[key,label]], fonts (profile font
+     pickers), counts (pv muted/banned), input {key,ph,type},
+     presets [n..], actions [[panel_action,label,inputKey,payload]],
+     cmds [[code,desc]] (copyable). */
+  var OPT_PAGES = {
+    profile: { title: "پروفایل",
+      desc: "ساعت کنار اسم و بیو و فونت‌هاش.",
+      toggles: [["clock_on", "ساعت"], ["font_clock_on", "فونت ساعت"],
+        ["bio_clock_on", "ساعت بیو"], ["font_bio_clock_on", "فونت ساعت بیو"]],
+      fonts: true,
+      cmds: [["ساعت روشن", "ساعت تهران کنار اسم"], ["ساعت خاموش", "خاموش کردن ساعت"],
+        ["فونت ساعت روشن", "فونت ساعت"], ["فونت ساعت خاموش", "فونت ساعت خاموش"],
+        ["ساعت بیو روشن", "ساعت جلوی بیو"], ["ساعت بیو خاموش", "ساعت بیو خاموش"],
+        ["فونت ساعت بیو روشن", "فونت ساعت بیو"], ["فونت ساعت بیو خاموش", "فونت ساعت بیو خاموش"]] },
+    downloader: { title: "دانلودر",
+      desc: "لینک اینستا، تیکتاک و شورت یوتیوب حذف می‌شه و ویدیوش فرستاده می‌شه.",
+      toggles: [["downloader_on", "دانلودر"]],
+      cmds: [["دانلودر روشن", "دانلودر روشن"], ["دانلودر خاموش", "دانلودر خاموش"]] },
+    recent: { title: "ریسنت",
+      desc: "پیام‌های پاک‌شده‌ی پیوی توی سیو مسیج برمی‌گردن.",
+      toggles: [["recent_on", "ریسنت"]],
+      cmds: [["ریسنت روشن", "ریسنت روشن"], ["ریسنت خاموش", "ریسنت خاموش"]] },
+    spam: { title: "اسپم",
+      desc: "متن و تعداد رو بده؛ توی چتی که پنل رو باز کردی اسپم می‌شه. استیکر/گیف از پنل هلپر یا دستور تایپی.",
+      inputs: [{ key: "text", ph: "متن اسپم", type: "text" },
+        { key: "count", ph: "تعداد (۱ تا ۱۰۰۰)", type: "number" }],
+      actions: [["spam", "شروع اسپم", ["text", "count"]]],
+      cmds: [["اسپم", "اسپم معمولی"], ["اسپم سرعتی", "اسپم بدون استراحت"]] },
+    enemy: { title: "دشمن",
+      desc: "دشمن‌ها خودکار جواب می‌گیرن و اسپم می‌شن.",
+      actions: [["enemy_list", "لیست دشمنان"]],
+      cmds: [["تنظیم دشمن", "روی پیام طرف ریپلای کن"], ["حذف دشمن", "روی پیام طرف ریپلای کن"],
+        ["لیست دشمنان", "لیست دشمنان سلف"], ["پاکسازی دشمنان", "پاک کردن لیست دشمنان"]] },
+    ping: { title: "پینگ", desc: "پینگ سلف، به میلی‌ثانیه.",
+      actions: [["ping", "گرفتن پینگ"]],
+      cmds: [["پینگ", "پینگ سلف"]] },
+    specs: { title: "مشخصات", desc: "مشخصات سلف و وضعیت اشتراک.",
+      actions: [["specs", "مشخصات"],
+        ["storage_wipe", "پاکسازی فضای ذخیره", null, null, "opt-danger",
+          { q: "واقعا می‌خوای فضای ذخیره رو پاکسازی کنی؟" }]],
+      cmds: [["مشخصات", "مشخصات سلف"]] },
+    id: { title: "آیدی", desc: "آیدی عددی و پروفایل — توی چت روی پیام طرف ریپلای کن.",
+      actions: [["id", "آیدی من"]],
+      cmds: [["آیدی", "آیدی کسی که روش ریپلای زدی"]] },
+    install: { title: "نصب اتکرها", desc: "اتکرها توی گروه ادمین می‌شن.",
+      actions: [["install", "نصب اتکرها"]],
+      cmds: [["نصب اتکرها", "ادمین کردن اتکرها توی گروه"]] },
+    manager: { title: "مدیر", desc: "مدیرها می‌تونن سلف رو کنترل کنن.",
+      actions: [["manager_list", "لیست مدیران"]],
+      cmds: [["تنظیم مدیر", "روی پیام طرف ریپلای کن"], ["حذف مدیر", "روی پیام طرف ریپلای کن"],
+        ["لیست مدیران", "لیست مدیران سلف"], ["پاکسازی مدیران", "پاک کردن لیست مدیران"]] },
+    download: { title: "دانلود", desc: "لینک پیام رو بده، مدیاش میاد توی سیو مسیج.",
+      input: { key: "link", ph: "لینک پیام، مثل t.me/channel/123", type: "text" },
+      actions: [["download", "دانلود", "link"]],
+      cmds: [["دانلود", "دانلود با لینک پیام"]] },
+    update: { title: "آپدیت", desc: "پیوی بررسی و تایم‌دارهای جاافتاده سیو می‌شن.",
+      input: { key: "username", ph: "یوزرنیم (اختیاری) — مثل @username", type: "text" },
+      actions: [["update", "آپدیت", "username"]],
+      cmds: [["آپدیت", "بررسی پیوی و تایم‌دارها"]] },
+    sticker: { title: "ساخت استیکر", desc: "توی چت روی یه عکس ریپلای کن و دستور رو بزن.",
+      cmds: [["ساخت استیکر", "روی یه عکس ریپلای کن"]] },
+    gif: { title: "تبدیل به گیف", desc: "توی چت روی یه عکس یا ویدیو ریپلای کن و دستور رو بزن.",
+      cmds: [["تبدیل به گیف", "روی یه عکس یا ویدیو ریپلای کن"]] },
+    video_note: { title: "تبدیل به ویدیو مسیج", desc: "توی چت روی یه ویدیو ریپلای کن و دستور رو بزن.",
+      cmds: [["تبدیل به ویدیو مسیج", "روی یه ویدیو ریپلای کن"]] },
+    video_link: { title: "تبدیل به لینک",
+      desc: "روی یه ویدیو یا فایل ریپلای کن تا لینک دانلودش ساخته بشه.",
+      toggles: [["video_link_on", "تبدیل به لینک"]],
+      cmds: [["تبدیل به لینک", "روی یه ویدیو یا فایل ریپلای کن"]] },
+    fun: { title: "سرگرمی", desc: "تاس و بقیه — خودکار تا بهترین عدد تکرار می‌شه.",
+      actions: [["fun", "🎲 تاس", null, { game: "dice" }],
+        ["fun", "⚽ فوتبال", null, { game: "football" }],
+        ["fun", "🎯 دارت", null, { game: "dart" }],
+        ["fun", "🎳 بولینگ", null, { game: "bowling" }]],
+      cmds: [["تاس", "تاس"], ["فوتبال", "فوتبال"], ["دارت", "دارت"],
+        ["بولینگ", "بولینگ"], ["سرگرمی", "منوی سرگرمی"]] },
+    save: { title: "سیو", desc: "پیام ریپلای‌شده می‌ره توی سیو مسیج؛ با آیدی، به همون آیدی فور می‌شه.",
+      cmds: [["سیو", "روی پیام ریپلای کن"]] },
+    helper: { title: "ست هلپر",
+      desc: "هلپر برای پنله — اینلاین ربات باید روشن باشه (/setinline). دستور پنل هلپر رو همون‌جا احضار می‌کنه.",
+      toggles: [["helper_on", "هلپر"]],
+      cmds: [["ست هلپر", "ست هلپر + توکن ربات"], ["ست هلپر حذف", "حذف هلپر — پنل متنی میاد"]] },
+    self_status: { title: "وضعیت سلف",
+      desc: "خاموش که باشه هیچ دستوری کار نمی‌کنه، فقط پنل و راهنما.",
+      toggles: [["self_enabled", "وضعیت سلف"]],
+      cmds: [["وضعیت سلف", "روشن/خاموش کردن سلف"]] },
+    "delete": { title: "حذف", desc: "پیام‌های خودت پاک می‌شن — تعداد رو انتخاب کن و شروع کن.",
+      input: { key: "count", ph: "تعداد (۱ تا ۱۰۰۰)", type: "number" },
+      presets: [50, 150, 200, 250],
+      actions: [["delete", "شروع حذف", "count"]],
+      cmds: [["حذف", "حذف + تعداد، مثل حذف ۱۰۰"]] },
+    pv: { title: "پیوی", desc: "قفل و بلاک پیوی، سکوت و بن کاربرها.",
+      toggles: [["pv_lock", "قفل پیوی"], ["pv_block", "پیوی بلاک"]],
+      counts: true,
+      cmds: [["قفل پیوی روشن", "قفل پیوی روشن"], ["قفل پیوی خاموش", "قفل پیوی خاموش"],
+        ["سکوت پیوی", "روی پیام طرف ریپلای کن"], ["بن پیوی", "روی پیام طرف ریپلای کن"]] },
+    panel: { title: "پنل",
+      desc: "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس پنل نشون داده میشه رو انتخاب کن.",
+      toggles: [["panel_specs", "مشخصات"], ["panel_currency", "قیمت ارز"],
+        ["panel_bio", "بیوگرافی"]],
+      actions: [["panel", "فرستادن پنل"]],
+      cmds: [["پنل", "پنل سلف"]] },
+    misc: { title: "متفرقه", desc: "وضعیت حضور، نرخ ارز، چک لست سین و شمارش پیام.",
+      toggles: [["presence_online", "نمایش آنلاین بودن"],
+        ["presence_offline", "نمایش آفلاین بودن"],
+        ["presence_typing", "نمایش درحال تایپ"],
+        ["presence_video", "نمایش درحال ارسال ویدیو"],
+        ["presence_game", "نمایش درحال بازی"]],
+      custom: "misc",
+      cmds: [["نمایش آنلاین بودن روشن", "نمایش آنلاین بودن"],
+        ["نمایش آفلاین بودن روشن", "نمایش آفلاین بودن"],
+        ["نمایش درحال تایپ روشن", "نمایش درحال تایپ"],
+        ["نمایش درحال ارسال ویدیو روشن", "نمایش درحال ارسال ویدیو"],
+        ["نمایش درحال بازی روشن", "نمایش درحال بازی"],
+        ["نرخ ارز", "دلار، یورو، طلا و سکه"],
+        ["چک لست سین", "چک لست سین @یوزرنیم"],
+        ["شمارش پیام روشن", "شمارش پیام این چت"]] },
+    proxy: { title: "پروکسی",
+      desc: "پروکسی‌های جدید رو از چنل‌ها میاره و تست می‌کنه؛ فقط سالم‌ها نشون داده می‌شن.",
+      actions: [["proxy", "گرفتن پروکسی"]],
+      cmds: [["پروکسی", "گرفتن پروکسی"]] },
+    autoclicker: { title: "اتو کلیکر",
+      desc: "لینک ربات جوین اجباری رو بده، یا روی پیامش ریپلای کن و دستور رو بزن.",
+      input: { key: "link", ph: "لینک ربات، مثل t.me/bot?start=...", type: "text" },
+      actions: [["autoclicker", "شناسایی جوین اجباری", "link", null, "opt-danger"],
+        ["autoclicker", "توقف اتو کلیکر", null, { on: false }]],
+      cmds: [["شناسایی جوین اجباری", "روی پیام/لینک ربات ریپلای کن"],
+        ["اتو کلیکر", "اتو کلیکر"]] },
+    group_cmds: { title: "دستورات گروه",
+      desc: "روی پیام طرف ریپلای کن یا @یوزرنیم بده. با زمان هم می‌شه: سکوت ۱۰ دقیقه، بن ۱ روز — بدون زمان یعنی دائمی.",
+      actions: [["group_commands", "دستورات گروه"]],
+      cmds: [["بن", "بن"], ["حذف بن", "حذف بن"], ["سکوت", "سکوت"],
+        ["حذف سکوت", "حذف سکوت"], ["پین", "پین"], ["حذف پین", "حذف پین"],
+        ["حذف پیام", "حذف پیام"], ["دستورات گروه", "لیست دستورات گروه"]] },
+    game: { title: "بازی", desc: "دوز یا یکی از بازی‌های ایموجی رو انتخاب کن.",
+      custom: "game",
+      cmds: [["دوز", "بازی دوز"], ["بازی", "منوی بازی"]] },
+    cleanup: { title: "پاکسازی چنل", desc: "",
+      custom: "cleanup" },
+    chat: { title: "چت", desc: "استایل پیام‌ها و فیلتر کلمه پیوی.",
+      toggles: [["msg_bold", "پیام بولد"],
+        ["msg_copy", "پیام کپی شونده"],
+        ["msg_strike", "پیام خط خورده"]],
+      custom: "chat",
+      cmds: [["پیام بولد روشن", "پیام بولد"], ["پیام بولد خاموش", "پیام بولد خاموش"],
+        ["پیام کپی شونده روشن", "پیام کپی شونده"],
+        ["پیام کپی شونده خاموش", "پیام کپی شونده خاموش"],
+        ["پیام خط خورده روشن", "پیام خط خورده"],
+        ["پیام خط خورده خاموش", "پیام خط خورده خاموش"],
+        ["فیلتر کلمه", "فیلتر کلمه + کلمه"],
+        ["حذف فیلتر کلمه", "حذف فیلتر کلمه + کلمه"],
+        ["لیست فیلتر کلمه", "لیست فیلتر کلمه"]] },
+    guide: { title: "راهنما", desc: "دستورات سلف — بزن تا کپی بشه.",
+      cmds: [["پنل", "پنل سلف"], ["راهنما", "راهنمای دستورات"], ["پینگ", "پینگ سلف"],
+        ["نصب اتکرها", "ادمین کردن اتکرها"], ["ساعت روشن", "ساعت کنار اسم"],
+        ["ساعت بیو روشن", "ساعت جلوی بیو"],
+        ["ریسنت روشن", "برگردوندن پیام پاک‌شده"], ["دانلود", "دانلود با لینک"],
+        ["اسپم", "اسپم"], ["تنظیم دشمن", "تنظیم دشمن"], ["آپدیت", "آپدیت پیوی"],
+        ["ساخت استیکر", "ساخت استیکر"], ["تبدیل به گیف", "تبدیل به گیف"],
+        ["تنظیم مدیر", "تنظیم مدیر"], ["دانلودر روشن", "دانلودر لینک‌ها"],
+        ["مشخصات", "مشخصات سلف"], ["آیدی", "آیدی عددی"],
+        ["تبدیل به ویدیو مسیج", "تبدیل به ویدیو مسیج"],
+        ["سیو", "سیو پیام ریپلای‌شده"], ["ست هلپر", "ست کردن هلپر"],
+        ["تبدیل به لینک", "لینک دانلود فایل"],
+        ["حذف", "حذف پیام‌های خودت"], ["پیوی", "قفل/بلاک/سکوت/بن پیوی"],
+        ["قفل پیوی روشن", "قفل پیوی"], ["سرگرمی", "تاس/فوتبال/دارت/بولینگ"],
+        ["وضعیت سلف", "روشن/خاموش کردن سلف"],
+        ["متفرقه", "حضور، نرخ ارز، چک لست سین، شمارش پیام"],
+        ["نرخ ارز", "دلار، یورو، طلا و سکه"],
+        ["چک لست سین", "چک لست سین @یوزرنیم"],
+        ["شمارش پیام روشن", "شمارش پیام این چت"],
+        ["پروکسی", "پروکسی‌های جدید و سالم"],
+        ["اتو کلیکر", "اتو کلیکر"],
+        ["شناسایی جوین اجباری", "روی پیام/لینک ربات ریپلای کن"],
+        ["دستورات گروه", "بن/سکوت/پین و حذفشون"],
+        ["بازی", "دوز و بازی‌های ایموجی"], ["دوز", "بازی دوز"],
+        ["پاکسازی چنل", "شناسایی و پاکسازی چت‌ها"],
+        ["چت", "استایل پیام و فیلتر کلمه"],
+        ["پیام بولد روشن", "پیام بولد"],
+        ["فیلتر کلمه", "فیلتر کلمه پیوی"]] }
+  };
+  var optState = { toggles: {}, counts: { pv_muted: 0, pv_banned: 0 },
+    fonts: { clock: [], bio: [] },
+    lastseen: { on: false, username: "", name: "" },
+    counter: { on: false, count: 0, chat_id: 0 },
+    word_filter: [] };
+  var optPage = null;       // null = the menu, else an OPT_PAGES key
+  var optResultText = "";   // survives toggle re-renders of a page
+  var optResultData = {};   // structured result (proxies/cleanup)
+  var optPollTimer = null;
+  var optCleanupConfirm = null; // category awaiting بله/خیر
+  var optGameRounds = null;     // dice game awaiting round count
+  function optApply(res){
+    if (!res) return;
+    if (res.toggles) optState.toggles = res.toggles;
+    if (res.counts) optState.counts = res.counts;
+    if (res.fonts) optState.fonts = res.fonts;
+    if (res.lastseen) optState.lastseen = res.lastseen;
+    if (res.counter) optState.counter = res.counter;
+    if (res.word_filter) optState.word_filter = res.word_filter;
+  }
+  function refreshOptions(cb){
+    api("self_options_get", {}).then(function(res){
+      if (res && res.ok) { optApply(res); if (cb) cb(); return; }
+      // Older server without the Edit 52 contract: the legacy
+      // 8-toggle read still fills پروفایل/دانلودر/ریسنت.
+      api("self_toggles", {}).then(function(r2){
+        if (r2 && r2.ok) optApply(r2);
+        if (cb) cb();
+      }).catch(function(){ if (cb) cb(); });
+    }).catch(function(){ if (cb) cb(); });
+  }
+  function optSet(key, on){
+    api("self_option_set", { key: key, on: !!on }).then(function(res){
+      if (res && res.ok) {
+        optApply(res);
+        haptic("light");
+        if (optPage) renderOptPage(optPage);
+      } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  }
+  function optShowResult(){
+    var el = $("optResult");
+    if (!el) return;
+    el.textContent = optResultText;
+    el.style.display = optResultText ? "" : "none";
+    var host = $("optResultData");
     if (!host) return;
     host.innerHTML = "";
-    selfControlsList.forEach(function(it){
-      var key = it[0], lbl = t(it[1]);
-      var on = !!(toggles && toggles[key]);
-      var item = document.createElement("div");
-      item.className = "ctl-item";
-      item.id = "ctl-item-" + key;
-      var box = document.createElement("div");
-      box.className = "ctl-box " + (on ? "on" : "off");
-      box.id = "ctl-" + key;
-      var b = document.createElement("b");
-      b.textContent = lbl;
-      var s = document.createElement("span");
-      s.textContent = on ? t("self_ctl_on") : t("self_ctl_off");
-      box.appendChild(b);
-      box.appendChild(s);
-      box.addEventListener("click", function(){
-        api("self_toggle", {key: key, on: !on}).then(function(res){
-          if (res && res.ok && res.toggles) renderControls(res.toggles);
-        }).catch(function(){});
+    // پروکسی: clickable 3x6 grid of «پروکسی» links (like helper).
+    var proxies = (optResultData && optResultData.proxies) || [];
+    if (proxies.length) {
+      var grid = document.createElement("div");
+      grid.className = "proxy-grid";
+      proxies.slice(0, 18).forEach(function(url){
+        var a = document.createElement("a");
+        a.className = "proxy-link";
+        a.href = url;
+        a.textContent = "پروکسی";
+        grid.appendChild(a);
       });
-      item.appendChild(box);
-      host.appendChild(item);
+      host.appendChild(grid);
+    }
+    // پاکسازی چنل: category buttons with counts (red >100,
+    // green otherwise) + پاکسازی کامل last, then بله/خیر confirm.
+    var cleanup = optResultData && optResultData.cleanup;
+    if (cleanup && cleanup.categories) {
+      if (optCleanupConfirm) {
+        var cat = null;
+        cleanup.categories.forEach(function(c){
+          if (c.key === optCleanupConfirm) cat = c;
+        });
+        var label = optCleanupConfirm === "all"
+          ? "پاکسازی کامل" : (cat ? cat.label : optCleanupConfirm);
+        var count = optCleanupConfirm === "all"
+          ? cleanup.total : (cat ? cat.count : 0);
+        var q = document.createElement("div");
+        q.className = "opt-result";
+        q.textContent = "واقعا می‌خوای " + count + " تا از «" + label
+          + "» رو پاک کنی؟ این کار برگشت نداره.";
+        host.appendChild(q);
+        var row = document.createElement("div");
+        row.className = "confirm-row";
+        var yes = document.createElement("button");
+        yes.className = "opt-run opt-green";
+        yes.textContent = "بله";
+        yes.addEventListener("click", function(){
+          var category = optCleanupConfirm;
+          optCleanupConfirm = null;
+          runPanelAction("cleanup_run", { category: category }, yes);
+        });
+        var no = document.createElement("button");
+        no.className = "opt-run opt-danger";
+        no.textContent = "خیر";
+        no.addEventListener("click", function(){
+          optCleanupConfirm = null;
+          optShowResult();
+        });
+        row.appendChild(yes);
+        row.appendChild(no);
+        host.appendChild(row);
+        var back = document.createElement("button");
+        back.className = "opt-back";
+        back.textContent = "بازگشت";
+        back.addEventListener("click", function(){
+          optCleanupConfirm = null;
+          optShowResult();
+        });
+        host.appendChild(back);
+      } else {
+        cleanup.categories.forEach(function(c){
+          var b = document.createElement("button");
+          b.className = "cleanup-cat " + (c.danger ? "danger" : "success");
+          b.setAttribute("data-cleanup-cat", c.key);
+          b.textContent = "پاکسازی " + c.label + " (" + c.count + ")";
+          b.addEventListener("click", function(){
+            optCleanupConfirm = c.key;
+            optShowResult();
+            haptic("light");
+          });
+          host.appendChild(b);
+        });
+        var all = document.createElement("button");
+        all.className = "cleanup-cat "
+          + (cleanup.total_danger ? "danger" : "success");
+        all.setAttribute("data-cleanup-cat", "all");
+        all.textContent = "پاکسازی کامل (" + cleanup.total + ")";
+        all.addEventListener("click", function(){
+          optCleanupConfirm = "all";
+          optShowResult();
+          haptic("light");
+        });
+        host.appendChild(all);
+      }
+    }
+  }
+  /* Queue an action on the self and poll for ITS result: the
+     server returns a per-tap nonce and only a result carrying
+     that nonce counts (no stale results from previous taps). */
+  function runPanelAction(action, payload, btn){
+    if (optPollTimer) { clearTimeout(optPollTimer); optPollTimer = null; }
+    optResultText = t("opt_doing");
+    optResultData = {};
+    optShowResult();
+    if (btn) btn.disabled = true;
+    function finish(text, data){
+      optResultText = text;
+      optResultData = data || {};
+      optShowResult();
+      if (btn) btn.disabled = false;
+      // State-bearing actions (counter/lastseen/word filter/pv
+      // lists) re-sync the page from the server afterwards.
+      if (["counter", "lastseen", "word_filter", "pv_clear_muted",
+           "pv_clear_banned"].indexOf(action) !== -1) {
+        refreshOptions(function(){
+          if (optPage) renderOptPage(optPage);
+        });
+      }
+    }
+    api("self_panel_action", { panel_action: action, payload: payload || {} })
+      .then(function(res){
+        if (!(res && res.ok)) {
+          finish("❌ " + ((res && res.error) || t("err_generic")));
+          return;
+        }
+        var nonce = res.nonce || "";
+        var tries = 0;
+        (function poll(){
+          optPollTimer = setTimeout(function(){
+            api("self_panel_result",
+                { panel_action: action, nonce: nonce }).then(function(r2){
+              if (r2 && r2.ok && r2.done) {
+                finish(r2.text || "✅ " + t("done"), r2.data);
+                haptic("success");
+              } else if (++tries < 40) poll();
+              else finish(t("opt_timeout"));
+            }).catch(function(){
+              if (++tries < 40) poll();
+              else finish(t("opt_timeout"));
+            });
+          }, tries === 0 ? 600 : 1200);
+        })();
+      })
+      .catch(function(){ finish("❌ " + t("err_conn")); });
+  }
+  function renderOptMenu(){
+    optPage = null;
+    optResultText = "";
+    optResultData = {};
+    optCleanupConfirm = null;
+    optGameRounds = null;
+    $("selfControlsTitle").textContent = t("self_controls_title");
+    $("selfControlsHint").textContent = t("self_controls_hint");
+    var foot = $("selfControlsFoot");
+    if (foot) foot.style.display = "";
+    var wipeConfirm = $("selfWipeConfirm");
+    if (wipeConfirm) wipeConfirm.style.display = "none";
+    var host = $("selfControlsBoxes");
+    host.innerHTML = "";
+    OPT_MENU.forEach(function(row){
+      var r = document.createElement("div");
+      r.className = "opt-row";
+      row.forEach(function(it){
+        var b = document.createElement("button");
+        b.className = "opt-btn";
+        b.setAttribute("data-page", it[0]);
+        b.textContent = it[1];
+        b.addEventListener("click", function(){
+          optResultText = "";
+          optResultData = {};
+          optCleanupConfirm = null;
+          optGameRounds = null;
+          renderOptPage(it[0]);
+          window.scrollTo(0, 0);
+          haptic("light");
+        });
+        r.appendChild(b);
+      });
+      host.appendChild(r);
     });
+  }
+  function optToggleBox(key, label){
+    var on = !!(optState.toggles && optState.toggles[key]);
+    var item = document.createElement("div");
+    item.className = "ctl-item";
+    item.id = "ctl-item-" + key;
+    var box = document.createElement("div");
+    box.className = "ctl-box " + (on ? "on" : "off");
+    box.id = "ctl-" + key;
+    var b = document.createElement("b");
+    b.textContent = label;
+    var s = document.createElement("span");
+    s.textContent = on ? t("self_ctl_on") : t("self_ctl_off");
+    box.appendChild(b);
+    box.appendChild(s);
+    box.addEventListener("click", function(){ optSet(key, !on); });
+    item.appendChild(box);
+    return item;
+  }
+  function optStateBox(id, label, on, sub, onClick){
+    var item = document.createElement("div");
+    item.className = "ctl-item";
+    var box = document.createElement("div");
+    box.className = "ctl-box " + (on ? "on" : "off");
+    box.id = id;
+    var b = document.createElement("b");
+    b.textContent = label;
+    var s = document.createElement("span");
+    s.textContent = sub;
+    box.appendChild(b);
+    box.appendChild(s);
+    box.addEventListener("click", onClick);
+    item.appendChild(box);
+    return item;
+  }
+  function optSep(host){
+    var sep = document.createElement("div");
+    sep.className = "opt-sep";
+    sep.textContent = "----------------------";
+    host.appendChild(sep);
+  }
+  function optActionButton(it, inputs){
+    var btn = document.createElement("button");
+    btn.className = "opt-run" + (it[4] ? " " + it[4] : "");
+    btn.setAttribute("data-action", it[0]);
+    btn.textContent = it[1];
+    btn.addEventListener("click", function(){
+      var payload = {};
+      if (it[3]) for (var k in it[3]) payload[k] = it[3][k];
+      var keys = it[2] ? (Array.isArray(it[2]) ? it[2] : [it[2]]) : [];
+      for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var input = inputs[key];
+        var v = input ? (input.value || "").trim() : "";
+        if (key === "count") {
+          var num = parseInt(v, 10);
+          if (isNaN(num) || num < 1 || num > 1000) {
+            toast("❌ تعداد باید بین ۱ تا ۱۰۰۰ باشه", true);
+            return;
+          }
+          payload.count = num;
+        } else payload[key] = v;
+      }
+      if (it[5]) {
+        // Inline confirm (بله green / خیر red / بازگشت), like
+        // the helper مشخصات storage-wipe flow.
+        var host = btn.parentNode;
+        var wrap = document.createElement("div");
+        wrap.className = "opt-confirm";
+        var q = document.createElement("div");
+        q.className = "opt-result";
+        q.textContent = it[5].q;
+        wrap.appendChild(q);
+        var row = document.createElement("div");
+        row.className = "confirm-row";
+        var yes = document.createElement("button");
+        yes.className = "opt-run opt-green";
+        yes.textContent = "بله";
+        yes.addEventListener("click", function(){
+          wrap.remove();
+          btn.style.display = "";
+          runPanelAction(it[0], payload, btn);
+        });
+        var no = document.createElement("button");
+        no.className = "opt-run opt-danger";
+        no.textContent = "خیر";
+        no.addEventListener("click", function(){
+          wrap.remove();
+          btn.style.display = "";
+        });
+        row.appendChild(yes);
+        row.appendChild(no);
+        wrap.appendChild(row);
+        var back = document.createElement("button");
+        back.className = "opt-back";
+        back.textContent = "بازگشت";
+        back.addEventListener("click", function(){
+          wrap.remove();
+          btn.style.display = "";
+        });
+        wrap.appendChild(back);
+        btn.style.display = "none";
+        host.insertBefore(wrap, btn.nextSibling);
+        return;
+      }
+      runPanelAction(it[0], payload, btn);
+    });
+    return btn;
+  }
+  function optFontPicker(host, label, kind){
+    var lbl = document.createElement("div");
+    lbl.className = "opt-sec-lbl";
+    lbl.textContent = label;
+    host.appendChild(lbl);
+    var grid = document.createElement("div");
+    grid.className = "font-grid";
+    var sel = (optState.fonts && optState.fonts[kind]) || [];
+    for (var n = 1; n <= 10; n++) {
+      (function(num){
+        var on = sel.indexOf(num) !== -1;
+        var chip = document.createElement("button");
+        chip.className = "font-chip " + (on ? "on" : "off");
+        chip.setAttribute("data-font-kind", kind);
+        chip.setAttribute("data-font-n", String(num));
+        chip.textContent = String(num);
+        chip.addEventListener("click", function(){
+          optSet("font_" + kind + "_" + num, !on);
+        });
+        grid.appendChild(chip);
+      })(n);
+    }
+    host.appendChild(grid);
+  }
+  function renderOptCustom(host, page){
+    if (page.custom === "misc") {
+      optSep(host);
+      host.appendChild(optActionButton(["currency", "نرخ ارز"], {}));
+      var watch = optState.lastseen || {};
+      var lsInput = document.createElement("input");
+      lsInput.className = "opt-input";
+      lsInput.id = "optLastseenInput";
+      lsInput.type = "text";
+      lsInput.placeholder = "یوزرنیم طرف — مثل @username";
+      if (watch.username) lsInput.value = "@" + watch.username;
+      host.appendChild(optStateBox(
+        "ctl-lastseen",
+        "چک لست سین" + (watch.on && watch.username
+          ? " @" + watch.username : ""),
+        !!watch.on,
+        watch.on ? t("self_ctl_on") : t("self_ctl_off"),
+        function(){
+          if (watch.on) {
+            runPanelAction("lastseen", { on: false }, null);
+          } else {
+            var v = (lsInput.value || "").trim();
+            if (!v) {
+              toast("❌ یوزرنیم رو بده", true);
+              return;
+            }
+            runPanelAction("lastseen",
+              { on: true, username: v }, null);
+          }
+        }));
+      host.appendChild(lsInput);
+      var counter = optState.counter || {};
+      host.appendChild(optStateBox(
+        "ctl-counter",
+        "شمارش پیام" + (counter.on
+          ? " (" + (counter.count || 0) + ")" : ""),
+        !!counter.on,
+        counter.on ? t("self_ctl_on") : t("self_ctl_off"),
+        function(){
+          runPanelAction("counter", { on: !counter.on }, null);
+        }));
+    } else if (page.custom === "chat") {
+      optSep(host);
+      var words = optState.word_filter || [];
+      var list = document.createElement("div");
+      list.className = "opt-result";
+      list.id = "optWordFilterList";
+      list.textContent = "کلمه‌های فیلتر (" + words.length + "): "
+        + (words.length ? words.join("، ") : "—");
+      host.appendChild(list);
+      var wfInput = document.createElement("input");
+      wfInput.className = "opt-input";
+      wfInput.id = "optWordFilterInput";
+      wfInput.type = "text";
+      wfInput.placeholder = "کلمه فیلتر";
+      host.appendChild(wfInput);
+      var add = document.createElement("button");
+      add.className = "opt-run opt-blue";
+      add.setAttribute("data-action", "word_filter_add");
+      add.textContent = "افزودن کلمه فیلتر";
+      add.addEventListener("click", function(){
+        var v = (wfInput.value || "").trim();
+        if (!v) { toast("❌ کلمه رو بده", true); return; }
+        runPanelAction("word_filter", { op: "add", word: v }, add);
+      });
+      host.appendChild(add);
+      var remove = document.createElement("button");
+      remove.className = "opt-run";
+      remove.setAttribute("data-action", "word_filter_remove");
+      remove.textContent = "حذف کلمه فیلتر";
+      remove.addEventListener("click", function(){
+        var v = (wfInput.value || "").trim();
+        if (!v) { toast("❌ کلمه رو بده", true); return; }
+        runPanelAction("word_filter", { op: "remove", word: v }, remove);
+      });
+      host.appendChild(remove);
+      var clear = document.createElement("button");
+      clear.className = "opt-run opt-danger";
+      clear.setAttribute("data-action", "word_filter_clear");
+      clear.textContent = "پاکسازی فیلتر کلمه";
+      clear.addEventListener("click", function(){
+        runPanelAction("word_filter", { op: "clear" }, clear);
+      });
+      host.appendChild(clear);
+    } else if (page.custom === "game") {
+      if (optGameRounds) {
+        var spec = {
+          football: "فوتبال ⚽", dart: "دارت 🎯",
+          basketball: "بسکتبال 🏀", bowling: "بولینگ 🎳"
+        }[optGameRounds] || optGameRounds;
+        var q = document.createElement("div");
+        q.className = "opt-sec-lbl";
+        q.textContent = spec + " — چند دست باشه؟";
+        host.appendChild(q);
+        var grid = document.createElement("div");
+        grid.className = "game-grid";
+        for (var n = 1; n <= 10; n++) {
+          (function(rounds){
+            var b = document.createElement("button");
+            b.className = "game-round";
+            b.setAttribute("data-rounds", String(rounds));
+            b.textContent = String(rounds);
+            b.addEventListener("click", function(){
+              var game = optGameRounds;
+              optGameRounds = null;
+              renderOptPage("game");
+              runPanelAction("game_dice",
+                { game: game, rounds: rounds }, null);
+            });
+            grid.appendChild(b);
+          })(n);
+        }
+        host.appendChild(grid);
+        var back = document.createElement("button");
+        back.className = "opt-back";
+        back.textContent = "بازگشت";
+        back.addEventListener("click", function(){
+          optGameRounds = null;
+          renderOptPage("game");
+        });
+        host.appendChild(back);
+      } else {
+        var ttt = document.createElement("button");
+        ttt.className = "opt-run opt-blue";
+        ttt.setAttribute("data-action", "game_ttt");
+        ttt.textContent = "❌⭕ (دوز)";
+        ttt.addEventListener("click", function(){
+          runPanelAction("game_ttt", {}, ttt);
+        });
+        host.appendChild(ttt);
+        [["football", "فوتبال ⚽"], ["dart", "دارت 🎯"],
+         ["basketball", "بسکتبال 🏀"], ["bowling", "بولینگ 🎳"]]
+        .forEach(function(it){
+          var b = document.createElement("button");
+          b.className = "opt-run opt-blue";
+          b.setAttribute("data-game", it[0]);
+          b.textContent = it[1];
+          b.addEventListener("click", function(){
+            optGameRounds = it[0];
+            optResultText = "";
+            optResultData = {};
+            renderOptPage("game");
+            haptic("light");
+          });
+          host.appendChild(b);
+        });
+      }
+    } else if (page.custom === "cleanup") {
+      var scan = document.createElement("button");
+      scan.className = "opt-run opt-green";
+      scan.setAttribute("data-action", "cleanup_scan");
+      scan.textContent = "شروع شناسایی";
+      scan.addEventListener("click", function(){
+        optCleanupConfirm = null;
+        runPanelAction("cleanup_scan", {}, scan);
+      });
+      host.appendChild(scan);
+    }
+  }
+  function renderOptPage(key){
+    var page = OPT_PAGES[key];
+    if (!page) { renderOptMenu(); return; }
+    optPage = key;
+    $("selfControlsTitle").textContent = page.title;
+    $("selfControlsHint").textContent = page.desc || "";
+    var foot = $("selfControlsFoot");
+    if (foot) foot.style.display = "none";
+    var host = $("selfControlsBoxes");
+    host.innerHTML = "";
+    (page.toggles || []).forEach(function(it){
+      host.appendChild(optToggleBox(it[0], it[1]));
+    });
+    if (page.fonts) {
+      optFontPicker(host, "انتخاب فونت ساعت", "clock");
+      optFontPicker(host, "انتخاب فونت ساعت بیو", "bio");
+    }
+    if (page.counts) {
+      [["pv_clear_muted", "سکوت پیوی", optState.counts.pv_muted],
+       ["pv_clear_banned", "بن پیوی", optState.counts.pv_banned]].forEach(function(it){
+        host.appendChild(optStateBox(
+          "ctl-" + it[0], it[1] + ": " + (it[2] || 0), !!it[2],
+          "پاک کردن",
+          function(){ runPanelAction(it[0], {}, null); }));
+      });
+    }
+    var inputs = {};
+    var inputSpecs = page.inputs || (page.input ? [page.input] : []);
+    inputSpecs.forEach(function(spec){
+      var input = document.createElement("input");
+      input.className = "opt-input";
+      input.id = inputSpecs.length === 1
+        ? "optInput" : "optInput-" + spec.key;
+      input.type = spec.type || "text";
+      input.placeholder = spec.ph || "";
+      inputs[spec.key] = input;
+      host.appendChild(input);
+    });
+    if (page.presets && inputs.count) {
+      var prow = document.createElement("div");
+      prow.className = "opt-presets";
+      page.presets.forEach(function(n){
+        var pb = document.createElement("button");
+        pb.className = "opt-preset";
+        pb.textContent = String(n);
+        pb.addEventListener("click", function(){
+          inputs.count.value = String(n);
+          haptic("light");
+        });
+        prow.appendChild(pb);
+      });
+      host.appendChild(prow);
+    }
+    (page.actions || []).forEach(function(it){
+      host.appendChild(optActionButton(it, inputs));
+    });
+    if (page.custom) renderOptCustom(host, page);
+    var result = document.createElement("div");
+    result.className = "opt-result";
+    result.id = "optResult";
+    host.appendChild(result);
+    var resultData = document.createElement("div");
+    resultData.id = "optResultData";
+    host.appendChild(resultData);
+    optShowResult();
+    if (page.cmds && page.cmds.length) {
+      var clbl = document.createElement("div");
+      clbl.className = "opt-sec-lbl";
+      clbl.textContent = t("opt_cmds");
+      host.appendChild(clbl);
+      var card = document.createElement("div");
+      card.className = "cmd-card";
+      page.cmds.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1])); });
+      host.appendChild(card);
+    }
+    var back = document.createElement("button");
+    back.className = "opt-back";
+    back.id = "optBackBtn";
+    back.textContent = "› " + t("back");
+    back.addEventListener("click", function(){
+      renderOptMenu();
+      window.scrollTo(0, 0);
+      haptic("light");
+    });
+    host.appendChild(back);
   }
   function openSelfControls(){
     closeDrawer();
@@ -2927,12 +3874,17 @@
     });
     var v = $("view-self-controls");
     if (v) v.style.display = "block";
-    $("selfControlsTitle").textContent = t("self_controls_title");
-    $("selfControlsHint").textContent = t("self_controls_hint");
     $("selfResetBtn").textContent = t("self_ctl_reset");
-    api("self_toggles", {}).then(function(res){
-      if (res && res.ok) renderControls(res.toggles);
-    }).catch(function(){});
+    $("selfWipeBtn").textContent = t("self_wipe");
+    $("selfWipeWarn").textContent = t("self_wipe_warn");
+    $("selfWipeYes").textContent = t("self_wipe_yes");
+    $("selfWipeNo").textContent = t("self_wipe_no");
+    renderOptMenu();
+    refreshOptions(function(){
+      // Fresh toggle states for a sub-page opened before the
+      // fetch landed; the menu itself shows no state.
+      if (optPage) renderOptPage(optPage);
+    });
     window.scrollTo(0, 0);
   }
 
@@ -2987,9 +3939,11 @@
     var os = ownerSection();
     if (os && myRole === "main_owner") openSection(os); else showHome();
   });
-  // Edit 37 — the control page back button returns to the self page.
+  // Edit 52 — back from a sub-page returns to the options menu;
+  // back from the menu returns to the self page.
   $("selfControlsBackBtn").addEventListener("click", function(){
-    openSelfPage();
+    if (optPage) { renderOptMenu(); window.scrollTo(0, 0); }
+    else openSelfPage();
   });
   // Edit 37 — ریست سلف: a confirm first (بله green / خیر red,
   // same style as the logout confirm), then wipe the user's data
@@ -3008,9 +3962,36 @@
     $("resetConfirm").classList.remove("show");
     api("self_reset", {}).then(function(res){
       if (res && res.ok) {
-        if (res.toggles) renderControls(res.toggles);
+        optApply(res);
+        refreshOptions(function(){ renderOptMenu(); });
         renderSelfBoxes();
         toast("✅ " + t("self_reset_done")); haptic("success");
+      } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  });
+  // Edit 52 — حذف کامل اطلاعات: two-step (tap -> warning +
+  // «بله، همه رو حذف کن» / «نه»), then self_reset_all wipes
+  // everything server-side and the UI returns to the login state.
+  $("selfWipeBtn").addEventListener("click", function(){
+    $("selfWipeConfirm").style.display = "";
+    haptic("light");
+  });
+  $("selfWipeNo").addEventListener("click", function(){
+    $("selfWipeConfirm").style.display = "none";
+  });
+  $("selfWipeYes").addEventListener("click", function(){
+    $("selfWipeConfirm").style.display = "none";
+    api("self_reset_all", {}).then(function(res){
+      if (res && res.ok) {
+        selfActive = false;
+        selfLoginArmed = false;
+        selfLoginStep = "";
+        stopSelfLoginPoll();
+        optState = { toggles: {}, counts: { pv_muted: 0, pv_banned: 0 },
+          fonts: { clock: [], bio: [] } };
+        optPage = null;
+        toast("✅ " + t("self_wipe_done")); haptic("success");
+        openSelfLogin();
       } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
     }).catch(function(){ toast("❌ " + t("err_conn"), true); });
   });
@@ -3707,18 +4688,24 @@
       selfActive = true; // provisional; "me" corrects to login
       navigateSelf();
     }
+    var loaderRevealed = false;
     function reveal(){
       // Edit 49 — with ?startapp=self the loader stays until the
       // self-section navigation has been decided (api "me"
       // answered), so the main page never flashes first; hard cap
       // 15s so a hung request cannot trap the user on the loader.
-      var wait = Math.max(0, 10000 - (Date.now() - started));
-      setTimeout(function(){
-        if (!navDecided && Date.now() - started < 15000) { reveal(); return; }
-        $("loader").classList.add("hide");
-        $("app").classList.add("show");
-      }, wait);
+      // Edit 52 fix — NO artificial 10s floor: the loader waits
+      // only for the navigation decision (15s cap).
+      if (loaderRevealed) return;
+      if (!navDecided && Date.now() - started < 15000) {
+        setTimeout(reveal, 100);
+        return;
+      }
+      loaderRevealed = true;
+      $("loader").classList.add("hide");
+      $("app").classList.add("show");
     }
+    reveal();
     if (initData) {
       api("me", {}).then(function(res){
         if (res && res.ok) {
