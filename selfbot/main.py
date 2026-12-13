@@ -76,6 +76,7 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from util import (  # noqa: E402
+    CHAT_FORMAT_COMMANDS,
     CLOCK_FONTS,
     clock_font_label,
     DELETE_MAX,
@@ -92,7 +93,9 @@ from util import (  # noqa: E402
     MANAGER_COMMANDS,
     normalize_phone,
     normalize_shorts_url,
+    parse_autoclicker_command,
     parse_bio_clock_command,
+    parse_chat_command,
     parse_clock_command,
     parse_command,
     parse_delete_helper_command,
@@ -101,17 +104,22 @@ from util import (  # noqa: E402
     parse_enemy_command,
     parse_font_bio_clock_command,
     parse_font_clock_command,
+    parse_game_command,
+    parse_group_command,
     parse_install_command,
     parse_manager_command,
     parse_message_link,
     parse_font_selection,
+    parse_misc_command,
     parse_panel_spam_count,
+    parse_proxy_command,
     parse_recent_command,
     parse_save_command,
     parse_set_helper_command,
     parse_spam_command,
     parse_update_command,
     parse_video_link_command,
+    PRESENCE_COMMANDS,
     resolve_short_media_link,
     resolve_uptime_start,
     sanitize_dl_filename,
@@ -141,17 +149,36 @@ from telethon.errors import (  # noqa: E402
 )
 from telethon.sessions import StringSession  # noqa: E402
 from telethon.tl.functions import PingRequest  # noqa: E402
-from telethon.tl.functions.account import UpdateProfileRequest  # noqa: E402
+from telethon.tl.functions.account import (  # noqa: E402
+    UpdateProfileRequest,
+    UpdateStatusRequest,
+)
 from telethon.tl.functions.contacts import BlockRequest  # noqa: E402
-from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest  # noqa: E402
-from telethon.tl.functions.messages import AddChatUserRequest  # noqa: E402
+from telethon.tl.functions.channels import (  # noqa: E402
+    EditAdminRequest,
+    EditBannedRequest,
+    InviteToChannelRequest,
+    LeaveChannelRequest,
+)
+from telethon.tl.functions.messages import (  # noqa: E402
+    AddChatUserRequest,
+    DeleteHistoryRequest,
+    SetTypingRequest,
+    UpdatePinnedMessageRequest,
+)
 from telethon.tl.functions.users import GetFullUserRequest  # noqa: E402
 from telethon.tl.types import (  # noqa: E402
     ChatAdminRights,
+    ChatBannedRights,
     DocumentAttributeAnimated,
     DocumentAttributeSticker,
     InputMediaDice,
     InputStickerSetEmpty,
+    SendMessageGamePlayAction,
+    SendMessageTypingAction,
+    SendMessageUploadVideoAction,
+    UserStatusOffline,
+    UserStatusOnline,
 )  # noqa: E402
 
 DB_PATH = os.environ.get("DB_PATH", "/data/attack.db")
@@ -201,17 +228,25 @@ CACHE_MAX_AGE = 7 * 24 * 3600
 # no file to send — a deleted message cannot be fetched afterwards).
 MEDIA_MAX_BYTES = 500 * 1024 * 1024
 # Edit 38 — the cache dir shares the Railway volume with the DB and
-# the dl/ files: keep it under 2 GB total (oldest files first),
-# which leaves headroom for the database and the served downloads.
-CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+# the dl/ files. Edit 52 — the volume is only 500 MB TOTAL (verified
+# on the dashboard: 301 MB used, Errno 28 still firing), so every cap
+# is sized to the real volume now: recent caches together <= 120 MB,
+# dl/ <= 150 MB, 40 MB reserve — DBs + temp downloads keep the rest.
+# ensure_storage_space also works off the ACTUAL free bytes
+# (shutil.disk_usage/statvfs), evicting oldest dl/recent until the
+# incoming file fits, so a big conversion frees its own room.
+CACHE_MAX_BYTES = 120 * 1024 * 1024
 # Edit 38 — how long on_deleted waits for a still-running arrival
 # download before deciding the media is unrecoverable (a 400-500 MB
 # arrival download at Railway speed takes minutes; the wait is
 # bounded so a stuck download cannot hang the handler forever).
 ON_DELETED_WAIT_SECONDS = 300
-# Edit 38 — dl/ files (command 21) live 7 days, then prune_dl_dir
-# removes them (hourly in run(), next to prune_cache).
-DL_RETENTION_SECONDS = 7 * 24 * 3600
+# Edit 52 — dl/ retention: 6 HOURS for normal users, 24 HOURS for
+# the main owner (Ali: «هفت روز زیاده»). The owner of each file is
+# ledgered at conversion time (dl_ledger in the main db state);
+# files with no ledger entry (pre-Edit-52) get the 6h rule.
+DL_RETENTION_SECONDS = 6 * 3600
+DL_RETENTION_OWNER_SECONDS = 24 * 3600
 # Edit 51 — the /data volume filled up («No space left on device» on
 # a 282 MB conversion): dl/ had NO total cap and every account's
 # recent cache had its own 2 GB cap, so owner + subscribers could
@@ -219,9 +254,10 @@ DL_RETENTION_SECONDS = 7 * 24 * 3600
 # first), ALL recent caches together are capped, stale temp files
 # are swept, and a conversion first cleans up / evicts oldest files
 # until the file fits with headroom — the volume self-heals.
-DL_MAX_BYTES = 2 * 1024 * 1024 * 1024
-CACHE_GLOBAL_MAX_BYTES = 2 * 1024 * 1024 * 1024
-STORAGE_RESERVE_BYTES = 128 * 1024 * 1024
+# Edit 52 — caps sized to the real 500 MB volume (see above).
+DL_MAX_BYTES = 150 * 1024 * 1024
+CACHE_GLOBAL_MAX_BYTES = 120 * 1024 * 1024
+STORAGE_RESERVE_BYTES = 40 * 1024 * 1024
 TEMP_MAX_AGE_SECONDS = 24 * 3600
 # Edit 38 — a restart keeps the stored uptime start when the last
 # heartbeat was this recent (a deploy restart is ~1-2 min).
@@ -653,6 +689,177 @@ def bio_clock_font_selection(path=None):
     return parse_font_selection(get_state("bio_clock_fonts", "", path))
 
 
+# ---- Edit 52: متفرقه / چت state (all default OFF) ----
+PRESENCE_KEYS = tuple(PRESENCE_COMMANDS.values())
+CHAT_FORMAT_KEYS = tuple(CHAT_FORMAT_COMMANDS.values())
+
+
+def presence_is_on(key, path=None):
+    return get_state(key, "0", path) == "1"
+
+
+def chat_format_is_on(key, path=None):
+    return get_state(key, "0", path) == "1"
+
+
+def word_filter_words(path=None):
+    """فیلتر کلمه list (JSON in selfbot_state)."""
+    try:
+        data = json.loads(get_state("word_filter", "", path) or "[]")
+        return [str(w) for w in data if str(w).strip()]
+    except Exception:
+        return []
+
+
+def word_filter_save(words, path=None):
+    seen = []
+    for w in words or []:
+        w = str(w).strip()
+        if w and w not in seen:
+            seen.append(w)
+    set_state("word_filter", json.dumps(seen, ensure_ascii=False),
+              path=path)
+    return seen
+
+
+def lastseen_watch(path=None):
+    """چک لست سین target: {'user_id','username','name','online'}."""
+    try:
+        data = json.loads(get_state("lastseen_watch", "", path) or "{}")
+        return data if isinstance(data, dict) and data.get("user_id") \
+            else {}
+    except Exception:
+        return {}
+
+
+def counter_state_save(counter, path=None):
+    """Persist شمارش پیام (chat, count, counter-message id,
+    via_helper) so a restart resumes the SAME counter instead of
+    silently dropping it (Edit 52 fix)."""
+    if not counter:
+        set_state("counter_on", "0", path=path)
+        set_state("counter_state", "", path=path)
+        return
+    set_state("counter_on", "1", path=path)
+    set_state("counter_chat", str(int(counter.get("chat_id") or 0)),
+              path=path)
+    set_state("counter_state", json.dumps({
+        "chat_id": int(counter.get("chat_id") or 0),
+        "count": int(counter.get("count") or 0),
+        "msg_id": int(counter.get("msg_id") or 0),
+        "via_helper": bool(counter.get("via_helper")),
+    }), path=path)
+
+
+def counter_state_load(path=None):
+    """The persisted counter dict, or None when off/absent."""
+    if get_state("counter_on", "0", path) != "1":
+        return None
+    try:
+        data = json.loads(get_state("counter_state", "", path) or "{}")
+    except Exception:
+        data = {}
+    if not isinstance(data, dict) or not data.get("chat_id"):
+        # Pre-fix rows only knew the chat: resume counting there
+        # from zero (the old counter message is unknown).
+        try:
+            chat_id = int(get_state("counter_chat", "0", path) or 0)
+        except (TypeError, ValueError):
+            chat_id = 0
+        if not chat_id:
+            return None
+        data = {"chat_id": chat_id, "count": 0, "msg_id": 0,
+                "via_helper": False}
+    return {
+        "chat_id": int(data.get("chat_id") or 0),
+        "count": int(data.get("count") or 0),
+        "msg_id": int(data.get("msg_id") or 0),
+        "via_helper": bool(data.get("via_helper")),
+    }
+
+
+def reset_all_user_data(uid, path=None, main_path=None):
+    """Edit 52 — «حذف کامل اطلاعات»: wipe EVERYTHING stored for one
+    user so an old account behaves exactly like a brand-new one:
+    helper row, panel state + pending actions, ALL selfbot_state
+    (toggles/presence/filters/pv lists/font sets/panel options/
+    counters/watches), enemies, managers, recent rows + cache
+    files, dl/ files ledgered to them, and the SESSION (they log
+    in fresh). Also drops a stale self_helper row for this uid in
+    the MAIN db (pre-Edit-39 leftover that shadowed the real row).
+    The subscription row (selfbot_accounts) stays. Returns a small
+    stats dict. Never raises."""
+    uid = int(uid)
+    stats = {"files": 0, "bytes": 0}
+    db_path = path or DB_PATH
+    # Cache files first (paths from the recent rows + the dir).
+    try:
+        cache_dir = cache_dir_for(db_path)
+        for _mtime, fpath, size in _dir_entries(cache_dir):
+            try:
+                os.remove(fpath)
+                stats["files"] += 1
+                stats["bytes"] += size
+            except OSError:
+                pass
+    except Exception as e:
+        log("reset_all: cache wipe failed:", e)
+    # dl/ files ledgered to this user.
+    try:
+        base = _storage_base_dir()
+        ledger = _dl_ledger(main_path)
+        keep = {}
+        for name, meta in ledger.items():
+            if int((meta or [0, 0])[1] or 0) == uid:
+                fpath = os.path.join(base, "dl", name)
+                try:
+                    size = os.path.getsize(fpath)
+                    os.remove(fpath)
+                    stats["files"] += 1
+                    stats["bytes"] += size
+                except OSError:
+                    pass
+            else:
+                keep[name] = meta
+        _dl_ledger_save(keep, main_path)
+    except Exception as e:
+        log("reset_all: dl wipe failed:", e)
+    for table in ("self_helper", "helper_panel_state",
+                  "helper_actions", "selfbot_state", "selfbot_enemies",
+                  "selfbot_managers", "selfbot_recent", "self_accounts",
+                  "self_lease"):
+        try:
+            with db(db_path) as c:
+                if table in ("self_helper", "helper_panel_state",
+                             "helper_actions"):
+                    c.execute(
+                        "DELETE FROM %s WHERE user_id = ?" % table,
+                        (uid,))
+                else:
+                    c.execute("DELETE FROM %s" % table)
+        except Exception:
+            pass  # table may not exist on a fresh db
+    # Stale helper row in the MAIN db (old accounts): the helper
+    # process used to prefer it over the user's own row.
+    main_db = main_path or MAIN_DB_PATH
+    if os.path.abspath(main_db) != os.path.abspath(db_path):
+        try:
+            with db(main_db) as c:
+                c.execute(
+                    "DELETE FROM self_helper WHERE user_id = ?", (uid,))
+        except Exception:
+            pass
+    # Edit 52 fix — the login row goes too (phone/code/password
+    # AND the stored API ID/Hash): a fresh account has no row.
+    try:
+        with db(db_path) as c:
+            c.execute("DELETE FROM self_login")
+    except Exception:
+        pass
+    log("reset_all: wiped user %d (%s)" % (uid, stats))
+    return stats
+
+
 def ensure_recent_table(path=None):
     with db(path) as c:
         c.execute(
@@ -1019,7 +1226,7 @@ def ensure_storage_space(required_bytes, base_dir=None, reserve=None):
             entries.extend(_dir_entries(cache_dir))
         freed = _evict_oldest(
             entries, short, base_dir=base,
-            protect_newer_than=time.time() - 3600)
+            protect_newer_than=time.time() - 600)
         short -= freed
     if short <= 0:
         return True
@@ -1534,6 +1741,51 @@ def panel_start_keyboard():
 def panel_running_keyboard():
     """The running spam page: only the stop button (danger)."""
     return [[_panel_button("استپ اسپم", "hs:stop", "danger")]]
+
+
+def _ttt_keyboard(game, chat_id, msg_id):
+    """دوز board: 9 UNSTYLED glass buttons (Ali's spec), 3x3."""
+    labels = game.board_labels()
+    rows = []
+    for r in range(3):
+        row = []
+        for c in range(3):
+            i = r * 3 + c
+            row.append({
+                "text": labels[i],
+                "callback_data": "hg:move:%d:%d:%d"
+                                 % (chat_id, msg_id, i)})
+        rows.append(row)
+    return rows
+
+
+def _cleanup_result_page(scan):
+    """پاکسازی چنل results: bold counts in Ali's order, then one
+    cleanup button per category (style by count: >100 danger,
+    else success) + «پاکسازی کامل» with the TOTAL last."""
+    import cleanup52
+    categories = (scan or {}).get("categories") or {}
+    lines = ["<b>🧹 پاکسازی چنل — نتیجه شناسایی:</b>", ""]
+    keyboard = []
+    for key, label in cleanup52.CATEGORIES:
+        count = len(categories.get(key) or [])
+        lines.append("• %s: <b>%d</b>" % (label, count))
+        keyboard.append([{
+            "text": cleanup52.cleanup_button_label(key, count),
+            "callback_data": "hcl:run:" + key,
+            "style": "danger" if count > 100 else "success"}])
+    total = int((scan or {}).get("total") or 0)
+    protected = len((scan or {}).get("protected") or [])
+    if protected:
+        lines.append("")
+        lines.append("🔒 %d چت محافظت‌شده (مالک/ادمین/هلپر/ترور) "
+                     "دست نمی‌خوره" % protected)
+    keyboard.append([{
+        "text": "پاکسازی کامل (%d)" % total,
+        "callback_data": "hcl:run:all",
+        "style": "danger" if total > 100 else "success"}])
+    keyboard.append(panel_back_keyboard()[0])
+    return "\n".join(lines), keyboard
 
 
 def panel_back_keyboard():
@@ -3147,20 +3399,140 @@ def unique_dl_path(dl_dir, filename):
         n += 1
 
 
-def prune_dl_dir(dl_dir=None, max_age=DL_RETENTION_SECONDS, now=None,
+def _dl_ledger(path=None):
+    """Edit 52 — dl/ ownership ledger {filename: [ts, uid]} in the
+    MAIN db state: retention is 6h for normal users, 24h for the
+    main owner, and پاکسازی فضای ذخیره wipes only the tapper's
+    files. Files with no entry (pre-Edit-52) get the 6h rule."""
+    try:
+        data = json.loads(
+            get_state("dl_ledger", "", path or MAIN_DB_PATH) or "{}")
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _dl_ledger_save(ledger, path=None):
+    try:
+        set_state("dl_ledger", json.dumps(ledger or {}),
+                  path=path or MAIN_DB_PATH)
+    except Exception as e:
+        log("dl ledger write failed:", e)
+
+
+def record_dl_file(filename, uid, path=None, now=None):
+    ledger = _dl_ledger(path)
+    ledger[os.path.basename(filename)] = [
+        int(time.time() if now is None else now), int(uid)]
+    _dl_ledger_save(ledger, path)
+
+
+def storage_free_bytes(base_dir=None):
+    """(free, total) bytes of the volume (statvfs via disk_usage)."""
+    try:
+        usage = shutil.disk_usage(_storage_base_dir(base_dir))
+        return int(usage.free), int(usage.total)
+    except OSError:
+        return 0, 0
+
+
+def wipe_user_storage(uid, base_dir=None, path=None):
+    """Edit 52 — پاکسازی فضای ذخیره for ONE user: their dl/ files
+    (ledgered) + their recent-cache files + recent rows. Returns
+    (files, bytes). The main owner's tap wipes EVERYTHING stored
+    (all dl/ + all caches) — decided + reported to Ali."""
+    uid = int(uid)
+    base = _storage_base_dir(base_dir)
+    files = 0
+    freed = 0
+    if uid == OWNER_ID:
+        for directory in [os.path.join(base, "dl")] + _cache_dirs(base):
+            for _m, fpath, size in _dir_entries(directory):
+                try:
+                    os.remove(fpath)
+                    files += 1
+                    freed += size
+                except OSError:
+                    pass
+        _dl_ledger_save({}, path)
+        # Edit 52 fix — every cache file just went, so every
+        # recent ROW pointing at one must go too: the main db
+        # AND each subscriber db on the volume (their rows used
+        # to survive and point at deleted files).
+        db_paths = []
+        if path:
+            db_paths.append(path)
+        main_db = os.path.join(base, os.path.basename(MAIN_DB_PATH))
+        if main_db not in db_paths:
+            db_paths.append(main_db)
+        try:
+            for name in sorted(os.listdir(base)):
+                if name.startswith("selfbot_") and name.endswith(".db"):
+                    cand = os.path.join(base, name)
+                    if cand not in db_paths:
+                        db_paths.append(cand)
+        except OSError:
+            pass
+        for db_path in db_paths:
+            try:
+                with db(db_path) as c:
+                    c.execute("DELETE FROM selfbot_recent")
+            except Exception:
+                pass
+        return files, freed
+    ledger = _dl_ledger()
+    keep = {}
+    for name, meta in ledger.items():
+        if int((meta or [0, 0])[1] or 0) == uid:
+            fpath = os.path.join(base, "dl", name)
+            try:
+                size = os.path.getsize(fpath)
+                os.remove(fpath)
+                files += 1
+                freed += size
+            except OSError:
+                pass
+        else:
+            keep[name] = meta
+    _dl_ledger_save(keep)
+    db_path = path or DB_PATH
+    for _m, fpath, size in _dir_entries(cache_dir_for(db_path)):
+        try:
+            os.remove(fpath)
+            files += 1
+            freed += size
+        except OSError:
+            pass
+    try:
+        with db(db_path) as c:
+            c.execute("DELETE FROM selfbot_recent")
+    except Exception:
+        pass
+    return files, freed
+
+
+def prune_dl_dir(dl_dir=None, max_age=None, now=None,
                  max_bytes=None):
-    """Delete dl/ files older than 7 days (Edit 38 — the retention
-    for command 21 links; run at startup + hourly in run()).
-    Edit 51 — plus a TOTAL cap (oldest links first): dl/ had no cap
-    at all, and a week of owner conversions filled the volume.
+    """Delete dl/ files past their retention (Edit 52: 6 hours for
+    normal users, 24 hours for the main owner — was 7 days; the
+    volume is only 500 MB). An explicit max_age overrides the
+    per-file rule (tests). Plus the TOTAL cap (oldest first).
     Returns {"files": n, "bytes": n}."""
     d = dl_dir or dl_dir_for()
     now = time.time() if now is None else float(now)
     cap = DL_MAX_BYTES if max_bytes is None else int(max_bytes)
+    ledger = _dl_ledger() if max_age is None else {}
     stats = {"files": 0, "bytes": 0}
     entries = []
     for mtime, path, size in _dir_entries(d):
-        if now - mtime > max_age:
+        if max_age is not None:
+            limit = float(max_age)
+        else:
+            meta = ledger.get(os.path.basename(path)) or [0, 0]
+            limit = (DL_RETENTION_OWNER_SECONDS
+                     if int(meta[1] or 0) == OWNER_ID
+                     else DL_RETENTION_SECONDS)
+        if now - mtime > limit:
             try:
                 os.remove(path)
                 stats["files"] += 1
@@ -3175,6 +3547,12 @@ def prune_dl_dir(dl_dir=None, max_age=DL_RETENTION_SECONDS, now=None,
         stats["bytes"] += freed
         stats["files"] += sum(
             1 for _m, path, _s in entries if not os.path.exists(path))
+    if max_age is None and ledger:
+        live = {os.path.basename(p) for _m, p, _s in entries
+                if os.path.exists(p)}
+        pruned = {k: v for k, v in ledger.items() if k in live}
+        if len(pruned) != len(ledger):
+            _dl_ledger_save(pruned)
     return stats
 
 
@@ -3736,6 +4114,141 @@ def video_link_bar(pct):
     return "█" * filled + "░" * (10 - filled)
 
 
+def fetch_currency_text(now=None, urlopen=None):
+    """نرخ ارز (Edit 52): USD/EUR/18k gold/coin from tgju's public
+    ajax feed, cached 10 minutes in state. Clean Persian text;
+    a fetch failure says so instead of inventing numbers."""
+    now = int(time.time()) if now is None else int(now)
+    try:
+        cached = json.loads(get_state("currency_cache", "") or "{}")
+        if cached.get("text") and now - int(cached.get("ts") or 0) < 600:
+            return cached["text"]
+    except Exception:
+        pass
+    opener = urlopen or urllib.request.urlopen
+    try:
+        req = urllib.request.Request(
+            "https://call1.tgju.org/ajax.json",
+            headers={"User-Agent": "Mozilla/5.0"})
+        with opener(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        current = data.get("current") or {}
+
+        def price(key):
+            row = current.get(key) or {}
+            raw = str(row.get("p") or "").replace(",", "").strip()
+            return int(float(raw)) if raw else None
+
+        rows = [
+            ("💵 دلار", price("price_dollar_rl")),
+            ("💶 یورو", price("price_eur")),
+            ("🥇 طلای ۱۸ عیار (گرم)", price("geram18")),
+            ("🪙 سکه امامی", price("sekee")),
+        ]
+        lines = ["<b>💱 نرخ ارز:</b>", ""]
+        for label, value in rows:
+            if value:
+                lines.append("%s: <b>%s</b> تومان"
+                             % (label, f"{value:,}"))
+        if len(lines) == 2:
+            raise ValueError("no prices in feed")
+        lines.append("")
+        lines.append("🕐 " + tehran_stamp(now))
+        text = "\n".join(lines)
+        set_state("currency_cache",
+                  json.dumps({"ts": now, "text": text},
+                             ensure_ascii=False))
+        return text
+    except Exception as e:
+        log("currency fetch failed:", e)
+        return ("<b>💱 نرخ ارز:</b>\n\n"
+                "الان نتونستم نرخ‌ها رو بگیرم — چند دقیقه دیگه دوباره تلاش کن.")
+
+
+def _duration_fa(seconds):
+    """Seconds as a short Persian duration («۱۰ دقیقه»)."""
+    seconds = int(seconds or 0)
+    for unit, name in ((7 * 86400, "هفته"), (86400, "روز"),
+                       (3600, "ساعت"), (60, "دقیقه")):
+        if seconds >= unit and seconds % unit == 0:
+            return "%d %s" % (seconds // unit, name)
+    return "%d ثانیه" % seconds
+
+
+def _message_links(msg):
+    """Every URL in a message: text + url/text_link entities +
+    inline button URLs."""
+    urls = []
+    text = getattr(msg, "text", None) or ""
+    urls.extend(re.findall(r"https?://[^\s]+|t\.me/[^\s]+", text))
+    for ent in getattr(msg, "entities", None) or []:
+        url = getattr(ent, "url", None)
+        if url:
+            urls.append(url)
+    markup = getattr(msg, "reply_markup", None)
+    for row in getattr(markup, "rows", None) or []:
+        for btn in getattr(row, "buttons", None) or []:
+            url = getattr(btn, "url", None)
+            if url:
+                urls.append(url)
+    return urls
+
+
+def _parse_bot_link(link):
+    """t.me/<bot>?start=<param> -> (bot_username, start_param).
+    ('', '') when it is not a bot link."""
+    m = re.search(r"(?:t\.me|telegram\.me)/([A-Za-z0-9_]{3,})"
+                  r"(?:\?start=([A-Za-z0-9_\-]+))?", link or "")
+    if not m:
+        return "", ""
+    name = m.group(1)
+    if not name.lower().endswith("bot"):
+        return "", ""
+    return name, m.group(2) or ""
+
+
+def _extract_bot_link(msg):
+    for url in _message_links(msg):
+        if _parse_bot_link(url)[0]:
+            return url
+    return ""
+
+
+def _extract_channel_links(msg):
+    """Channel usernames/invites a forced-join bot demands:
+    t.me/<chan> links (not the bot itself), @mentions in text,
+    and join buttons."""
+    channels = []
+    bot = _parse_bot_link(_extract_bot_link(msg))[0].lower()
+    for url in _message_links(msg):
+        m = re.search(r"(?:t\.me|telegram\.me)/(\+?[A-Za-z0-9_\-]{3,})",
+                      url)
+        if not m:
+            continue
+        name = m.group(1)
+        if name.lower() == bot or name.lower().endswith("bot"):
+            continue
+        if name not in channels:
+            channels.append(name)
+    text = getattr(msg, "text", None) or ""
+    for name in re.findall(r"@([A-Za-z0-9_]{4,})", text):
+        if name.lower() != bot and not name.lower().endswith("bot") \
+                and name not in channels:
+            channels.append(name)
+    return channels
+
+
+def _find_button(msg, labels):
+    """The inline button text matching one of labels (substring)."""
+    markup = getattr(msg, "reply_markup", None)
+    for row in getattr(markup, "rows", None) or []:
+        for btn in getattr(row, "buttons", None) or []:
+            text = getattr(btn, "text", "") or ""
+            if any(label in text for label in labels):
+                return text
+    return None
+
+
 def _log_url(url):
     """A log-safe short form of a download URL. For a googlevideo
     (signed videoplayback) URL only the host + itag are logged —
@@ -3868,6 +4381,8 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور نوزدهم =</b> <code>سیو</code> <b>[آیدی]</b>\n"
     + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
     + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل به لینک</code>\n"
+    + SEP + "\n<b>متفرقه =</b> <code>نرخ ارز</code> <b>/</b> <code>پروکسی</code> <b>/</b> <code>دوز</code>\n"
+    + "<b>اتو کلیکر =</b> <code>شناسایی جوین اجباری</code>\n"
 )
 
 # Edit 41 — the Edit 40 self-sent panel is GONE. Its buttons
@@ -3949,7 +4464,20 @@ GUIDE_TEXT_2 = (
     "<b>۲۰. ست هلپر</b>\n"
     "<code>ست هلپر [توکن]</code> — توکن هلپر رو از BotFather بگیر و ست کن؛ پنل با دستور <code>پنل</code> همون‌جا احضار می‌شه (اینلاین با /setinline، /start لازم نیست)؛ <code>ست هلپر حذف</code> حذفش می‌کنه.\n\n"
     "<b>۲۱. تبدیل به لینک</b>\n"
-    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود ۷ روزه می‌شه (سابسکرایبر تا ۵۰۰ مگابایت، اونر بدون محدودیت)."
+    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (۶ ساعت می‌مونه، برای مالک اصلی ۲۴ ساعت؛ سابسکرایبر تا ۵۰۰ مگابایت، اونر بدون محدودیت).\n\n"
+    "<b>متفرقه</b>\n"
+    "<code>نمایش آنلاین بودن روشن</code> / <code>نمایش آفلاین بودن روشن</code> / <code>نمایش درحال تایپ روشن</code> / <code>نمایش درحال ارسال ویدیو روشن</code> / <code>نمایش درحال بازی روشن</code> — وضعیتت رو اون‌جوری نشون می‌ده (خاموشش هم با «خاموش»).\n"
+    "<code>نرخ ارز</code> — دلار، یورو، طلا و سکه. <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق توی سیو مسیج می‌نویسه (<code>چک لست سین خاموش</code> قطعش می‌کنه). <code>شمارش پیام روشن</code> / <code>شمارش پیام خاموش</code> — پیام‌های این چت رو از پیام بعدی می‌شمره.\n\n"
+    "<b>پروکسی</b>\n"
+    "<code>پروکسی</code> — پروکسی‌های MTProto جدید و تست‌شده رو میاره.\n\n"
+    "<b>اتو کلیکر</b>\n"
+    "<code>شناسایی جوین اجباری</code> — روی پیام/لینک ربات ریپلای کن؛ خودش استارت می‌کنه، چنل‌ها رو جوین می‌شه، «جوین شدم» رو می‌زنه و فایل رو سیو می‌کنه.\n\n"
+    "<b>دستورات گروه</b>\n"
+    "<code>بن</code> / <code>حذف بن</code> / <code>سکوت</code> / <code>حذف سکوت</code> — روی پیام طرف ریپلای کن یا @یوزرنیم بده؛ با زمان هم می‌شه: <code>سکوت ۱۰ دقیقه</code>، <code>بن ۱ روز</code>. <code>پین</code> / <code>حذف پین</code> / <code>حذف پیام</code> روی پیام ریپلای.\n\n"
+    "<b>بازی</b>\n"
+    "<code>دوز</code> — بازی دوز با هلپر. فوتبال/دارت/بسکتبال/بولینگ از بخش «بازی» پنل.\n\n"
+    "<b>چت</b>\n"
+    "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه."
 )
 
 # The full guide (both sends together); each part is sent on its
@@ -4041,6 +4569,13 @@ class SelfBot:
         self._lease_held = False
         self._auth_retry_after = 0.0
         self._auth_backoff = 60.0
+        # Edit 52 — متفرقه/بازی/پاکسازی/اتو کلیکر runtime state.
+        self._presence_chat = 0       # chat the typing action targets
+        self._counter = None          # {chat_id, count, msg_id}
+        self._games = {}              # (chat_id,msg_id) -> game dict
+        self._cleanup_scan = None     # last پاکسازی چنل scan result
+        self._autoclicker = None      # running شناسایی جوین اجباری
+        self._lastseen_state = None   # last known online bool
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -4176,6 +4711,13 @@ class SelfBot:
         # the NewMessage watcher never fires for edits, so the link
         # used to stay in the chat undeleted.
         self.client.add_event_handler(self.on_edited_message, events.MessageEdited(outgoing=True))
+        # Edit 52 — چک لست سین: user status updates for the watched
+        # person (the monitor loop also polls as a fallback).
+        try:
+            self.client.add_event_handler(
+                self.on_user_update, events.UserUpdate)
+        except Exception as e:
+            log("user-update watcher failed:", e)
         self.handler_registered = True
         log("watching all chats for commands + PVs for recent")
 
@@ -4541,6 +5083,326 @@ class SelfBot:
             "after retry" % (msg_id, chat_id))
         return False
 
+    async def _exec_mini_action(self, name, payload):
+        """Mini-app action -> nonce-matched result in
+        panel_result_<name> (JSON {nonce, ts, text, data}).
+
+        Edit 52 fix: EVERY subpage button runs for real here —
+        پروکسی/پاکسازی چنل return structured data (clickable
+        proxy links / cleanup categories), نرخ ارز and پاکسازی
+        فضای ذخیره included. Only genuinely reply-only flows
+        (no chat/message context in the mini app) answer with
+        the clean note. The nonce is generated by PHP per tap;
+        the poll only accepts a result carrying the same nonce,
+        so a previous action's result can never surface."""
+        payload = payload or {}
+        nonce = str(payload.get("_nonce") or "")
+
+        def done(text, data=None):
+            set_state("panel_result_" + name, json.dumps({
+                "nonce": nonce, "ts": int(time.time()),
+                "text": text, "data": data or {},
+            }, ensure_ascii=False))
+
+        def plain(text):
+            return re.sub(r"<[^>]+>", "", text or "")
+
+        try:
+            if name == "ping":
+                ms = await self.measure_ping()
+                done("پینگ: %dms" % ms if ms is not None
+                     else "پینگ اندازه‌گیری نشد")
+            elif name == "specs":
+                done(plain(await self.build_specs_text()))
+            elif name == "currency":
+                done(plain(await asyncio.to_thread(
+                    fetch_currency_text)))
+            elif name == "proxy":
+                working = await self._fetch_working_proxies()
+                links = [str(w.get("url") or "") for w in working
+                         if w.get("url")]
+                if links:
+                    done("پروکسی های جدید و سالم: (%d تا)" % len(links),
+                         {"proxies": links})
+                else:
+                    done("پروکسی سالمی پیدا نشد — یکم دیگه دوباره "
+                         "تلاش کن", {"proxies": []})
+            elif name == "storage_wipe":
+                files, freed = wipe_user_storage(self.owner_id)
+                done("✅ فضای ذخیره پاکسازی شد\n%d فایل (%s) حذف شد."
+                     % (files, format_file_size(freed)))
+            elif name == "cleanup_scan":
+                scan = await self.cleanup_scan(payload, mini=True)
+                done(plain(_cleanup_result_page(scan)[0]),
+                     {"cleanup": self._cleanup_scan_data(scan)})
+            elif name == "cleanup_run":
+                result = await self.cleanup_run(payload, mini=True)
+                done(result["text"],
+                     {"cleanup": self._cleanup_scan_data(
+                         result.get("scan") or {})})
+            elif name == "counter":
+                chat_id = self._panel_chat_id(payload)
+                on = bool(payload.get("on"))
+                if on and not chat_id:
+                    done("برای شمارش پیام، اول پنل رو توی چت مورد "
+                         "نظرت باز کن یا دستور «شمارش پیام روشن» رو "
+                         "همون‌جا بزن")
+                else:
+                    total = await self._counter_set(on, chat_id)
+                    if on:
+                        done("🔢 شمارش پیام روشن شد — از پیام بعدی "
+                             "شمرده می‌شه.")
+                    else:
+                        done("🔢 شمارش پیام خاموش شد — جمعاً %d پیام"
+                             % total)
+            elif name == "lastseen":
+                username = str(payload.get("username") or "").strip()
+                username = username.lstrip("@")
+                if payload.get("on") is False or not username:
+                    set_state("lastseen_watch", "")
+                    self._lastseen_state = None
+                    done("چک لست سین خاموش شد")
+                else:
+                    done(await self._lastseen_set(username))
+            elif name == "word_filter":
+                op = str(payload.get("op") or "list")
+                word = str(payload.get("word") or "").strip()
+                words = word_filter_words()
+                if op == "add" and word:
+                    words = word_filter_save(words + [word])
+                    done("کلمه «%s» به فیلتر اضافه شد (%d کلمه)"
+                         % (word, len(words)), {"words": words})
+                elif op == "remove" and word:
+                    words = word_filter_save(
+                        [w for w in words if w != word])
+                    done("کلمه «%s» از فیلتر حذف شد (%d کلمه)"
+                         % (word, len(words)), {"words": words})
+                elif op == "clear":
+                    word_filter_save([])
+                    done("فیلتر کلمه پاکسازی شد", {"words": []})
+                else:
+                    done("کلمه‌های فیلتر (%d): %s" % (
+                        len(words), "، ".join(words) or "—"),
+                        {"words": words})
+            elif name == "enemy_list":
+                rows = get_self_enemies()
+                done("دشمن‌ها (%d): %s" % (
+                    len(rows),
+                    "، ".join(str(r.get("username") or r.get("user_id"))
+                              for r in rows) or "—"))
+            elif name == "manager_list":
+                rows = get_self_managers()
+                done("مدیرها (%d): %s" % (
+                    len(rows),
+                    "، ".join(str(r.get("username") or r.get("user_id"))
+                              for r in rows) or "—"))
+            elif name == "pv_clear_muted":
+                _pv_user_set_save("pv_muted", set())
+                done("لیست سکوت پیوی پاک شد")
+            elif name == "pv_clear_banned":
+                _pv_user_set_save("pv_banned", set())
+                done("لیست بن پیوی پاک شد")
+            elif name == "id":
+                me = await self._refresh_me()
+                uname = getattr(me, "username", "") or ""
+                done("آیدی عددی: %d\nنام: %s%s" % (
+                    self.owner_id,
+                    getattr(me, "first_name", "") or "—",
+                    ("\nیوزرنیم: @" + uname) if uname else ""))
+            elif name == "group_commands":
+                done("دستورات گروه:\n"
+                     "بن / حذف بن\nسکوت / حذف سکوت\n"
+                     "پین / حذف پین\nحذف پیام\n\n"
+                     "روی پیام طرف ریپلای کن یا @یوزرنیم بده. "
+                     "با زمان هم می‌شه: سکوت ۱۰ دقیقه، بن ۱ روز — "
+                     "بدون زمان یعنی دائمی.")
+            elif name == "install":
+                chat_id = self._panel_chat_id(payload)
+                if not chat_id or chat_id > 0:
+                    done("نصب اتکرها توی گروه انجام می‌شه — پنل رو "
+                         "توی گروه باز کن یا دستور «نصب اتکرها» رو "
+                         "همون‌جا بزن")
+                else:
+                    asyncio.create_task(self.install_attackers(
+                        None, _PanelChatEvent(self, chat_id)))
+                    done("⏳ نصب اتکرها شروع شد")
+            elif name == "update":
+                username = str(payload.get("username") or "").strip()
+                username = username.lstrip("@")
+                chat_id = self._panel_chat_id(payload)
+                done(plain(await self._update_core(
+                    username, chat_id if chat_id > 0 else 0)))
+            elif name == "download":
+                link = str(payload.get("link") or "").strip()
+                if not link:
+                    done("لینک پیام رو بده (t.me/...)")
+                else:
+                    _ok, text = await self._download_message_core(link)
+                    done(plain(text))
+            elif name == "panel":
+                chat_id = self._panel_chat_id(payload) or self.owner_id
+                evt = _PanelChatEvent(self, chat_id)
+                if await self.summon_helper_panel(evt):
+                    done("پنل فرستاده شد")
+                else:
+                    done("پنل هلپر احضار نشد — هلپر ست شده؟ "
+                         "دستور «پنل» رو توی چت بزن")
+            elif name == "spam":
+                chat_id = self._panel_chat_id(payload)
+                text = str(payload.get("text") or "").strip()
+                try:
+                    count = int(payload.get("count") or 0)
+                except (TypeError, ValueError):
+                    count = 0
+                if not chat_id:
+                    done("برای اسپم، اول پنل رو توی چت مورد نظرت "
+                         "باز کن یا دستور اسپم رو همون‌جا بزن")
+                elif not text or count < 1 or count > 1000:
+                    done("متن اسپم و تعداد (۱ تا ۱۰۰۰) رو بده")
+                else:
+                    asyncio.create_task(self._mini_spam(
+                        chat_id, text, count))
+                    done("⏳ اسپم شروع شد — %d بار" % count)
+            elif name == "delete":
+                chat_id = self._panel_chat_id(payload)
+                try:
+                    count = int(payload.get("count") or 0)
+                except (TypeError, ValueError):
+                    count = 0
+                if not chat_id:
+                    done("برای حذف، اول پنل رو توی چت مورد نظرت "
+                         "باز کن یا دستور «حذف» رو همون‌جا بزن")
+                elif count < 1 or count > DELETE_MAX:
+                    done("تعداد حذف باید بین ۱ و ۱۰۰۰ باشه")
+                else:
+                    done_count, found = await self.delete_own_messages(
+                        chat_id, count)
+                    done("✅ حذف تموم شد — %d پیام از %d تا حذف شد"
+                         % (done_count, count)
+                         if found >= count else
+                         "✅ حذف تموم شد — %d پیام خودت پیدا و حذف شد"
+                         % done_count)
+            elif name == "fun":
+                chat_id = self._panel_chat_id(payload) or self.owner_id
+                emoji = {"dice": "🎲", "football": "⚽",
+                         "dart": "🎯", "bowling": "🎳"}.get(
+                             str(payload.get("game") or ""), "")
+                if emoji:
+                    await self.send_fun_emoji(chat_id, emoji)
+                    done("فرستاده شد")
+                else:
+                    done("بازی سرگرمی مشخص نیست")
+            elif name == "game_ttt":
+                chat_id = self._panel_chat_id(payload)
+                if not chat_id:
+                    done("برای دوز، اول پنل رو توی چت بازی باز کن "
+                         "یا دستور «دوز» رو همون‌جا بزن")
+                elif not self._helper_connected():
+                    done("دوز به هلپر نیاز داره — اول ست هلپر کن")
+                else:
+                    await self._exec_action_game_ttt(
+                        {"chat_id": chat_id})
+                    done("❌⭕ دوز شروع شد — بازیکن دوم روی یه خونه بزنه")
+            elif name == "game_dice":
+                chat_id = self._panel_chat_id(payload)
+                game_key = str(payload.get("game") or "")
+                try:
+                    rounds = int(payload.get("rounds") or 1)
+                except (TypeError, ValueError):
+                    rounds = 1
+                rounds = max(1, min(10, rounds))
+                if not chat_id:
+                    done("برای بازی، اول پنل رو توی چت بازی باز کن "
+                         "یا از بخش «بازی» پنل هلپر شروع کن")
+                elif game_key not in ("football", "dart",
+                                      "basketball", "bowling"):
+                    done("بازی مشخص نیست")
+                elif await self.game_start_dice(
+                        chat_id, game_key, rounds, 0):
+                    done("🎮 بازی شروع شد — بازیکن دوم روی "
+                         "«پیوستن به بازی» بزنه")
+                else:
+                    done("بازی شروع نشد — هلپر توی اون چت پیام "
+                         "نمی‌تونه بده")
+            elif name == "autoclicker":
+                link = str(payload.get("link") or "").strip()
+                if payload.get("on") is False:
+                    run = self._autoclicker
+                    if run:
+                        await self._autoclicker_leave(run)
+                        done("اتو کلیکر متوقف شد و از چنل‌ها لفت داد")
+                    else:
+                        done("اتو کلیکری در حال اجرا نیست")
+                elif not link:
+                    done("لینک ربات جوین اجباری رو بده")
+                else:
+                    chat_id = self._panel_chat_id(payload) \
+                        or self.owner_id
+                    evt = _PanelChatEvent(self, chat_id)
+                    await self.autoclicker_start(evt, link=link)
+                    done("🤖 شناسایی جوین اجباری شروع شد — "
+                         "چک‌لیستش توی چت میاد")
+            else:
+                done("این گزینه از پنل هلپر یا با دستور تایپی کار می‌کنه")
+        except Exception as e:
+            log("mini action %s failed:" % name, e)
+            done("خطا: %s" % e)
+
+    async def _mini_spam(self, chat_id, text, count):
+        """Mini-app اسپم: send `text` count times into the panel
+        chat (normal pacing: rest 2s after every 5)."""
+        for i in range(count):
+            if not self_is_on():
+                break
+            try:
+                msg = await self.client.send_message(chat_id, text)
+                self._mark_own(msg)
+            except Exception as e:
+                log("mini spam failed:", e)
+                break
+            if (i + 1) % SPAM_BATCH == 0 and i + 1 < count:
+                await asyncio.sleep(SPAM_REST_SECONDS)
+
+    def _cleanup_scan_data(self, scan):
+        """Structured cleanup categories for the mini app (same
+        order/labels/style rule as the helper result page)."""
+        import cleanup52
+        categories = (scan or {}).get("categories") or {}
+        rows = []
+        for key, label in cleanup52.CATEGORIES:
+            count = len(categories.get(key) or [])
+            rows.append({"key": key, "label": label,
+                         "count": count,
+                         "danger": count > 100})
+        total = int((scan or {}).get("total") or 0)
+        return {"categories": rows, "total": total,
+                "total_danger": total > 100,
+                "protected": len((scan or {}).get("protected")
+                                 or []),
+                "ts": int((scan or {}).get("ts") or 0)}
+
+    async def _lastseen_set(self, username):
+        """چک لست سین from the mini app: same validation as the
+        typed command, outcome as text."""
+        try:
+            user = await self.client.get_entity(username)
+        except Exception:
+            return "اون کاربر پیدا نشد"
+        status = getattr(user, "status", None)
+        online = isinstance(status, UserStatusOnline)
+        if status is None or type(status).__name__ in (
+                "UserStatusRecently", "UserStatusLastWeek",
+                "UserStatusLastMonth", "UserStatusEmpty"):
+            return "لست سینش بسته‌ست — نمی‌شه چکش کرد"
+        name = (getattr(user, "first_name", "") or "").strip()
+        set_state("lastseen_watch", json.dumps({
+            "user_id": int(user.id), "username": username,
+            "name": name, "online": online,
+        }, ensure_ascii=False))
+        self._lastseen_state = online
+        return "چک لست سین @%s روشن شد — الان %sه" % (
+            username, "آنلاین" if online else "آفلاین")
+
     def _panel_chat_id(self, payload):
         """The chat the panel lives in (payload, else state)."""
         state = get_panel_state(self.owner_id)
@@ -4697,6 +5559,38 @@ class SelfBot:
             return False
         return bool(res and res.get("ok"))
 
+    def _helper_connected(self):
+        """Edit 52 — a helper is set AND the helper toggle is on:
+        command answers then come from the HELPER bot, not the
+        text self (Ali: «وقتی هلپر وصله خود هلپر جواب تمامی
+        دستورات رو بده»)."""
+        if not helper_is_on():
+            return False
+        helper = get_helper(self.owner_id)
+        return bool(helper and helper.get("token")
+                    and helper.get("username"))
+
+    def _send_via_helper(self, chat_id, text, keyboard=None,
+                         reply_to=None):
+        """Send one message as the helper bot. Returns True when
+        Telegram accepted it (the bot must be able to post in that
+        chat — a group it is not in, or Saved Messages, refuses,
+        and the caller falls back to the self)."""
+        if not chat_id:
+            return False
+        data = {"chat_id": int(chat_id), "text": text,
+                "parse_mode": "HTML"}
+        if keyboard is not None:
+            data["reply_markup"] = {"inline_keyboard": keyboard}
+        if reply_to:
+            data["reply_to_message_id"] = int(reply_to)
+        try:
+            res = self.helper_api("sendMessage", data)
+        except Exception as e:
+            log("helper send failed:", e)
+            return False
+        return bool(res and res.get("ok"))
+
     async def _notify(self, event, text, is_manager=False):
         """Edit 35 — a short confirmation goes INTO the command
         message: plain copyable text, no emoji, one line. The self
@@ -4706,8 +5600,26 @@ class SelfBot:
         (message deleted), fall back to a plain reply too.
         Edit 36 — the text is BOLD: html-escaped first (names can
         contain <>&), wrapped in <b>...</b>, parse_mode="html" on
-        both the edit and the fallback reply."""
+        both the edit and the fallback reply.
+        Edit 52 — when the helper is connected, the HELPER answers:
+        the command message is deleted and the helper sends the
+        confirmation (replying to the command's reply target when
+        there is one). Where the helper cannot post (Saved
+        Messages, a group it is not in) the old edit/reply path
+        runs, so an answer always lands."""
         bold = "<b>%s</b>" % html.escape(text)
+        if not is_manager and self._helper_connected():
+            chat_id = getattr(event, "chat_id", 0) or 0
+            reply_to = getattr(
+                getattr(event.message, "reply_to", None),
+                "reply_to_msg_id", None)
+            if self._send_via_helper(chat_id, bold,
+                                     reply_to=reply_to):
+                try:
+                    await event.message.delete()
+                except Exception:
+                    pass
+                return
         if not is_manager:
             try:
                 await event.message.edit(bold, parse_mode="html")
@@ -4960,6 +5872,16 @@ class SelfBot:
         # admins who have a self ONLY (Ali's rule); a regular
         # subscriber's مشخصات has no trial section at all, and the
         # fetch is not even attempted for them.
+        if self.is_owner:
+            # Edit 52 — remaining server space, main owner only
+            # (the volume is 500 MB; Ali wants to see it here).
+            free, total = storage_free_bytes()
+            if total:
+                lines += [
+                    "",
+                    "💾 فضای ذخیره سرور: <b>%s</b> خالی از %s"
+                    % (format_file_size(free), format_file_size(total)),
+                ]
         if not is_owner_or_admin(self.owner_id):
             return "\n".join(lines)
         lines += ["", "<b>\U0001f682 وضعیت تریال ریلوی:</b>"]
@@ -5013,8 +5935,28 @@ class SelfBot:
         return "\n".join(lines)
 
     async def specs_command(self, event):
-        """مشخصات (command 16): reply with the specs text."""
-        await self._reply(event, await self.build_specs_text())
+        """مشخصات (command 16): reply with the specs text.
+        Edit 52 — when the helper is connected the HELPER sends it,
+        with the red glass «پاکسازی فضای ذخیره» button under it
+        (Ali's spec); the command message is deleted. Where the
+        helper cannot post, the self replies as before (no button
+        — a user account cannot send inline buttons)."""
+        text = await self.build_specs_text()
+        if self._helper_connected():
+            keyboard = [[{
+                "text": "پاکسازی فضای ذخیره",
+                "callback_data": "hsp:wipe",
+                "style": "danger",
+            }]]
+            if self._send_via_helper(
+                    getattr(event, "chat_id", 0) or 0, text,
+                    keyboard=keyboard):
+                try:
+                    await event.message.delete()
+                except Exception:
+                    pass
+                return
+        await self._reply(event, text)
 
     async def id_command(self, event):
         """آیدی (command 17): reply to someone (or a PV peer) ->
@@ -5801,7 +6743,36 @@ class SelfBot:
             asyncio.create_task(self.delete_command(payload, event))
         elif key == "pv":
             # Edit 50 — پیوی guard typed commands (owner-only).
-            asyncio.create_task(self.pv_command(payload, event))
+            # Edit 52 — bare سکوت/حذف سکوت typed in a GROUP means
+            # the group mute (reply-based); in PV it stays پیوی.
+            if payload[0] in ("mute", "unmute") \
+                    and getattr(event, "is_group", False):
+                asyncio.create_task(self.group_command(
+                    (payload[0], None, None), event))
+            else:
+                asyncio.create_task(self.pv_command(payload, event))
+        elif key == "misc":
+            kind, arg, on = payload
+            if kind == "presence":
+                asyncio.create_task(
+                    self.presence_command(arg, on, event))
+            elif kind == "currency":
+                asyncio.create_task(self.currency_command(event))
+            elif kind == "lastseen":
+                asyncio.create_task(
+                    self.lastseen_command(arg, on, event))
+            elif kind == "counter":
+                asyncio.create_task(self.counter_command(on, event))
+        elif key == "proxy":
+            asyncio.create_task(self.proxy_command(event))
+        elif key == "autoclicker":
+            asyncio.create_task(self.autoclicker_start(event))
+        elif key == "group":
+            asyncio.create_task(self.group_command(payload, event))
+        elif key == "chat":
+            asyncio.create_task(self.chat_command(payload, event))
+        elif key == "game":
+            asyncio.create_task(self.game_start_ttt(event))
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -5886,6 +6857,22 @@ class SelfBot:
                 await self._panel_reply_media(event, state, awaiting)
             elif awaiting == "delete_count":
                 await self._panel_reply_delete_count(event, state)
+            elif awaiting == "autoclicker_link":
+                text = (getattr(event.message, "text", None)
+                        or "").strip()
+                set_panel_state(self.owner_id, awaiting="")
+                await self.autoclicker_start(event, link=text)
+            elif awaiting == "lastseen_user":
+                text = (getattr(event.message, "text", None)
+                        or "").strip().lstrip("@")
+                set_panel_state(self.owner_id, awaiting="")
+                await self.lastseen_command(text, True, event)
+            elif awaiting == "filter_word":
+                text = (getattr(event.message, "text", None)
+                        or "").strip()
+                set_panel_state(self.owner_id, awaiting="")
+                await self.chat_command(
+                    ("filter_add", text, None), event)
             else:
                 log("panel reply: unknown awaiting value:", awaiting)
         except Exception as e:
@@ -6202,6 +7189,11 @@ class SelfBot:
         if self._panel_reply_state(event) is not None:
             await self.handle_panel_reply(event)
             return
+        # Edit 52 — شمارش پیام counts the owner's messages too;
+        # a dice-emoji reply to a بازی match is his roll.
+        await self._counter_tick(event)
+        if await self._game_roll_tick(event):
+            return
         text = (msg.text or "").strip()
         if not text:
             return
@@ -6209,6 +7201,11 @@ class SelfBot:
         if key is not None:
             await self.dispatch_command(key, payload, event)
             return
+        # Edit 52 — پیام بولد/کپی شونده/خط خورده reformat ordinary
+        # outgoing text (never commands, never links for the
+        # downloader: a link message is left for handle_media_link).
+        if not re.search(r"https?://|t\.me/", text):
+            await self._apply_chat_format(event)
         # Edit 36 — no fallback reply: a message that is not a
         # well-formed command stays completely silent. The old
         # "اسپم درست نیست" reply fired on ordinary text starting
@@ -6911,6 +7908,25 @@ class SelfBot:
         # enemy auto-reply or the recent cache.
         if await self._pv_guard(event):
             return
+        # Edit 52 — فیلتر کلمه: incoming PV with a filtered word is
+        # deleted for both sides.
+        if await self._word_filter_guard(event):
+            return
+        # Edit 52 — شمارش پیام counts every message in its chat.
+        await self._counter_tick(event)
+        # Edit 52 — a dice-emoji reply to a بازی match is a roll.
+        if await self._game_roll_tick(event):
+            return
+        # Edit 52 — اتو کلیکر: feed the target bot's messages.
+        if self._autoclicker is not None:
+            sender_name = ""
+            try:
+                sender = await event.get_sender()
+                sender_name = getattr(sender, "username", "") or ""
+            except Exception:
+                pass
+            if sender_name.lower() == self._autoclicker["bot"].lower():
+                self._autoclicker["queue"].put_nowait(msg)
         text = (msg.text or "").strip()
         sender_id = getattr(event, "sender_id", None)
         # 1) A manager's dot-prefixed command (e.g. ".پینگ") — the dot
@@ -7290,6 +8306,38 @@ class SelfBot:
         result = res.get("result") or {}
         bot_id = result.get("id")
         username = result.get("username") or ""
+        # Edit 52 — OLD-USER stale state: changing the helper used
+        # to leave the old bot's panel state behind (its photo
+        # file_id — file_ids are per-bot — panel identity, pending
+        # actions), and the helper process kept polling the OLD
+        # token (sync_tokens never restarted a known uid), so the
+        # new helper never activated and the panel stayed text.
+        # Clear the old bot's webhook + every panel leftover, and
+        # drop any stale main-db helper row for this uid.
+        old = get_helper(self.owner_id)
+        if old and old.get("token") and old["token"] != token:
+            _bot_api(old["token"], "setWebhook", {"url": ""})
+        try:
+            with db() as c:
+                c.execute(
+                    "DELETE FROM helper_panel_state WHERE user_id = ?",
+                    (self.owner_id,))
+                c.execute(
+                    "DELETE FROM helper_actions WHERE user_id = ?",
+                    (self.owner_id,))
+        except Exception as e:
+            log("set_helper: panel state clear failed:", e)
+        if os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
+            try:
+                with db(MAIN_DB_PATH) as c:
+                    c.execute(
+                        "DELETE FROM self_helper WHERE user_id = ?",
+                        (self.owner_id,))
+            except Exception:
+                pass
+        set_state("panel_pending_token", "")
+        set_state("panel_instances", "{}")
+        set_state("helper_on", "1")
         set_helper_row(token, bot_id, username, self.owner_id)
         await self._notify(
             event,
@@ -7446,8 +8494,11 @@ class SelfBot:
                 pass
             return False, err
         url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(os.path.basename(path))
+        # Edit 52 — ledger the file's owner (6h/24h retention +
+        # per-user پاکسازی فضای ذخیره).
+        record_dl_file(os.path.basename(path), self.owner_id)
         # Edit 50 — ledger the real size for the مشخصات 500 MB bar
-        # (per account, expires with the dl/ file after 7 days).
+        # (per account, expires with the dl/ file).
         record_video_link_usage(os.path.getsize(path))
         size_text = format_file_size(os.path.getsize(path))
         outcome = "<code>%s</code>\nحجم: %s" % (html.escape(url), size_text)
@@ -7502,6 +8553,44 @@ class SelfBot:
         if not quiet:
             await self._reply(event, "<b>✅ اسپم تموم شد</b> — %d پیام فرستاده شد." % sent_count)
 
+    async def _reset_all_and_disconnect(self):
+        """حذف کامل اطلاعات: wipe everything, then drop ALL
+        runtime state + disconnect, so this process cannot
+        rewrite state/session after the wipe (Edit 52 fix)."""
+        reset_all_user_data(self.owner_id)
+        log("reset_all done for %d — disconnecting" % self.owner_id)
+        self._counter = None
+        self._games = {}
+        self._cleanup_scan = None
+        self._autoclicker = None
+        self._lastseen_state = None
+        self._presence_chat = 0
+        if self._panel_spam_stop is not None:
+            self._panel_spam_stop.set()
+        self.me = None
+        self.handler_registered = False
+        self.pending_phone = None
+        self.pending_hash = None
+        client, self.client = self.client, None
+        if client:
+            try:
+                await client.disconnect()
+            except Exception as e:
+                log("reset_all disconnect failed:", e)
+
+    async def _check_reset_all_requested(self):
+        """PHP حذف کامل اطلاعات leaves reset_all_requested in
+        state after its wipe; the live process consumes it here
+        (wipe again + disconnect). Checked in the action loop
+        and the run loop, before login/connect work."""
+        try:
+            if get_state("reset_all_requested", ""):
+                await self._reset_all_and_disconnect()
+                return True
+        except Exception as e:
+            log("reset_all signal check failed:", e)
+        return False
+
     # ----- Edit 42: the helper panel action queue + panel spam -----
     async def helper_action_loop(self):
         """Poll helper_actions every ~0.5s and execute the pending
@@ -7509,6 +8598,10 @@ class SelfBot:
         the loop (or the process)."""
         while True:
             try:
+                # Edit 52 fix — حذف کامل اطلاعات signalled from
+                # PHP (mini app): disconnect + wipe before any
+                # queued action can rewrite state.
+                await self._check_reset_all_requested()
                 for row in take_pending_helper_actions(self.owner_id):
                     try:
                         await self.execute_helper_action(row)
@@ -7557,6 +8650,11 @@ class SelfBot:
                 # the clock was off becomes the base, never reverted.
                 await self._refresh_me()
                 await self.profile_clock_tick()
+            elif action == "reset_all":
+                # Edit 52 — حذف کامل اطلاعات confirmed in the
+                # panel. BEFORE the off-gate: a reset must run
+                # even while وضعیت سلف is off.
+                await self._reset_all_and_disconnect()
             elif not self_is_on() and action not in (
                     "panel_menu", "panel_home", "panel_close",
                     "spam_stop"):
@@ -7594,6 +8692,52 @@ class SelfBot:
             elif action == "shorts_download":
                 # Edit 50 — a Shorts quality tap (helper picker).
                 await self._exec_action_shorts_download(payload)
+            elif action == "presence_apply":
+                # Edit 52 — متفرقه presence toggle flipped in the
+                # panel/mini app: push it to Telegram now.
+                await self._apply_presence()
+            elif action == "currency":
+                # Edit 52 — نرخ ارز panel tap: answer in panel chat.
+                chat_id = int(payload.get("chat_id") or 0)
+                text = await asyncio.to_thread(fetch_currency_text)
+                self.edit_panel(text, keyboard=panel_back_keyboard())
+                set_panel_state(self.owner_id, page="misc",
+                                awaiting="")
+            elif action == "proxy":
+                # Edit 52 — پروکسی panel tap.
+                await self._exec_action_proxy(payload)
+            elif action == "cleanup_scan":
+                await self.cleanup_scan(payload)
+            elif action == "cleanup_run":
+                await self.cleanup_run(payload)
+            elif action == "storage_wipe":
+                # Edit 52 — پاکسازی فضای ذخیره confirmed.
+                files, freed = wipe_user_storage(self.owner_id)
+                self.edit_panel(
+                    "<b>✅ فضای ذخیره پاکسازی شد</b>\n"
+                    "%d فایل (%s) حذف شد."
+                    % (files, format_file_size(freed)),
+                    keyboard=panel_back_keyboard())
+            elif action == "game_dice":
+                # Edit 52 — بازی rounds chosen in the panel.
+                await self.game_start_dice(
+                    int(payload.get("chat_id") or 0),
+                    str(payload.get("game") or ""),
+                    int(payload.get("rounds") or 1),
+                    int(payload.get("message_id") or 0))
+            elif action == "game_ttt":
+                # Edit 52 — دوز panel tap: board in the panel chat.
+                await self._exec_action_game_ttt(payload)
+            elif action == "autoclicker_decide":
+                await self.autoclicker_decide(
+                    bool(payload.get("continue")))
+            elif action == "counter":
+                # Edit 52 — شمارش پیام panel toggle in panel chat.
+                await self._exec_action_counter(payload)
+            elif action.startswith("mini_"):
+                # Edit 52 — mini-app کنترل تنظیمات action buttons:
+                # run + write panel_result_<name> for the poll.
+                await self._exec_mini_action(action[5:], payload)
             else:
                 log("helper action: unknown action:", action)
         except Exception as e:
@@ -7601,6 +8745,109 @@ class SelfBot:
             mark_helper_action(row_id, "failed")
             return
         mark_helper_action(row_id, "done")
+
+    async def _fetch_working_proxies(self):
+        """Read @iMTProto + @mtpproxyirani, extract, dedupe and
+        CHECK proxies; returns up to 18 working proxy dicts
+        (panel + typed + mini app share this)."""
+        import proxy52
+        proxies = []
+        for channel in ("iMTProto", "mtpproxyirani"):
+            try:
+                msgs = await self.client.get_messages(channel, limit=30)
+            except Exception as e:
+                log("proxy channel %s read failed:" % channel, e)
+                continue
+            for msg in msgs or []:
+                if msg is not None:
+                    proxies.extend(proxy52.extract_proxies(
+                        getattr(msg, "text", "") or "",
+                        getattr(msg, "entities", None)))
+        seen = set()
+        unique = []
+        for proxy in proxies:
+            key = (proxy["server"], proxy["port"], proxy["secret"])
+            if key not in seen:
+                seen.add(key)
+                unique.append(proxy)
+        working = await proxy52.check_proxies(unique[:60], limit=18)
+        return working[:18]
+
+    async def _exec_action_proxy(self, payload):
+        """پروکسی panel tap: checking note, then the linked list
+        edits into the panel."""
+        import proxy52
+        self.edit_panel("⏳ در حال پیدا کردن پروکسی‌های سالم...")
+        working = await self._fetch_working_proxies()
+        self.edit_panel(proxy52.render_proxy_message(working),
+                        keyboard=panel_back_keyboard())
+        set_panel_state(self.owner_id, page="proxy", awaiting="")
+
+    async def _exec_action_game_ttt(self, payload):
+        chat_id = int(payload.get("chat_id") or 0)
+        if not chat_id:
+            return
+
+        class _Evt:
+            pass
+        evt = _Evt()
+        evt.chat_id = chat_id
+
+        class _Msg:
+            async def delete(self):
+                pass
+        evt.message = _Msg()
+        await self.game_start_ttt(evt)
+
+    async def _counter_set(self, on, chat_id):
+        """شمارش پیام on/off core (typed + panel + mini app).
+        State is PERSISTED (chat/count/message/via_helper) so a
+        restart resumes the same counter (Edit 52 fix).
+        Returns the final total when turning off."""
+        if not on:
+            counter = self._counter or counter_state_load() or {}
+            total = int(counter.get("count") or 0)
+            self._counter = None
+            counter_state_save(None)
+            return total
+        self._counter = {"chat_id": int(chat_id), "count": 0,
+                         "msg_id": 0, "via_helper": False}
+        counter_state_save(self._counter)
+        text = "<b>🔢 شمارش پیام: 0</b>"
+        sent_id = 0
+        if self._helper_connected():
+            res = self.helper_api("sendMessage", {
+                "chat_id": int(chat_id), "text": text,
+                "parse_mode": "HTML"})
+            if res and res.get("ok"):
+                sent_id = int((res.get("result") or {})
+                              .get("message_id") or 0)
+                self._counter["via_helper"] = bool(sent_id)
+        if not sent_id and self.client:
+            try:
+                sent = await self.client.send_message(
+                    int(chat_id), text, parse_mode="html")
+                self._mark_own(sent)
+                sent_id = int(getattr(sent, "id", 0) or 0)
+            except Exception as e:
+                log("counter start failed:", e)
+        self._counter["msg_id"] = sent_id
+        counter_state_save(self._counter)
+        return 0
+
+    async def _exec_action_counter(self, payload):
+        chat_id = int(payload.get("chat_id") or 0) \
+            or self._panel_chat_id(payload)
+        on = bool(payload.get("on"))
+        total = await self._counter_set(on, chat_id)
+        if on:
+            self.edit_panel(
+                "<b>🔢 شمارش پیام روشن شد</b> — از پیام بعدی شمرده می‌شه.",
+                keyboard=panel_back_keyboard())
+        else:
+            self.edit_panel(
+                "<b>🔢 شمارش پیام خاموش شد</b> — جمعاً %d پیام" % total,
+                keyboard=panel_back_keyboard())
 
     # Edit 50 — سرگرمی cheat caps: Telegram rolls the value
     # server-side, so the only way to land the best result is
@@ -7668,6 +8915,1106 @@ class SelfBot:
                 return msg
             await asyncio.sleep(self.FUN_CHEAT_DELAY)
         return last
+
+    # ----- Edit 52: متفرقه (presence / currency / last-seen / counter) -----
+    async def presence_command(self, key, on, event):
+        """نمایش آنلاین/آفلاین/تایپ/ارسال ویدیو/بازی toggles.
+        Online/offline are account status; typing/video/game are
+        sustained chat actions in the chat where toggled (refreshed
+        by presence_loop). Turning one presence mode on turns the
+        conflicting ones off (online vs offline; one action at a
+        time)."""
+        if on:
+            if key == "presence_online":
+                set_state("presence_offline", "0")
+            elif key == "presence_offline":
+                set_state("presence_online", "0")
+            elif key in ("presence_typing", "presence_video",
+                         "presence_game"):
+                for other in ("presence_typing", "presence_video",
+                              "presence_game"):
+                    if other != key:
+                        set_state(other, "0")
+                self._presence_chat = int(
+                    getattr(event, "chat_id", 0) or 0)
+                set_state("presence_chat", str(self._presence_chat))
+        set_state(key, "1" if on else "0")
+        await self._apply_presence()
+        labels = {v: k for k, v in PRESENCE_COMMANDS.items()}
+        await self._notify(
+            event, "%s %s شد" % (labels.get(key, key),
+                                  "روشن" if on else "خاموش"))
+
+    async def _apply_presence(self):
+        """Push the current presence state to Telegram once."""
+        if not self.client or not self.me:
+            return
+        try:
+            if presence_is_on("presence_offline"):
+                await self.client(UpdateStatusRequest(offline=True))
+            elif presence_is_on("presence_online"):
+                await self.client(UpdateStatusRequest(offline=False))
+        except Exception as e:
+            log("presence status failed:", e)
+        await self._presence_action_once()
+
+    async def _presence_action_once(self):
+        if not self.client or not self.me:
+            return
+        chat = self._presence_chat or int(
+            get_state("presence_chat", "0") or 0)
+        if not chat:
+            return
+        action = None
+        if presence_is_on("presence_typing"):
+            action = SendMessageTypingAction()
+        elif presence_is_on("presence_video"):
+            action = SendMessageUploadVideoAction(progress=0)
+        elif presence_is_on("presence_game"):
+            action = SendMessageGamePlayAction()
+        if action is None:
+            return
+        try:
+            entity = await self._resolve_chat_entity(chat)
+            await self.client(SetTypingRequest(
+                peer=entity, action=action))
+        except Exception as e:
+            log("presence action failed:", e)
+
+    async def presence_loop(self):
+        """Sustain presence: chat actions expire in ~5s, online
+        status in ~minutes — refresh both while toggled on."""
+        while True:
+            try:
+                if self.me and self_is_on():
+                    if presence_is_on("presence_online"):
+                        await self.client(
+                            UpdateStatusRequest(offline=False))
+                    await self._presence_action_once()
+            except Exception as e:
+                log("presence loop failed:", e)
+            await asyncio.sleep(4)
+
+    async def currency_command(self, event):
+        """نرخ ارز: current USD/EUR/gold/coin rates (free source,
+        cached 10 min in state). Helper answers when connected."""
+        text = await asyncio.to_thread(fetch_currency_text)
+        if self._helper_connected() and self._send_via_helper(
+                getattr(event, "chat_id", 0) or 0, text):
+            try:
+                await event.message.delete()
+            except Exception:
+                pass
+            return
+        await self._reply(event, text)
+
+    async def lastseen_command(self, username, on, event):
+        """چک لست سین @user / خاموش: monitor one person's
+        online/offline changes into Saved Messages with exact
+        Tehran times. Their last-seen must be visible to us."""
+        if not on:
+            set_state("lastseen_watch", "")
+            self._lastseen_state = None
+            await self._notify(event, "چک لست سین خاموش شد")
+            return
+        try:
+            user = await self.client.get_entity(username)
+        except Exception:
+            await self._notify(event, "اون کاربر پیدا نشد")
+            return
+        status = getattr(user, "status", None)
+        online = isinstance(status, UserStatusOnline)
+        if status is None or type(status).__name__ in (
+                "UserStatusRecently", "UserStatusLastWeek",
+                "UserStatusLastMonth", "UserStatusEmpty"):
+            await self._notify(
+                event, "لست سینش بسته‌ست — نمی‌شه چکش کرد")
+            return
+        name = (getattr(user, "first_name", "") or "").strip()
+        set_state("lastseen_watch", json.dumps({
+            "user_id": int(user.id), "username": username,
+            "name": name, "online": online,
+        }, ensure_ascii=False))
+        self._lastseen_state = online
+        await self._notify(
+            event, "چک لست سین @%s روشن شد — الان %sه"
+            % (username, "آنلاین" if online else "آفلاین"))
+
+    async def _lastseen_note(self, watch, online):
+        who = watch.get("name") or ("@" + watch.get("username", ""))
+        stamp = tehran_stamp(int(time.time()))
+        text = "<b>%s %s شد</b>\n🕐 %s" % (
+            html.escape(who), "آنلاین" if online else "آفلاین", stamp)
+        try:
+            sent = await self.client.send_message(
+                "me", text, parse_mode="html")
+            self._mark_own(sent)
+        except Exception as e:
+            log("lastseen note failed:", e)
+
+    async def on_user_update(self, event):
+        """UserUpdate: instant last-seen change for the watched
+        user (the poll loop is the fallback)."""
+        try:
+            watch = lastseen_watch()
+            if not watch or not self_is_on():
+                return
+            uid = int(getattr(event, "user_id", 0) or 0)
+            if uid != int(watch.get("user_id") or 0):
+                return
+            status = getattr(event, "status", None)
+            if status is None:
+                return
+            online = isinstance(status, UserStatusOnline)
+            if self._lastseen_state is None:
+                self._lastseen_state = bool(watch.get("online"))
+            if online != self._lastseen_state:
+                self._lastseen_state = online
+                watch["online"] = online
+                set_state("lastseen_watch",
+                          json.dumps(watch, ensure_ascii=False))
+                await self._lastseen_note(watch, online)
+        except Exception as e:
+            log("user update failed:", e)
+
+    async def lastseen_loop(self):
+        """Poll fallback for چک لست سین (every 30s): catches
+        changes the UserUpdate stream missed."""
+        while True:
+            try:
+                watch = lastseen_watch()
+                if watch and self.me and self_is_on():
+                    user = await self.client.get_entity(
+                        int(watch["user_id"]))
+                    status = getattr(user, "status", None)
+                    if status is not None:
+                        online = isinstance(status, UserStatusOnline)
+                        if self._lastseen_state is None:
+                            self._lastseen_state = bool(
+                                watch.get("online"))
+                        if online != self._lastseen_state:
+                            self._lastseen_state = online
+                            watch["online"] = online
+                            set_state(
+                                "lastseen_watch",
+                                json.dumps(watch, ensure_ascii=False))
+                            await self._lastseen_note(watch, online)
+            except Exception as e:
+                log("lastseen loop failed:", e)
+            await asyncio.sleep(30)
+
+    async def counter_command(self, on, event):
+        """شمارش پیام روشن/خاموش: from the NEXT message in this
+        chat, count every message (any sender); a counter message
+        (helper's when connected, else the self's) edits the
+        running number. خاموش stops and reports the total."""
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        total = await self._counter_set(on, chat_id)
+        if not on:
+            await self._notify(
+                event, "شمارش پیام خاموش شد — جمعاً %d پیام" % total)
+            return
+        try:
+            await event.message.delete()
+        except Exception:
+            pass
+
+    async def _counter_tick(self, event):
+        """One more counted message (called for every message in
+        the counter chat after it was turned on)."""
+        if not self_is_on():
+            return
+        if self._counter is None:
+            # Restart (or a fresh instance): resume persisted.
+            self._counter = counter_state_load()
+        counter = self._counter
+        if not counter:
+            return
+        if get_state("counter_on", "0") != "1":
+            # ریست سلف / mini-app reset turned it off in state.
+            self._counter = None
+            return
+        if int(getattr(event, "chat_id", 0) or 0) != counter["chat_id"]:
+            return
+        if int(getattr(event.message, "id", 0) or 0) == counter["msg_id"]:
+            return
+        counter["count"] += 1
+        counter_state_save(counter)
+        text = "<b>🔢 شمارش پیام: %d</b>" % counter["count"]
+        try:
+            if counter.get("via_helper"):
+                self.helper_api("editMessageText", {
+                    "chat_id": counter["chat_id"],
+                    "message_id": counter["msg_id"],
+                    "text": text, "parse_mode": "HTML"})
+            elif counter["msg_id"]:
+                await self.client.edit_message(
+                    counter["chat_id"], counter["msg_id"], text,
+                    parse_mode="html")
+        except Exception as e:
+            log("counter edit failed:", e)
+
+    # ----- Edit 52: پروکسی -----
+    async def proxy_command(self, event):
+        """پروکسی: read the latest messages of @iMTProto and
+        @mtpproxyirani, extract MTProto proxy links (text-link
+        entities on «پروکسی» + plain links), CHECK each one really
+        connects, and show up to 18 fresh working ones as linked
+        «پروکسی» words (3 rows of 6). Helper answers when
+        connected."""
+        try:
+            import proxy52
+        except Exception as e:
+            log("proxy module missing:", e)
+            await self._notify(event, "پروکسی در دسترس نیست")
+            return
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        wait = None
+        if self._helper_connected():
+            helper = get_helper(self.owner_id)
+            res = self.helper_api("sendMessage", {
+                "chat_id": chat_id,
+                "text": "⏳ در حال پیدا کردن پروکسی‌های سالم...",
+                "parse_mode": "HTML"})
+            if res and res.get("ok"):
+                wait = int((res.get("result") or {})
+                           .get("message_id") or 0)
+        working = await self._fetch_working_proxies()
+        text = proxy52.render_proxy_message(working)
+        if wait:
+            res = self.helper_api("editMessageText", {
+                "chat_id": chat_id, "message_id": wait,
+                "text": text, "parse_mode": "HTML",
+                "disable_web_page_preview": True})
+            if res and res.get("ok"):
+                try:
+                    await event.message.delete()
+                except Exception:
+                    pass
+                return
+        if self._helper_connected() and self._send_via_helper(
+                chat_id, text):
+            try:
+                await event.message.delete()
+            except Exception:
+                pass
+            return
+        await self._reply(event, text)
+
+    # ----- Edit 52: دستورات گروه -----
+    async def group_command(self, payload, event):
+        """بن/حذف بن/سکوت/حذف سکوت/پین/حذف پین/حذف پیام in a group.
+        Target: @user/id argument, else the replied sender. بن and
+        سکوت accept a duration (سکوت ۱۰ دقیقه); no duration =
+        permanent (until حذف بن/حذف سکوت). سکوت restricts sending
+        via group permissions (ChatBannedRights send_messages)."""
+        action, seconds, target_ref = payload
+        if not getattr(event, "is_group", False) \
+                and not getattr(event, "is_channel", False):
+            await self._notify(event, "این دستور فقط توی گروهه")
+            return
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        if action == "pin":
+            reply_to = getattr(
+                getattr(event.message, "reply_to", None),
+                "reply_to_msg_id", None)
+            if not reply_to:
+                await self._notify(event, "روی پیام ریپلای کن")
+                return
+            try:
+                entity = await self._resolve_chat_entity(chat_id)
+                await self.client(UpdatePinnedMessageRequest(
+                    peer=entity, id=int(reply_to), silent=True))
+                await self._notify(event, "پیام پین شد")
+            except Exception as e:
+                log("group pin failed:", e)
+                await self._notify(event, "پین نشد — دسترسی ادمین داری؟")
+            return
+        if action == "unpin":
+            try:
+                entity = await self._resolve_chat_entity(chat_id)
+                await self.client(UpdatePinnedMessageRequest(
+                    peer=entity, id=0, silent=True))
+                await self._notify(event, "پین برداشته شد")
+            except Exception as e:
+                log("group unpin failed:", e)
+                await self._notify(event, "حذف پین نشد")
+            return
+        if action == "delmsg":
+            reply_to = getattr(
+                getattr(event.message, "reply_to", None),
+                "reply_to_msg_id", None)
+            if not reply_to:
+                await self._notify(event, "روی پیام ریپلای کن")
+                return
+            try:
+                await self.client.delete_messages(
+                    chat_id, [int(reply_to)])
+                await event.message.delete()
+            except Exception as e:
+                log("group delmsg failed:", e)
+                await self._notify(event, "حذف پیام نشد")
+            return
+        # ban / unban / mute / unmute
+        if target_ref:
+            target_id, username, first_name = \
+                await self._panel_resolve_user(target_ref)
+        else:
+            target_id, username, first_name = \
+                await self._resolve_target(event)
+        if not target_id:
+            await self._notify(
+                event, "روی پیام طرف ریپلای کن یا @یوزرنیم بده")
+            return
+        who = (first_name or ("@" + username if username
+                              else str(target_id))).strip()
+        until = None
+        if seconds:
+            until = datetime.datetime.now(
+                datetime.timezone.utc) + datetime.timedelta(
+                    seconds=int(seconds))
+        try:
+            entity = await self._resolve_chat_entity(chat_id)
+            user = await self.client.get_input_entity(int(target_id))
+            if action == "ban":
+                rights = ChatBannedRights(
+                    until_date=until, view_messages=True)
+                note = "بن شد: %s" % who
+            elif action == "unban":
+                rights = ChatBannedRights(until_date=None)
+                note = "حذف بن شد: %s" % who
+            elif action == "mute":
+                rights = ChatBannedRights(
+                    until_date=until, send_messages=True,
+                    send_media=True, send_stickers=True,
+                    send_gifs=True, send_games=True,
+                    send_inline=True, embed_links=True)
+                note = "سکوت شد: %s" % who
+            else:  # unmute
+                rights = ChatBannedRights(until_date=None)
+                note = "حذف سکوت شد: %s" % who
+            await self.client(EditBannedRequest(
+                channel=entity, participant=user,
+                banned_rights=rights))
+            if seconds:
+                note += " (برای %s)" % _duration_fa(seconds)
+            await self._notify(event, note)
+        except Exception as e:
+            log("group %s failed:" % action, e)
+            await self._notify(
+                event, "نشد — دسترسی ادمین گروه رو داری؟")
+
+    # ----- Edit 52: چت (formatting + word filter) -----
+    async def chat_command(self, payload, event):
+        kind, arg, on = payload
+        if kind == "format":
+            set_state(arg, "1" if on else "0")
+            labels = {v: k for k, v in CHAT_FORMAT_COMMANDS.items()}
+            await self._notify(
+                event, "%s %s شد" % (labels.get(arg, arg),
+                                      "روشن" if on else "خاموش"))
+            return
+        words = word_filter_words()
+        if kind == "filter_add":
+            if arg in words:
+                await self._notify(event, "این کلمه از قبل توی فیلتره")
+                return
+            word_filter_save(words + [arg])
+            await self._notify(event, "به فیلتر اضافه شد: %s" % arg)
+        elif kind == "filter_del":
+            if arg not in words:
+                await self._notify(event, "این کلمه توی فیلتر نیست")
+                return
+            word_filter_save([w for w in words if w != arg])
+            await self._notify(event, "از فیلتر حذف شد: %s" % arg)
+        elif kind == "filter_clear":
+            word_filter_save([])
+            await self._notify(event, "فیلتر کلمه پاک شد")
+        elif kind == "filter_list":
+            if not words:
+                await self._notify(event, "لیست فیلتر کلمه خالیه")
+            else:
+                await self._notify(
+                    event, "کلمه‌های فیلتر (%d):\n%s"
+                    % (len(words), "\n".join("• " + w for w in words)))
+
+    async def _apply_chat_format(self, event):
+        """پیام بولد/کپی شونده/خط خورده: reformat the owner's own
+        outgoing plain-text message with the enabled entities.
+        Commands/panel input/media/link messages are untouched
+        (checked by the caller). Returns True when reformatted."""
+        bold = chat_format_is_on("msg_bold")
+        copy = chat_format_is_on("msg_copy")
+        strike = chat_format_is_on("msg_strike")
+        if not (bold or copy or strike):
+            return False
+        msg = event.message
+        text = getattr(msg, "text", None) or ""
+        if not text.strip() or getattr(msg, "media", None):
+            return False
+        if getattr(msg, "entities", None):
+            return False  # already formatted by the user
+        escaped = html.escape(text)
+        if copy:
+            escaped = "<code>%s</code>" % escaped
+        if bold:
+            escaped = "<b>%s</b>" % escaped
+        if strike:
+            escaped = "<s>%s</s>" % escaped
+        try:
+            await msg.edit(escaped, parse_mode="html")
+            return True
+        except Exception as e:
+            log("chat format edit failed:", e)
+            return False
+
+    async def _word_filter_guard(self, event):
+        """فیلتر کلمه: an incoming PV message containing a filtered
+        word is deleted for both sides. True when deleted."""
+        if not getattr(event, "is_private", False):
+            return False
+        words = word_filter_words()
+        if not words:
+            return False
+        text = (getattr(event.message, "text", None) or "")
+        if not text:
+            return False
+        lowered = text.lower()
+        if not any(w.lower() in lowered for w in words):
+            return False
+        try:
+            await event.message.delete(revoke=True)
+        except Exception as e:
+            log("word filter delete failed:", e)
+            return False
+        return True
+
+    # ----- Edit 52: بازی (دوز + dice matches) -----
+    def _game_state_key(self, chat_id, msg_id):
+        return "game_%d_%d" % (int(chat_id), int(msg_id))
+
+    def _save_game(self, chat_id, msg_id, data):
+        set_state(self._game_state_key(chat_id, msg_id),
+                  json.dumps(data, ensure_ascii=False))
+        self._games[(int(chat_id), int(msg_id))] = data
+
+    async def game_start_ttt(self, event):
+        """دوز typed / panel: helper sends the board (9 unstyled
+        glass buttons), waits for a second player. Without a
+        helper the self explains (buttons need a bot)."""
+        import games52
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        if not self._helper_connected():
+            await self._notify(
+                event, "دوز به هلپر نیاز داره — اول ست هلپر کن")
+            return
+        me = await self._refresh_me()
+        host_name = (getattr(me, "first_name", "") or "بازیکن")
+        game = games52.TicTacToe(self.owner_id, host_name)
+        text = "<b>❌⭕ دوز</b>\n" + game.status_text()
+        keyboard = _ttt_keyboard(game, chat_id, 0)
+        helper = get_helper(self.owner_id)
+        res = self.helper_api("sendMessage", {
+            "chat_id": chat_id, "text": text, "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": keyboard}})
+        if not res or not res.get("ok"):
+            await self._notify(
+                event, "هلپر نتونست توی این چت پیام بده")
+            return
+        msg_id = int((res.get("result") or {}).get("message_id") or 0)
+        # Re-render with the real message id in callback data.
+        self.helper_api("editMessageReplyMarkup", {
+            "chat_id": chat_id, "message_id": msg_id,
+            "reply_markup": {"inline_keyboard":
+                             _ttt_keyboard(game, chat_id, msg_id)}})
+        self._save_game(chat_id, msg_id, {
+            "type": "ttt", "host_uid": self.owner_id,
+            "game": game.to_dict()})
+        try:
+            await event.message.delete()
+        except Exception:
+            pass
+
+    async def game_start_dice(self, chat_id, game_key, rounds,
+                              panel_msg_id=0):
+        """بازی page: rounds chosen -> the SAME panel message edits
+        into the waiting match (helper edits), players reply with
+        the animated emoji on it. Returns True when started."""
+        import games52
+        me = await self._refresh_me()
+        host_name = (getattr(me, "first_name", "") or "بازیکن")
+        match = games52.DiceMatch(game_key, int(rounds),
+                                  self.owner_id, host_name)
+        spec = games52.GAMES[game_key]
+        text = ("<b>%s %s — %d دست</b>\n%s\n\n"
+                "بازیکن دوم روی «پیوستن» بزنه، بعد هر بازیکن به "
+                "نوبت ایموجی %s رو روی همین پیام ریپلای کنه."
+                % (spec["emoji"], spec["fa_name"], int(rounds),
+                   match.status_text(), spec["emoji"]))
+        keyboard = [[{
+            "text": "🎮 پیوستن به بازی",
+            "callback_data": "hg2:join:%d:%d" % (chat_id, panel_msg_id),
+            "style": "primary"}]]
+        if panel_msg_id:
+            res = self.helper_api("editMessageText", {
+                "chat_id": chat_id, "message_id": panel_msg_id,
+                "text": text, "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": keyboard}})
+            if not res or not res.get("ok"):
+                # Photo panel: caption edit.
+                res = self.helper_api("editMessageCaption", {
+                    "chat_id": chat_id, "message_id": panel_msg_id,
+                    "caption": text, "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": keyboard}})
+            if not res or not res.get("ok"):
+                return False
+            msg_id = int(panel_msg_id)
+        else:
+            res = self.helper_api("sendMessage", {
+                "chat_id": chat_id, "text": text,
+                "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": keyboard}})
+            if not res or not res.get("ok"):
+                return False
+            msg_id = int((res.get("result") or {})
+                         .get("message_id") or 0)
+            self.helper_api("editMessageReplyMarkup", {
+                "chat_id": chat_id, "message_id": msg_id,
+                "reply_markup": {"inline_keyboard": [[{
+                    "text": "🎮 پیوستن به بازی",
+                    "callback_data": "hg2:join:%d:%d"
+                                     % (chat_id, msg_id),
+                    "style": "primary"}]]}})
+        self._save_game(chat_id, msg_id, {
+            "type": "dice", "host_uid": self.owner_id,
+            "game": match.to_dict()})
+        return True
+
+    async def _game_roll_tick(self, event):
+        """An incoming (or own) dice-emoji reply to a game message:
+        record the REAL roll (no cheat), edit the match message.
+        True when consumed as a game roll."""
+        if not self_is_on():
+            return False  # وضعیت سلف off: the match is paused
+        msg = event.message
+        reply_to = getattr(getattr(msg, "reply_to", None),
+                           "reply_to_msg_id", None)
+        if not reply_to:
+            return False
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        raw = get_state(self._game_state_key(chat_id, reply_to), "")
+        if not raw:
+            return False
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return False
+        if data.get("type") != "dice":
+            return False
+        value = self._fun_value(msg)
+        if value is None:
+            return False
+        import games52
+        match = games52.DiceMatch.from_dict(data["game"])
+        sender = int(getattr(event, "sender_id", 0) or 0)
+        if getattr(msg, "out", False):
+            sender = self.owner_id
+        ok, reason, _result = match.roll(sender, value)
+        if not ok:
+            return True  # a game reply, just not a valid roll
+        data["game"] = match.to_dict()
+        self._save_game(chat_id, int(reply_to), data)
+        spec = games52.GAMES[match.game_key]
+        text = ("<b>%s %s — %d دست</b>\n%s"
+                % (spec["emoji"], spec["fa_name"], match.rounds,
+                   match.status_text()))
+        keyboard = [] if match.finished else [[{
+            "text": "🎮 پیوستن به بازی",
+            "callback_data": "hg2:join:%d:%d" % (chat_id, reply_to),
+            "style": "primary"}]]
+        res = self.helper_api("editMessageText", {
+            "chat_id": chat_id, "message_id": int(reply_to),
+            "text": text, "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": keyboard}})
+        if not res or not res.get("ok"):
+            self.helper_api("editMessageCaption", {
+                "chat_id": chat_id, "message_id": int(reply_to),
+                "caption": text, "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": keyboard}})
+        return True
+
+    # ----- Edit 52: پاکسازی چنل -----
+    async def cleanup_scan(self, payload, mini=False):
+        """شروع شناسایی: iterate dialogs, classify (cleanup52),
+        store the scan in state, edit progress into the panel.
+        Protected (own/admin/helper/teror/saved) chats are listed
+        in counts but excluded from cleanup lists."""
+        import cleanup52
+        chat_id = self._panel_chat_id(payload)
+        helper = get_helper(self.owner_id) or {}
+        protected_ids = {self.owner_id, MAIN_BOT_ID,
+                         int(helper.get("bot_id") or 0)}
+        categories = {}
+        protected = []
+        total = 0
+        try:
+            dialogs = []
+            async for dialog in self.client.iter_dialogs():
+                dialogs.append(dialog)
+        except Exception as e:
+            log("cleanup scan dialogs failed:", e)
+            dialogs = []
+        now = int(time.time())
+        for i, dialog in enumerate(dialogs):
+            entity = getattr(dialog, "entity", None)
+            if entity is None:
+                continue
+            eid = int(getattr(entity, "id", 0) or 0)
+            kind = type(entity).__name__
+            is_bot = bool(getattr(entity, "bot", False))
+            if kind == "Channel":
+                dkind = "group" if getattr(entity, "megagroup", False) \
+                    else "channel"
+            elif kind == "Chat":
+                dkind = "group"
+            elif is_bot:
+                dkind = "bot"
+            else:
+                dkind = "user"
+            top = getattr(dialog, "message", None)
+            d = {
+                "kind": dkind,
+                "title": getattr(dialog, "title", "") or
+                         getattr(entity, "title", "") or
+                         getattr(entity, "first_name", "") or "",
+                "username": getattr(entity, "username", "") or "",
+                "messages_count": int(getattr(top, "id", 0) or 0)
+                                  or None,
+                "last_message_ts": int(dialog.date.timestamp())
+                                   if getattr(dialog, "date", None)
+                                   else None,
+                "is_self": eid == self.owner_id,
+                "is_owner_or_admin": bool(
+                    getattr(entity, "creator", False)
+                    or getattr(entity, "admin_rights", None)),
+                "is_helper_or_teror": eid in protected_ids,
+                "is_contact": bool(getattr(entity, "contact", False)),
+                "is_deleted_account": bool(
+                    getattr(entity, "deleted", False)),
+                "is_bot": is_bot,
+            }
+            category, is_protected = cleanup52.classify_dialog(d, now=now)
+            if category:
+                if is_protected:
+                    protected.append(eid)
+                else:
+                    categories.setdefault(category, []).append(eid)
+                    total += 1
+            if not self_is_on():
+                raise RuntimeError(
+                    "سلف خاموش شد — شناسایی متوقف شد")
+            if not mini and dialogs and (i % 25 == 0
+                                         or i == len(dialogs) - 1):
+                pct = int((i + 1) * 100 / len(dialogs))
+                self.edit_panel(
+                    "<b>🧹 پاکسازی چنل — در حال شناسایی...</b>\n\n"
+                    "%s %d%%" % (video_link_bar(pct), pct))
+        scan = {"categories": categories, "protected": protected,
+                "total": total, "ts": now}
+        self._cleanup_scan = scan
+        set_state("cleanup_scan", json.dumps(scan))
+        if not mini:
+            text, keyboard = _cleanup_result_page(scan)
+            self.edit_panel(text, keyboard=keyboard)
+            set_panel_state(self.owner_id, page="cleanup_result",
+                            awaiting="")
+        return scan
+
+    async def cleanup_run(self, payload, mini=False):
+        """Run one category (or all): leave/delete with delays
+        (every 5, rest 2s), progress into the panel, completion
+        reported. Protected chats are never in the lists.
+        Edit 52 fix: a scan older than 1 hour (or with no
+        timestamp) cannot execute — fresh شناسایی required;
+        turning وضعیت سلف off stops a running cleanup, leaving
+        the unprocessed ids in the scan. Returns a result dict
+        (the mini app reads text + remaining categories)."""
+        category = str((payload or {}).get("category") or "")
+        try:
+            scan = json.loads(get_state("cleanup_scan", "") or "{}")
+        except Exception:
+            scan = {}
+        if not isinstance(scan, dict):
+            scan = {}
+        self._cleanup_scan = scan or None
+
+        def finish(text):
+            if not mini:
+                self.edit_panel(text, keyboard=panel_back_keyboard())
+                set_panel_state(self.owner_id, page="cleanup",
+                                awaiting="")
+            return {"text": re.sub(r"<[^>]+>", "", text),
+                    "scan": scan}
+
+        ts = int(scan.get("ts") or 0)
+        if not ts or int(time.time()) - ts > 3600:
+            self._cleanup_scan = None
+            set_state("cleanup_scan", "")
+            scan = {}
+            return finish(
+                "نتیجه شناسایی قدیمیه — دوباره «شروع شناسایی» رو بزن")
+        categories = scan.get("categories") or {}
+        if category == "all":
+            ids = [eid for lst in categories.values() for eid in lst]
+        else:
+            ids = list(categories.get(category) or [])
+        if not ids:
+            return finish("چیزی برای پاکسازی نیست")
+        done = 0
+        processed = []
+        stopped = False
+        for i, eid in enumerate(ids):
+            if not self_is_on():
+                stopped = True
+                break
+            try:
+                entity = await self.client.get_entity(int(eid))
+                kind = type(entity).__name__
+                if kind == "Channel":
+                    await self.client(LeaveChannelRequest(entity))
+                else:
+                    await self.client.delete_dialog(
+                        entity, revoke=False)
+                done += 1
+            except Exception as e:
+                log("cleanup leave/delete %s failed:" % eid, e)
+            processed.append(eid)
+            if (i + 1) % 5 == 0 and i + 1 < len(ids):
+                if not mini:
+                    pct = int((i + 1) * 100 / len(ids))
+                    self.edit_panel(
+                        "<b>🧹 در حال پاکسازی...</b>\n\n%s %d%% (%d از %d)"
+                        % (video_link_bar(pct), pct, i + 1, len(ids)))
+                await asyncio.sleep(2)
+        # Drop only the processed ids; a stopped run keeps the
+        # rest (still bound by the scan's 1-hour expiry).
+        done_set = set(processed)
+        for key in list(categories.keys()):
+            categories[key] = [eid for eid in categories[key]
+                               if eid not in done_set]
+        scan["categories"] = categories
+        scan["total"] = sum(len(v) for v in categories.values())
+        self._cleanup_scan = scan
+        set_state("cleanup_scan", json.dumps(scan))
+        if stopped:
+            return finish(
+                "<b>⏸ پاکسازی متوقف شد</b> — سلف خاموشه؛ "
+                "%d تا پاک شد، بقیه موند." % done)
+        return finish(
+            "<b>✅ پاکسازی تموم شد</b> — %d تا پاک شد." % done)
+
+    # ----- Edit 52: اتو کلیکر (شناسایی جوین اجباری) -----
+    AUTOCLICKER_STEPS = (
+        "استارت کردن ربات",
+        "شناسایی چنل ها",
+        "جوین شدن چنل ها",
+        "کلیک روی «جوین شدم»",
+        "صبر برای پیام بازدید / ری اکشن",
+        "کلیک روی «ری اکشن زدم» / «بازدید کردم»",
+        "گرفتن فایل و سیو کردن",
+    )
+
+    def _autoclicker_text(self, run):
+        lines = ["<b>🤖 شناسایی جوین اجباری</b>", ""]
+        for i, label in enumerate(self.AUTOCLICKER_STEPS):
+            mark = run["steps"][i]
+            extra = run.get("notes", {}).get(str(i), "")
+            lines.append("%s %s%s" % (mark, label,
+                                      (" — " + extra) if extra else ""))
+        done = sum(1 for s in run["steps"] if s == "✓")
+        pct = int(done * 100 / len(self.AUTOCLICKER_STEPS))
+        lines.append("")
+        lines.append("%s %d%%" % (video_link_bar(pct), pct))
+        return "\n".join(lines)
+
+    async def _autoclicker_edit(self, run):
+        text = self._autoclicker_text(run)
+        if run.get("via_helper"):
+            res = self.helper_api("editMessageText", {
+                "chat_id": run["chat_id"],
+                "message_id": run["msg_id"],
+                "text": text, "parse_mode": "HTML"})
+            if res and res.get("ok"):
+                return
+        try:
+            await self.client.edit_message(
+                run["chat_id"], run["msg_id"], text, parse_mode="html")
+        except Exception as e:
+            log("autoclicker checklist edit failed:", e)
+
+    async def autoclicker_start(self, event, link=""):
+        """شناسایی جوین اجباری on a bot link/message: helper replies
+        on that same message with the checklist (✗→✓ + % bar);
+        the flow then runs step by step. link may come from the
+        panel reply-capture."""
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        reply_to = getattr(getattr(event.message, "reply_to", None),
+                           "reply_to_msg_id", None)
+        if not link and reply_to:
+            try:
+                target = await self.client.get_messages(
+                    chat_id, ids=int(reply_to))
+                link = _extract_bot_link(target)
+                sender = getattr(target, "sender_id", None)
+                if not link and sender:
+                    user = await self.client.get_entity(int(sender))
+                    if getattr(user, "username", None):
+                        link = "https://t.me/" + user.username
+            except Exception as e:
+                log("autoclicker target read failed:", e)
+        if not link:
+            link = _extract_bot_link(event.message)
+        bot_username, start_param = _parse_bot_link(link)
+        if not bot_username:
+            await self._notify(
+                event, "لینک ربات پیدا نشد — روی پیامش ریپلای کن "
+                       "یا لینکش رو بده")
+            return
+        run = {
+            "chat_id": chat_id, "msg_id": 0, "via_helper": False,
+            "bot": bot_username, "start": start_param,
+            "steps": ["✗"] * len(self.AUTOCLICKER_STEPS),
+            "notes": {}, "joined": [], "queue": asyncio.Queue(),
+            "kept_link": "", "saved": False,
+        }
+        text = self._autoclicker_text(run)
+        if self._helper_connected():
+            data = {"chat_id": chat_id, "text": text,
+                    "parse_mode": "HTML"}
+            if reply_to:
+                data["reply_to_message_id"] = int(reply_to)
+            res = self.helper_api("sendMessage", data)
+            if res and res.get("ok"):
+                run["msg_id"] = int((res.get("result") or {})
+                                    .get("message_id") or 0)
+                run["via_helper"] = bool(run["msg_id"])
+        if not run["msg_id"]:
+            sent = await self._reply(event, text)
+            run["msg_id"] = int(getattr(sent, "id", 0) or 0)
+        self._autoclicker = run
+        try:
+            await event.message.delete()
+        except Exception:
+            pass
+        asyncio.create_task(self._autoclicker_run(run))
+
+    async def _autoclicker_wait(self, run, timeout=60):
+        """Next message from the target bot (or None on timeout)."""
+        try:
+            return await asyncio.wait_for(run["queue"].get(), timeout)
+        except asyncio.TimeoutError:
+            return None
+
+    async def _autoclicker_run(self, run):
+        """The forced-join flow. Every step marks ✓/✗(failed note)
+        and the checklist edits; failures report, never hang."""
+        try:
+            # ۱ استارت ربات
+            cmd = "/start" + ((" " + run["start"]) if run["start"]
+                              else "")
+            await self.client.send_message(run["bot"], cmd)
+            msg = await self._autoclicker_wait(run, 30)
+            if msg is None:
+                run["notes"]["0"] = "ربات جواب نداد"
+                await self._autoclicker_edit(run)
+                return
+            run["steps"][0] = "✓"
+            await self._autoclicker_edit(run)
+            await self._autoclicker_round(run, msg)
+        except Exception as e:
+            log("autoclicker run failed:", e)
+            run["notes"]["0"] = "خطا: %s" % e
+            await self._autoclicker_edit(run)
+
+    async def _autoclicker_round(self, run, msg):
+        # ۲ شناسایی چنل ها
+        channels = _extract_channel_links(msg)
+        if channels:
+            run["steps"][1] = "✓"
+            run["notes"]["1"] = "%d چنل: %s" % (
+                len(channels),
+                " ".join("@" + c.lstrip("@") for c in channels[:5]))
+        else:
+            run["notes"]["1"] = "چنلی پیدا نشد"
+        await self._autoclicker_edit(run)
+        # ۳ جوین دونه‌دونه با تاخیر ۳ ثانیه
+        for chan in channels:
+            try:
+                await self._join_channel(chan)
+                run["joined"].append(chan)
+            except Exception as e:
+                log("autoclicker join %s failed:" % chan, e)
+            await asyncio.sleep(3)
+        if channels and len(run["joined"]) == len(channels):
+            run["steps"][2] = "✓"
+        elif channels:
+            run["notes"]["2"] = "%d از %d جوین شد" % (
+                len(run["joined"]), len(channels))
+        await self._autoclicker_edit(run)
+        # ۴ کلیک «جوین شدم»
+        clicked = await self._click_button(msg, ("جوین شدم", "عضو شدم",
+                                                 "joined"))
+        if not clicked:
+            msg2 = await self._autoclicker_wait(run, 15)
+            if msg2 is not None:
+                msg = msg2
+                clicked = await self._click_button(
+                    msg, ("جوین شدم", "عضو شدم", "joined"))
+        run["steps"][3] = "✓" if clicked else "✗"
+        if not clicked:
+            run["notes"]["3"] = "دکمه جوین شدم پیدا نشد"
+        await self._autoclicker_edit(run)
+        # ۵ صبر پیام بازدید/ری‌اکشن — or the file directly
+        deadline = time.time() + 90
+        file_msg = None
+        while time.time() < deadline:
+            msg = await self._autoclicker_wait(
+                run, max(1, deadline - time.time()))
+            if msg is None:
+                break
+            if getattr(msg, "media", None):
+                file_msg = msg
+                break
+            text = (getattr(msg, "text", None) or "")
+            link = _extract_bot_link(msg)
+            if link and _parse_bot_link(link)[0]:
+                # Repeat-link bot: KEEP the link immediately (it is
+                # deleted seconds later), ask in Saved Messages.
+                run["kept_link"] = link
+                run["steps"][4] = "✓"
+                run["notes"]["4"] = "لینک بعدی نگه داشته شد"
+                await self._autoclicker_edit(run)
+                await self._autoclicker_ask_continue(run)
+                return
+            if any(k in text for k in ("بازدید", "ری اکشن",
+                                       "ری‌اکشن", "ویو")) \
+                    or _find_button(msg, ("ری اکشن زدم",
+                                          "بازدید کردم")):
+                run["steps"][4] = "✓"
+                await self._autoclicker_edit(run)
+                # ۶ بعد از ۵ تا ۱۰ ثانیه کلیک
+                await asyncio.sleep(7)
+                clicked = await self._click_button(
+                    msg, ("ری اکشن زدم", "بازدید کردم", "انجام شد"))
+                run["steps"][5] = "✓" if clicked else "✗"
+                if not clicked:
+                    run["notes"]["5"] = "دکمه پیدا نشد"
+                await self._autoclicker_edit(run)
+                continue
+        if file_msg is None:
+            # One more wait for the file after the click.
+            msg = await self._autoclicker_wait(run, 60)
+            if msg is not None and getattr(msg, "media", None):
+                file_msg = msg
+            elif msg is not None:
+                link = _extract_bot_link(msg)
+                if link:
+                    run["kept_link"] = link
+                    await self._autoclicker_ask_continue(run)
+                    return
+        if file_msg is None:
+            run["notes"]["6"] = "فایل نیومد"
+            await self._autoclicker_edit(run)
+            await self._autoclicker_leave(run)
+            return
+        # ۷ سیو فایل
+        try:
+            sent = await self.client.send_message(
+                "me", file_msg, parse_mode="html")
+            self._mark_own(sent)
+            run["saved"] = True
+            run["steps"][4] = run["steps"][5] = "✓"
+            run["steps"][6] = "✓"
+        except Exception as e:
+            log("autoclicker save failed:", e)
+            run["notes"]["6"] = "سیو نشد"
+        await self._autoclicker_edit(run)
+        await self._autoclicker_leave(run)
+
+    async def _autoclicker_ask_continue(self, run):
+        """Saved Messages: continue with the kept link or leave?"""
+        text = ("<b>🤖 ربات یه لینک دیگه داد</b>\n"
+                "لینک رو نگه داشتم. ادامه بدم؟")
+        keyboard = [
+            [{"text": "اره، ادامه بده",
+              "callback_data": "hac:continue", "style": "success"}],
+            [{"text": "نه، از چنل ها لفت بده",
+              "callback_data": "hac:leave", "style": "danger"}],
+        ]
+        if self._helper_connected():
+            res = self.helper_api("sendMessage", {
+                "chat_id": self.owner_id, "text": text,
+                "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": keyboard}})
+            if res and res.get("ok"):
+                return
+        sent = await self.client.send_message(
+            "me", text + "\n(هلپر وصل نیست — برای ادامه دستور "
+                         "شناسایی جوین اجباری رو دوباره بزن)",
+            parse_mode="html")
+        self._mark_own(sent)
+
+    async def autoclicker_decide(self, continue_run):
+        run = self._autoclicker
+        if not run:
+            return
+        if continue_run and run.get("kept_link"):
+            bot, param = _parse_bot_link(run["kept_link"])
+            if bot:
+                run["bot"] = bot
+                run["start"] = param
+                run["kept_link"] = ""
+                run["steps"] = ["✗"] * len(self.AUTOCLICKER_STEPS)
+                run["notes"] = {}
+                await self._autoclicker_edit(run)
+                asyncio.create_task(self._autoclicker_run(run))
+                return
+        await self._autoclicker_leave(run)
+
+    async def _autoclicker_leave(self, run):
+        """Leave the joined channels one by one, slowly."""
+        for chan in run.get("joined") or []:
+            try:
+                entity = await self.client.get_entity(chan)
+                await self.client(LeaveChannelRequest(entity))
+            except Exception as e:
+                log("autoclicker leave %s failed:" % chan, e)
+            await asyncio.sleep(2)
+        run["joined"] = []
+        if self._autoclicker is run:
+            self._autoclicker = None
+
+    async def _join_channel(self, chan):
+        from telethon.tl.functions.channels import JoinChannelRequest
+        from telethon.tl.functions.messages import (
+            ImportChatInviteRequest)
+        if chan.startswith("+") or "joinchat/" in chan:
+            hash_ = chan.rsplit("/", 1)[-1].lstrip("+")
+            await self.client(ImportChatInviteRequest(hash_))
+            return
+        entity = await self.client.get_entity(chan)
+        await self.client(JoinChannelRequest(entity))
+
+    async def _click_button(self, msg, labels):
+        button = _find_button(msg, labels)
+        if button is None:
+            return False
+        try:
+            await msg.click(text=button)
+            return True
+        except Exception as e:
+            log("autoclicker click failed:", e)
+            return False
 
     # ----- Edit 50: حذف (delete own messages) -----
     # Semantics (reported to Ali): ONLY the account's OWN messages
@@ -8626,10 +10973,18 @@ class SelfBot:
             set_panel_state(self.owner_id, spam_running=0, spam_job_id=0)
         except Exception as e:
             log("panel spam stale-clear failed:", e)
+        # Edit 52 fix — resume شمارش پیام across the restart.
+        try:
+            self._counter = counter_state_load()
+        except Exception as e:
+            log("counter restore failed:", e)
         asyncio.create_task(self.clock_loop())
         # Edit 42 — the helper panel action queue (spam/ping/
         # install/specs/helper_delete from the glass menu).
         asyncio.create_task(self.helper_action_loop())
+        # Edit 52 — متفرقه presence sustain + چک لست سین poll.
+        asyncio.create_task(self.presence_loop())
+        asyncio.create_task(self.lastseen_loop())
         last_beat = 0
         last_prune = time.time()
         last_supervise = 0
@@ -8734,6 +11089,10 @@ class SelfBot:
                     await self._supervise()
                 except Exception as e:
                     log("supervisor error:", e)
+            try:
+                await self._check_reset_all_requested()
+            except Exception as e:
+                log("reset_all signal error:", e)
             try:
                 await self.poll_login()
             except Exception as e:

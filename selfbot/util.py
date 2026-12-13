@@ -591,6 +591,177 @@ def parse_pv_command(text):
     return (False, None)
 
 
+# ---- Edit 52: متفرقه / پروکسی / گروه / چت / بازی / اتو کلیکر ----
+# All unnumbered (like سرگرمی/حذف/پیوی), owner-only, exact-match
+# strict: a near-miss stays silent.
+PRESENCE_COMMANDS = {
+    "نمایش آنلاین بودن": "presence_online",
+    "نمایش آفلاین بودن": "presence_offline",
+    "نمایش درحال تایپ": "presence_typing",
+    "نمایش درحال ارسال ویدیو": "presence_video",
+    "نمایش درحال بازی": "presence_game",
+}
+
+CHAT_FORMAT_COMMANDS = {
+    "پیام بولد": "msg_bold",
+    "پیام کپی شونده": "msg_copy",
+    "پیام خط خورده": "msg_strike",
+}
+
+
+def _on_off(t, base):
+    """'<base> روشن' -> True, '<base> خاموش' -> False, else None."""
+    if t == base + " روشن":
+        return True
+    if t == base + " خاموش":
+        return False
+    return None
+
+
+def parse_misc_command(text):
+    """متفرقه typed commands:
+    'نمایش آنلاین بودن روشن/خاموش' etc -> (True, ('presence', key, on))
+    'نرخ ارز' -> (True, ('currency', None, None))
+    'چک لست سین @user' -> (True, ('lastseen', 'user', True));
+    'چک لست سین خاموش' -> (True, ('lastseen', None, False))
+    'شمارش پیام روشن/خاموش' -> (True, ('counter', None, on))"""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    for base, key in PRESENCE_COMMANDS.items():
+        on = _on_off(t, base)
+        if on is not None:
+            return (True, ("presence", key, on))
+    if t == "نرخ ارز":
+        return (True, ("currency", None, None))
+    if t == "چک لست سین خاموش":
+        return (True, ("lastseen", None, False))
+    m = re.match(r"^چک لست سین\s+@([\w]{3,32})$", t)
+    if m:
+        return (True, ("lastseen", m.group(1), True))
+    on = _on_off(t, "شمارش پیام")
+    if on is not None:
+        return (True, ("counter", None, on))
+    return (False, None)
+
+
+def parse_proxy_command(text):
+    """'پروکسی' exact -> (True, None)."""
+    if not isinstance(text, str):
+        return (False, None)
+    return (True, None) if text.strip() == "پروکسی" else (False, None)
+
+
+def parse_autoclicker_command(text):
+    """'شناسایی جوین اجباری' exact -> (True, None). Used as a reply
+    to a bot message / with a bot link in the replied message."""
+    if not isinstance(text, str):
+        return (False, None)
+    return (True, None) if text.strip() == "شناسایی جوین اجباری" \
+        else (False, None)
+
+
+_DURATION_UNITS = {
+    "ثانیه": 1, "دقیقه": 60, "ساعت": 3600, "روز": 86400,
+    "هفته": 7 * 86400, "ماه": 30 * 86400,
+}
+
+
+def parse_duration_seconds(text):
+    """'۱۰ دقیقه' / '1 روز' / '۲ ساعت' -> seconds (int), else None.
+    Persian/Arabic digits fine. Zero/negative -> None."""
+    if not isinstance(text, str):
+        return None
+    m = re.match(r"^(\d+)\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه)$",
+                 text.strip().translate(_PANEL_DIGITS))
+    if not m:
+        return None
+    n = int(m.group(1))
+    if n <= 0:
+        return None
+    return n * _DURATION_UNITS[m.group(2)]
+
+
+def parse_group_command(text):
+    """دستورات گروه typed commands. Returns (True, (action, seconds,
+    target_ref)) where target_ref is '@user'/numeric-id string or
+    None (= the replied message's sender):
+    'بن' / 'بن @user' / 'بن ۱۰ دقیقه' / 'بن @user ۱ روز'
+    'حذف بن' (+ optional @user/id)
+    'سکوت ۱۰ دقیقه' / 'سکوت @user ۱ ساعت' (bare سکوت stays پیوی)
+    'حذف سکوت @user' (bare حذف سکوت stays پیوی)
+    'پین' (reply form) / 'حذف پین' / 'آنپین'
+    'حذف پیام' (reply form: delete the replied message)"""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    if t == "پین":
+        return (True, ("pin", None, None))
+    if t in ("حذف پین", "آنپین"):
+        return (True, ("unpin", None, None))
+    if t == "حذف پیام":
+        return (True, ("delmsg", None, None))
+    for base, action in (("حذف بن", "unban"), ("بن", "ban"),
+                         ("حذف سکوت", "unmute"), ("سکوت", "mute")):
+        if t == base:
+            if action in ("ban", "unban"):
+                return (True, (action, None, None))
+            continue  # bare سکوت/حذف سکوت = پیوی forms
+        if not t.startswith(base + " "):
+            continue
+        rest = t[len(base):].strip()
+        target = None
+        m = re.match(r"^(@[\w]{3,32}|-?\d{5,})(?:\s+(.+))?$", rest)
+        if m:
+            target = m.group(1)
+            rest = (m.group(2) or "").strip()
+        seconds = None
+        if rest:
+            seconds = parse_duration_seconds(rest)
+            if seconds is None:
+                return (False, None)
+        if action in ("unban", "unmute") and seconds is not None:
+            return (False, None)
+        return (True, (action, seconds, target))
+    return (False, None)
+
+
+def parse_chat_command(text):
+    """چت typed commands:
+    'پیام بولد روشن/خاموش' (also کپی شونده / خط خورده)
+      -> (True, ('format', key, on))
+    'فیلتر کلمه <word>' -> (True, ('filter_add', word, None))
+    'حذف فیلتر کلمه <word>' -> (True, ('filter_del', word, None))
+    'لیست فیلتر کلمه' -> (True, ('filter_list', None, None))
+    'پاکسازی فیلتر کلمه' -> (True, ('filter_clear', None, None))"""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    for base, key in CHAT_FORMAT_COMMANDS.items():
+        on = _on_off(t, base)
+        if on is not None:
+            return (True, ("format", key, on))
+    if t == "لیست فیلتر کلمه":
+        return (True, ("filter_list", None, None))
+    if t == "پاکسازی فیلتر کلمه":
+        return (True, ("filter_clear", None, None))
+    if t.startswith("حذف فیلتر کلمه "):
+        word = t[len("حذف فیلتر کلمه "):].strip()
+        return (True, ("filter_del", word, None)) if word else (False, None)
+    if t.startswith("فیلتر کلمه "):
+        word = t[len("فیلتر کلمه "):].strip()
+        return (True, ("filter_add", word, None)) if word else (False, None)
+    return (False, None)
+
+
+def parse_game_command(text):
+    """'دوز' exact -> (True, 'ttt'). The dice games start from the
+    بازی page (rounds picker); سرگرمی keeps the cheat forms."""
+    if not isinstance(text, str):
+        return (False, None)
+    return (True, "ttt") if text.strip() == "دوز" else (False, None)
+
+
 # ---- Edit 50: clock font selection (پروفایل font pickers) ----
 # The user picks 1..10 of the CLOCK_FONTS; the clock rotates through
 # the SELECTED set, switching every minute (one selected = always
@@ -898,6 +1069,28 @@ def parse_command(text):
     # command). NOT one of the numbered 21 commands.
     if t in FUN_COMMANDS:
         return ("fun", FUN_COMMANDS[t])
+    # Edit 52 — متفرقه / پروکسی / اتو کلیکر / گروه / چت / دوز.
+    # Group forms run after pv/delete so «حذف سکوت» bare stays the
+    # پیوی unmute and «حذف <n>» stays حذف; dispatch decides by chat
+    # kind for the bare سکوت/حذف سکوت forms.
+    ok, misc = parse_misc_command(t)
+    if ok:
+        return ("misc", misc)
+    ok, _none = parse_proxy_command(t)
+    if ok:
+        return ("proxy", None)
+    ok, _none = parse_autoclicker_command(t)
+    if ok:
+        return ("autoclicker", None)
+    ok, grp = parse_group_command(t)
+    if ok:
+        return ("group", grp)
+    ok, chat = parse_chat_command(t)
+    if ok:
+        return ("chat", chat)
+    ok, game = parse_game_command(t)
+    if ok:
+        return ("game", game)
     return (None, None)
 
 
