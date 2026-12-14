@@ -3417,7 +3417,7 @@ function selfUserDbPath($uid)
 function ensureSelfbotSchema($pdo)
 {
     $pdo->exec("CREATE TABLE IF NOT EXISTS self_accounts(user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, activated_at INTEGER, session_string TEXT DEFAULT '')");
-    $pdo->exec("CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '', session_string TEXT DEFAULT '')");
     $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_status(id INTEGER PRIMARY KEY, last_beat INTEGER)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_recent(chat_id INTEGER, msg_id INTEGER, sender_id INTEGER, sender_name TEXT, sender_username TEXT, date INTEGER, text TEXT, media_type TEXT, media_path TEXT, is_ttl INTEGER DEFAULT 0, PRIMARY KEY (chat_id, msg_id))");
@@ -3444,6 +3444,17 @@ function ensureSelfbotSchema($pdo)
         }
     }
     $pdo->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+    // Edit 53 — ورود با سشن: the pasted Telethon session string
+    // waits in self_login.session_string until the Python process
+    // consumes state='session_requested' (it clears the column).
+    // CREATE TABLE IF NOT EXISTS never adds it to a pre-Edit-53
+    // db, so migrate try/catch like the columns above. The CREATE
+    // above is byte-identical in setup_database.php and
+    // selfBackupTableDDL().
+    try {
+        $pdo->exec("ALTER TABLE self_login ADD COLUMN session_string TEXT DEFAULT ''");
+    } catch (Exception $e) {
+    }
 }
 function selfDbFor($uid)
 {
@@ -3556,7 +3567,8 @@ function selfLogout($uid)
     }
     // Signal the Telethon process (it polls self_login): log out the
     // user client and forget the session on its side too.
-    selfLoginSet("logged_out");
+    selfLoginSet("logged_out", ["code" => "", "password" => "",
+        "session_string" => ""]);
     return true;
 }
 
@@ -3564,7 +3576,8 @@ function selfLogout($uid)
 // The PHP side only writes the login row; the Python process reads it,
 // talks to Telegram, and reports the state back. States: idle,
 // code_requested, code_sent, verifying, needs_password,
-// verifying_password, active, failed, logged_out.
+// verifying_password, session_requested (Edit 53, ورود با سشن),
+// active, failed, logged_out.
 function normalizePhone($raw, $prefix = "+98")
 {
     $n = preg_replace("/[\s\-()]/", "", (string)$raw);
@@ -3612,16 +3625,43 @@ function selfLoginStatus($uid = null)
     $uid = $uid === null ? (int)($GLOBALS["selfUid"] ?? OWNER_ID) : (int)$uid;
     $row = selfLoginRow();
     $state = (string)($row["state"] ?? "idle");
+    $age = time() - (int)($row["updated_at"] ?? 0);
     if ($state === "active" && !selfIsActive($uid)) {
+        // Edit 53 — a JUST-finished login: Python saved the
+        // session and set 'active', but its heartbeat only flips
+        // connected=1 on the next beat (up to 30s later), so
+        // selfIsActive() still says no. Reporting 'idle' here was
+        // half of Ali's login bug: the mini-app poller ignored
+        // 'idle', the confirm button came back, and a second tap
+        // got «اول کد رو درخواست کن» even though he WAS logged
+        // in. A fresh 'active' WITH a saved session row is still
+        // finishing — report 'verifying' so the poller keeps its
+        // loading screen until the beat lands. A stale 'active'
+        // (no session row, or old) still reports 'idle' (Edit 51).
+        $hasSession = false;
+        try {
+            $stmt = selfDb()->prepare(
+                "SELECT user_id FROM self_accounts WHERE user_id = ?");
+            $stmt->execute([(int)$uid]);
+            $hasSession = $stmt->fetchColumn() !== false;
+        } catch (Exception $e) {
+        }
+        if ($hasSession && $age < 180) {
+            return ["state" => "verifying",
+                    "phone" => (string)($row["phone"] ?? ""),
+                    "error" => "",
+                    "process_up" => selfbotProcessUp()];
+        }
         return ["state" => "idle", "phone" => "", "error" => "",
                 "process_up" => selfbotProcessUp()];
     }
-    $age = time() - (int)($row["updated_at"] ?? 0);
     if (in_array($state, ["code_requested", "code_sent", "verifying",
-                          "needs_password", "verifying_password"], true)
+                          "needs_password", "verifying_password",
+                          "session_requested"], true)
         && $age > 600) {
         $err = "سلف‌بات بالا نیومد — دوباره تلاش کن.";
-        selfLoginSet("failed", ["error" => $err, "code" => "", "password" => ""]);
+        selfLoginSet("failed", ["error" => $err, "code" => "",
+            "password" => "", "session_string" => ""]);
         return ["state" => "failed", "phone" => "", "error" => $err,
                 "process_up" => selfbotProcessUp()];
     }
@@ -3767,7 +3807,7 @@ function selfSendCode($rawPhone, $prefix = "+98", $uid = null)
     // expires a request that stays unanswered for 10 minutes, so
     // nothing sticks forever either.
     $starting = !selfbotProcessUp();
-    selfLoginSet("code_requested", ["phone" => $phone, "code" => "", "password" => "", "phone_code_hash" => "", "error" => ""]);
+    selfLoginSet("code_requested", ["phone" => $phone, "code" => "", "password" => "", "phone_code_hash" => "", "error" => "", "session_string" => ""]);
     return ["ok" => true, "phone" => $phone, "starting" => $starting];
 }
 function selfVerifyCode($code)
@@ -3777,11 +3817,24 @@ function selfVerifyCode($code)
         return ["ok" => false, "error" => "کد باید ۵ رقم باشه."];
     }
     $row = selfLoginRow();
-    if (($row["state"] ?? "") !== "code_sent") {
+    $state = (string)($row["state"] ?? "");
+    if ($state !== "code_sent") {
+        // Edit 53 — idempotent confirm. Once a code was requested
+        // and submitted, the state has already moved on
+        // (verifying / needs_password / active): a second tap on
+        // تایید کد must NOT answer «اول کد رو درخواست کن» — that
+        // was Ali's bug (no loading showed, he tapped again, and
+        // the self was already logged in). The login is already
+        // in flight; the mini app just keeps polling its status.
+        if (in_array($state, ["code_requested", "verifying",
+                              "needs_password", "verifying_password",
+                              "session_requested", "active"], true)) {
+            return ["ok" => true, "state" => $state];
+        }
         return ["ok" => false, "error" => "اول کد رو درخواست کن."];
     }
     selfLoginSet("verifying", ["code" => $code]);
-    return ["ok" => true];
+    return ["ok" => true, "state" => "verifying"];
 }
 function selfVerifyPassword($password)
 {
@@ -3789,11 +3842,47 @@ function selfVerifyPassword($password)
         return ["ok" => false, "error" => "رمز رو وارد کن."];
     }
     $row = selfLoginRow();
-    if (($row["state"] ?? "") !== "needs_password") {
+    $state = (string)($row["state"] ?? "");
+    if ($state !== "needs_password") {
+        // Edit 53 — same idempotent confirm as the code step:
+        // already verifying / already in is not an error.
+        if (in_array($state, ["verifying_password", "active"], true)) {
+            return ["ok" => true, "state" => $state];
+        }
         return ["ok" => false, "error" => "این مرحله لازم نیست."];
     }
     selfLoginSet("verifying_password", ["password" => (string)$password]);
-    return ["ok" => true];
+    return ["ok" => true, "state" => "verifying_password"];
+}
+// Edit 53 — ورود با سشن: log in with a pasted Telethon
+// StringSession instead of phone+code. The PHP side only
+// validates the SHAPE and queues it in the login row; the Python
+// process consumes state='session_requested', connects with it,
+// sets 'active' (or 'failed' + error) and clears the column. The
+// string is a full account credential: it is stored ONLY in this
+// row and NEVER returned by any API response.
+function selfSessionLogin($raw, $uid = null)
+{
+    $uid = $uid === null ? (int)($GLOBALS["selfUid"] ?? OWNER_ID) : (int)$uid;
+    if (selfIsActive($uid)) {
+        return ["ok" => false, "error" => "اکانت همین الان وارد شده — اول خروج از حساب رو بزن."];
+    }
+    // A paste may carry line breaks / spaces from wherever it was
+    // copied; a StringSession itself never contains whitespace.
+    $s = preg_replace("/\s+/", "", (string)$raw);
+    $len = strlen($s);
+    // Telethon StringSession: version char '1' + urlsafe-base64
+    // (padding '=' allowed). Real ones are a few hundred chars;
+    // 100..2000 rejects truncations and pasted junk alike.
+    if ($len < 100 || $len > 2000 || $s[0] !== "1"
+        || !preg_match('/^1[A-Za-z0-9_-]+={0,2}$/', $s)) {
+        return ["ok" => false,
+                "error" => "سشن درست نیست — سشن تلتون (StringSession) رو کامل پیست کن."];
+    }
+    selfLoginSet("session_requested", ["session_string" => $s,
+        "error" => "", "code" => "", "password" => "",
+        "phone_code_hash" => ""]);
+    return ["ok" => true, "state" => "session_requested"];
 }
 
 // ---- Edit 33: self summary (the account-page neon boxes) + the
@@ -4027,9 +4116,14 @@ function selfReset()
             "presence_online", "presence_offline",
             "presence_typing", "presence_video", "presence_game",
             "msg_bold", "msg_copy", "msg_strike",
+            "recent_group_on", "recent_channel_on",
             "counter_on"] as $k) {
             $set->execute([$k, "0"]);
         }
+        // Edit 53 — ادیت پیام defaults ON; currency selection
+        // and presence privacy backup/allowed are wiped by the
+        // state sweep above (not in $keep).
+        $set->execute(["msg_edit", "1"]);
         $set->execute(["self_enabled", "1"]);
     } catch (Exception $e) {
     }
@@ -4056,7 +4150,9 @@ function selfOptionKeys()
         "panel_specs", "panel_currency", "panel_bio",
         "presence_online", "presence_offline", "presence_typing",
         "presence_video", "presence_game",
-        "msg_bold", "msg_copy", "msg_strike",
+        "msg_bold", "msg_copy", "msg_strike", "msg_edit",
+        "recent_group_on", "recent_channel_on",
+        "cur_usd", "cur_eur", "cur_usdt", "cur_coin",
     ]);
 }
 function selfStateMap()
@@ -4083,6 +4179,8 @@ function selfOptionsGet()
         "presence_typing" => false, "presence_video" => false,
         "presence_game" => false,
         "msg_bold" => false, "msg_copy" => false, "msg_strike" => false,
+        "msg_edit" => true,
+        "recent_group_on" => false, "recent_channel_on" => false,
     ];
     // State-key aliases the Python side uses.
     $aliases = [
@@ -4127,6 +4225,16 @@ function selfOptionsGet()
     $counter = json_decode($state["counter_state"] ?? "", true);
     $counterOn = (($state["counter_on"] ?? "0") === "1");
     $words = json_decode($state["word_filter"] ?? "", true);
+    // Edit 53 — قیمت ارز selection for the photo panel cards.
+    $currencies = array_values(array_filter(
+        explode(",", trim($state["panel_currencies"] ?? "")),
+        function ($v) {
+            return in_array($v, ["usd", "eur", "usdt", "coin"], true);
+        }));
+    foreach (["usd", "eur", "usdt", "coin"] as $cur) {
+        $toggles["cur_" . $cur] = in_array($cur, $currencies, true);
+    }
+    $toggles["panel_currency"] = !empty($currencies);
     return [
         "toggles" => $toggles,
         "counts" => [
@@ -4145,6 +4253,7 @@ function selfOptionsGet()
             "chat_id" => $counterOn && is_array($counter)
                 ? (int)($counter["chat_id"] ?? 0) : 0,
         ],
+        "currencies" => $currencies,
         "word_filter" => is_array($words)
             ? array_values(array_filter(array_map("strval", $words))) : [],
     ];
@@ -4192,9 +4301,38 @@ function selfOptionSet($key, $on)
         "panel_currency" => "panel_opt_currency",
         "panel_bio" => "panel_opt_bio",
     ];
+    // Edit 53 — currency picker chips (cur_usd/eur/usdt/coin)
+    // edit the panel_currencies list; panel_opt_currency mirrors
+    // "any selected" for the helper panel.
+    if (preg_match('/^cur_(usd|eur|usdt|coin)$/', $key, $m)) {
+        $state = selfStateMap();
+        $sel = array_values(array_filter(
+            explode(",", trim($state["panel_currencies"] ?? "")),
+            function ($v) {
+                return in_array(
+                    $v, ["usd", "eur", "usdt", "coin"], true);
+            }));
+        if ($on && !in_array($m[1], $sel, true)) $sel[] = $m[1];
+        if (!$on) $sel = array_values(array_diff($sel, [$m[1]]));
+        $order = ["usd", "eur", "usdt", "coin"];
+        $sel = array_values(array_filter($order, function ($v) use ($sel) {
+            return in_array($v, $sel, true);
+        }));
+        try {
+            $db = selfDb();
+            $stmt = $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+            $stmt->execute(["panel_currencies", implode(",", $sel)]);
+            $stmt->execute(["panel_opt_currency",
+                !empty($sel) ? "1" : "0"]);
+        } catch (Exception $e) {
+            return false;
+        }
+        return true;
+    }
     $plain = ["self_enabled", "presence_online", "presence_offline",
         "presence_typing", "presence_video", "presence_game",
-        "msg_bold", "msg_copy", "msg_strike"];
+        "msg_bold", "msg_copy", "msg_strike", "msg_edit",
+        "recent_group_on", "recent_channel_on"];
     if (!isset($aliases[$key]) && !in_array($key, $plain, true)) {
         return false;
     }
@@ -4547,7 +4685,7 @@ function selfBackupTableDDL()
         "scheduler" => "CREATE TABLE IF NOT EXISTS scheduler(id INTEGER PRIMARY KEY, enabled INTEGER DEFAULT 0, chat_id INTEGER, username TEXT, text TEXT, delay INTEGER DEFAULT 60, last_send INTEGER DEFAULT 0, user_id INTEGER, last_tick INTEGER DEFAULT 0, last_attempt TEXT DEFAULT '', loop_error TEXT DEFAULT '', send_count INTEGER DEFAULT 0)",
         "self_accounts" => "CREATE TABLE IF NOT EXISTS self_accounts(user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, activated_at INTEGER, session_string TEXT DEFAULT '')",
         "self_helper" => "CREATE TABLE IF NOT EXISTS self_helper(user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, bot_id INTEGER, username TEXT, set_at INTEGER)",
-        "self_login" => "CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')",
+        "self_login" => "CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '', session_string TEXT DEFAULT '')",
         "selfbot_accounts" => "CREATE TABLE IF NOT EXISTS selfbot_accounts(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, duration_days INTEGER, expires_at INTEGER, status TEXT DEFAULT 'active', created_at INTEGER)",
         "selfbot_enemies" => "CREATE TABLE IF NOT EXISTS selfbot_enemies(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)",
         "selfbot_managers" => "CREATE TABLE IF NOT EXISTS selfbot_managers(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, added_at INTEGER)",
@@ -4637,6 +4775,17 @@ function selfBackupExport()
         } catch (Exception $e) {
             $tables[$t] = [];
         }
+        // Edit 53 — a PENDING ورود با سشن string is transient
+        // credential material, not backup data: never export it
+        // (the saved self_accounts session still backs up, as
+        // before — that is the point of the full backup).
+        if ($t === "self_login") {
+            foreach ($tables[$t] as $i53 => $row53) {
+                if (isset($row53["session_string"])) {
+                    $tables[$t][$i53]["session_string"] = "";
+                }
+            }
+        }
     }
     // Per-user DBs: every subscriber in selfbot_accounts PLUS every
     // selfbot_<uid>.db file on disk (a removed subscriber's file
@@ -4669,6 +4818,13 @@ function selfBackupExport()
             $ut = [];
             foreach ($names as $n) {
                 $ut[$n] = $pdo->query("SELECT * FROM \"{$n}\"")->fetchAll(PDO::FETCH_ASSOC);
+                if ($n === "self_login") {
+                    foreach ($ut[$n] as $i53 => $row53) {
+                        if (isset($row53["session_string"])) {
+                            $ut[$n][$i53]["session_string"] = "";
+                        }
+                    }
+                }
             }
             $userDbs[(string)$uid] = ["tables" => $ut];
         } catch (Exception $e) {

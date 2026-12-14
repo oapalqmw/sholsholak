@@ -465,18 +465,11 @@ CREATE TABLE IF NOT EXISTS self_accounts(
 // the PHP side writes phone/code/password, the Python side reads them
 // and reports the state back. selfbot_status is the Python heartbeat
 // (the PHP side refuses to send a code when the process is dead).
-$db->exec("
-CREATE TABLE IF NOT EXISTS self_login(
-    id INTEGER PRIMARY KEY,
-    phone TEXT DEFAULT '',
-    phone_code_hash TEXT DEFAULT '',
-    code TEXT DEFAULT '',
-    password TEXT DEFAULT '',
-    state TEXT DEFAULT 'idle',
-    error TEXT DEFAULT '',
-    updated_at INTEGER DEFAULT 0
-)
-");
+// Edit 53 — this CREATE is byte-identical to ensureSelfbotSchema()
+// and selfBackupTableDDL() in functions.php (api_id/api_hash and
+// the Edit 53 session_string included); the try/catch ALTERs
+// below migrate dbs created before those columns existed.
+$db->exec("CREATE TABLE IF NOT EXISTS self_login(id INTEGER PRIMARY KEY, phone TEXT DEFAULT '', phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', password TEXT DEFAULT '', state TEXT DEFAULT 'idle', error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '', session_string TEXT DEFAULT '')");
 $db->exec("
 CREATE TABLE IF NOT EXISTS selfbot_status(
     id INTEGER PRIMARY KEY,
@@ -504,6 +497,12 @@ try {
 }
 try {
     $db->exec("ALTER TABLE self_login ADD COLUMN api_hash TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
+// (Edit 53) ورود با سشن: the pasted Telethon session string waits
+// here until the Python process consumes 'session_requested'.
+try {
+    $db->exec("ALTER TABLE self_login ADD COLUMN session_string TEXT DEFAULT ''");
 } catch (Exception $e) {
 }
 // (Edit 28) The bot's display name (first_name from getMe) — the
@@ -635,6 +634,12 @@ foreach (glob(dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db")) . "/selfbot
                 $updo42->exec("ALTER TABLE helper_panel_state ADD COLUMN " . $col46);
             } catch (Exception $e) {
             }
+        }
+        // (Edit 53) Same session_string migration for this
+        // subscriber's self_login (ورود با سشن).
+        try {
+            $updo42->exec("ALTER TABLE self_login ADD COLUMN session_string TEXT DEFAULT ''");
+        } catch (Exception $e) {
         }
     } catch (Exception $e) {
     }
