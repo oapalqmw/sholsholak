@@ -544,7 +544,7 @@ async def check_proxy(server, port, secret, timeout=4.0):
                 pass
 
 
-async def check_proxies(proxies, limit=18, timeout=4.0, concurrency=10):
+async def check_proxies(proxies, limit=36, timeout=4.0, concurrency=10):
     """Check all given proxies; return the working ones (max ``limit``).
 
     Input order is preserved among the working proxies.  Every given
@@ -586,9 +586,10 @@ async def check_proxies(proxies, limit=18, timeout=4.0, concurrency=10):
 def render_proxy_message(working):
     """Render working proxies as the «پروکسی های جدید و سالم:» message.
 
-    Header, one blank line, then rows of 6 «پروکسی» HTML links
-    separated by « | », at most 3 rows (18 proxies).  Zero working
-    proxies renders ``EMPTY_MESSAGE``.
+    Header with the honest count, one blank line, then rows of
+    6 «پروکسی» HTML links separated by « | », at most 6 rows
+    (36 proxies, Edit 53 — Ali asked 9 -> 36, scanning older
+    posts too).  Zero working proxies renders ``EMPTY_MESSAGE``.
     """
     links = []
     for proxy in working or []:
@@ -604,7 +605,7 @@ def render_proxy_message(working):
             continue
         href = str(url).replace('"', "%22").replace("<", "%3C").replace(">", "%3E")
         links.append('<a href="%s">پروکسی</a>' % href)
-        if len(links) >= 18:
+        if len(links) >= 36:
             break
     if not links:
         return EMPTY_MESSAGE
@@ -612,4 +613,5 @@ def render_proxy_message(working):
         " | ".join(links[i:i + 6])
         for i in range(0, len(links), 6)
     ]
-    return "پروکسی های جدید و سالم:\n\n" + "\n".join(rows)
+    return ("پروکسی های جدید و سالم (%d):\n\n" % len(links)
+            + "\n".join(rows))

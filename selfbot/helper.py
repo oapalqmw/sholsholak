@@ -137,6 +137,8 @@ _KNOWN_PAGES = (
     # Edit 52 — متفرقه/پروکسی/اتو کلیکر/گروه/بازی/پاکسازی/چت/ریست.
     "misc", "proxy", "autoclicker", "group", "games", "cleanup",
     "chat", "reset_all",
+    # Edit 53 — قیمت ارز currency picker page.
+    "panelcurrency",
 )
 _TOGGLE_PAGES = {
     "clock_on": "profile", "font_clock_on": "profile",
@@ -446,7 +448,10 @@ def main_menu_keyboard(token=""):
     then راهنما, بازگشت LAST. Everything else untouched.
     Edit 52 — پنل row becomes [پنل primary|متفرقه success|پروکسی
     primary], then [اتو کلیکر danger], [دستورات گروه danger|بازی
-    primary], [پاکسازی چنل danger|چت danger], then راهنما/بازگشت."""
+    primary], [پاکسازی چنل danger|چت danger], then راهنما/بازگشت.
+    Edit 53 — شناسایی جوین اجباری primary, بازی danger,
+    [پاکسازی اکانت danger|چت success|اتو کلیکر danger],
+    [هوش مصنوعی danger|دیلیت اکانت danger] (placeholders)."""
     return [
         [btn("پروفایل", "hm:profile", "primary")],
         [btn("دانلودر", "hm:downloader", "success"), btn("ریسنت", "hm:recent", "success")],
@@ -460,9 +465,13 @@ def main_menu_keyboard(token=""):
         [btn("وضعیت سلف", "hm:selfstatus", "danger")],
         [btn("حذف", "hm:delete", "primary"), btn("پیوی", "hm:pv", "primary")],
         [btn("پنل", "hm:panelopts", "primary"), btn("متفرقه", "hm:misc", "success"), btn("پروکسی", "hm:proxy", "primary")],
-        [btn("اتو کلیکر", "hm:autoclicker", "danger")],
-        [btn("دستورات گروه", "hm:group", "danger"), btn("بازی", "hm:games", "primary")],
-        [btn("پاکسازی چنل", "hm:cleanup", "danger"), btn("چت", "hm:chat", "danger")],
+        # Edit 53 — اتو کلیکر renamed شناسایی جوین اجباری (primary);
+        # بازی danger; پاکسازی اکانت; چت success + new اتو کلیکر
+        # placeholder (danger); هوش مصنوعی / دیلیت اکانت placeholders.
+        [btn("شناسایی جوین اجباری", "hm:autoclicker", "primary")],
+        [btn("دستورات گروه", "hm:group", "danger"), btn("بازی", "hm:games", "danger")],
+        [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hsoon:autoclicker", "danger")],
+        [btn("هوش مصنوعی", "hsoon:ai", "danger"), btn("دیلیت اکانت", "hsoon:delaccount", "danger")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
@@ -702,8 +711,11 @@ def render_page(uid, page, state, extra=None, db_path=None):
         ]
         return text, kb
     if page == "panelopts":
-        # Edit 50 — پنل page: what the PHOTO panel (پنل هلپر)
-        # shows. Default OFF (red ✗); tap = on (green ✓).
+        # Edit 50 — پنل page: what the PHOTO panel shows. Edit 53 —
+        # قیمت ارز opens the currency picker (ticked currencies
+        # render as Chand-style cards in the photo); مشخصات shows
+        # the specs box under the clock.
+        selected = M.panel_currencies(path=db_path)
         text = ("<b>🖼️ پنل:</b>\n\n"
                 "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس "
                 "پنل نشون داده میشه رو انتخاب کن.")
@@ -711,15 +723,23 @@ def render_page(uid, page, state, extra=None, db_path=None):
             [_state_toggle("مشخصات", "hn:panel_opt_specs",
                            M.panel_option_is_on("panel_opt_specs",
                                                 path=db_path))],
-            [_state_toggle("قیمت ارز", "hn:panel_opt_currency",
-                           M.panel_option_is_on("panel_opt_currency",
-                                                path=db_path))],
+            [_state_toggle("قیمت ارز", "hm:panelcurrency",
+                           bool(selected))],
             [_state_toggle("بیوگرافی", "hn:panel_opt_bio",
                            M.panel_option_is_on("panel_opt_bio",
                                                 path=db_path))],
             [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
+    if page == "panelcurrency":
+        # Edit 53 — «میخوای چه ارز هایی نمایش داده بشن؟»
+        selected = M.panel_currencies(path=db_path)
+        kb = []
+        for key, fa, _en, _code, _field in M.CURRENCIES:
+            kb.append([_state_toggle(fa, "hn:cur:" + key,
+                                     key in selected)])
+        kb.append([btn("↩️ بازگشت", "hm:panelopts", "danger")])
+        return "<b>میخوای چه ارز هایی نمایش داده بشن؟</b>", kb
     if page == "misc":
         # Edit 52 — متفرقه, exact order Ali specified.
         watch = M.lastseen_watch(path=db_path)
@@ -766,25 +786,59 @@ def render_page(uid, page, state, extra=None, db_path=None):
         ]
         return text, kb
     if page == "autoclicker":
-        text = ("<b>🤖 اتو کلیکر:</b>\n\n"
+        text = ("<b>🤖 شناسایی جوین اجباری:</b>\n\n"
                 "<code>شناسایی جوین اجباری</code>\n\n"
                 "روی پیام یا لینک ربات جوین اجباری ریپلای کن و دستور "
                 "رو بزن، یا از اینجا لینکش رو بده.")
         kb = [
-            [btn("شناسایی جوین اجباری", "hac:start", "danger")],
+            [btn("شناسایی جوین اجباری", "hac:start", "primary")],
             [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
     if page == "group":
+        # Edit 53 — guards are PER GROUP: when the panel sits in a
+        # group, its guard toggles show here; typed commands work
+        # in the group itself either way.
+        try:
+            panel_chat = int(state.get("panel_chat_id") or 0)
+        except (TypeError, ValueError):
+            panel_chat = 0
         text = ("<b>👥 دستورات گروه:</b>\n\n"
                 "<code>بن</code> / <code>حذف بن</code>\n"
                 "<code>سکوت</code> / <code>حذف سکوت</code>\n"
                 "<code>پین</code> / <code>حذف پین</code>\n"
-                "<code>حذف پیام</code>\n\n"
+                "<code>حذف پیام</code>\n"
+                "----------------------\n"
+                "<code>ضد لینک گروه روشن</code>\n"
+                "<code>ضد فوروارد گروه روشن</code>\n"
+                "<code>قفل مدیا گروه روشن</code>\n"
+                "<code>قفل استیکر گروه روشن</code>\n"
+                "<code>خوش آمدگویی گروه روشن</code>\n"
+                "<code>فیلتر کلمه گروه [کلمه]</code>\n\n"
                 "روی پیام طرف ریپلای کن یا @یوزرنیم بده. با زمان هم "
                 "می‌شه: <code>سکوت ۱۰ دقیقه</code>، "
-                "<code>بن ۱ روز</code> — بدون زمان یعنی دائمی.")
-        return text, back_keyboard()
+                "<code>بن ۱ روز</code> — بدون زمان یعنی دائمی. "
+                "قفل‌ها و فیلتر برای هر گروه جدان و توی خود گروه "
+                "با دستور روشن می‌شن.")
+        kb = []
+        if panel_chat < 0:
+            guards = M.group_guards(panel_chat, path=db_path)
+            labels = {"guard_link": "ضد لینک گروه",
+                      "guard_forward": "ضد فوروارد گروه",
+                      "guard_media": "قفل مدیا گروه",
+                      "guard_sticker": "قفل استیکر گروه",
+                      "guard_welcome": "خوش آمدگویی گروه"}
+            for key in M.GROUP_GUARD_KEYS:
+                kb.append([_state_toggle(
+                    labels[key], "hgg:" + key,
+                    bool(guards.get(key)))])
+            kb.append([btn(
+                "فیلتر کلمه گروه (%d)" % len(guards.get("words") or []),
+                "hgg:filter_add", "primary")])
+            kb.append([btn("پاکسازی فیلتر کلمه گروه",
+                           "hgg:filter_clear", "danger")])
+        kb.append([btn("↩️ بازگشت", "hm:menu", "danger")])
+        return text, kb
     if page == "games":
         text = ("<b>🎮 بازی:</b>\n\n"
                 "دوز یا یکی از بازی‌های ایموجی رو انتخاب کن.")
@@ -817,7 +871,7 @@ def render_page(uid, page, state, extra=None, db_path=None):
         return text, kb
     if page == "cleanup":
         # Edit 52 — NO commands displayed here (Ali's spec).
-        text = "<b>🧹 پاکسازی چنل:</b>"
+        text = "<b>🧹 پاکسازی اکانت:</b>"
         kb = [
             [btn("شروع شناسایی", "hcl:scan", "success")],
             [btn("بازگشت", "hm:menu", "danger")],
@@ -835,8 +889,14 @@ def render_page(uid, page, state, extra=None, db_path=None):
             label = "پاکسازی کامل"
         else:
             import cleanup52
-            count = len((scan.get("categories") or {})
-                        .get(category) or [])
+            # Edit 53 — deletable count (protected chats are never
+            # promised); the بات ها aggregate lives apart.
+            count = int((scan.get("deletable_counts") or {})
+                        .get(category)
+                        or len((scan.get("categories") or {})
+                               .get(category) or [])
+                        or len((scan.get("aggregate_categories")
+                                or {}).get(category) or []))
             label = dict(cleanup52.CATEGORIES).get(category, category)
         text = ("<b>🧹 %s</b>\n\nواقعا می‌خوای %d تا رو پاک کنی؟ "
                 "این کار برگشت نداره." % (label, count))
@@ -852,6 +912,7 @@ def render_page(uid, page, state, extra=None, db_path=None):
                 "<code>پیام بولد روشن</code> / <code>پیام بولد خاموش</code>\n"
                 "<code>پیام کپی شونده روشن</code> / <code>پیام کپی شونده خاموش</code>\n"
                 "<code>پیام خط خورده روشن</code> / <code>پیام خط خورده خاموش</code>\n"
+                "<code>ادیت پیام روشن</code> / <code>ادیت پیام خاموش</code>\n"
                 "----------------------\n"
                 "<code>فیلتر کلمه [کلمه]</code> / "
                 "<code>حذف فیلتر کلمه [کلمه]</code> / "
@@ -868,6 +929,10 @@ def render_page(uid, page, state, extra=None, db_path=None):
             [_state_toggle("پیام خط خورده", "hch:msg_strike",
                            M.chat_format_is_on("msg_strike",
                                                path=db_path))],
+            # Edit 53 — ادیت پیام (default ON): on = send then
+            # quickly edit; off = delete + resend formatted.
+            [_state_toggle("ادیت پیام", "hch:msg_edit",
+                           M.msg_edit_is_on(path=db_path))],
             [btn("----------------------", "hch:sep")],
             [btn("افزودن کلمه فیلتر", "hch:filter_add", "primary")],
             [btn("پاکسازی فیلتر کلمه", "hch:filter_clear", "danger")],
@@ -886,10 +951,16 @@ def render_page(uid, page, state, extra=None, db_path=None):
         ]
         return text, kb
     if page == "recent":
-        text = ("<b>⏪ ریسنت:</b>\n\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code>\n\n"
-                "پیام‌های پاک‌شده پیوی رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه.")
+        text = ("<b>⏪ ریسنت:</b>\n\n<code>ریسنت روشن</code> / <code>ریسنت خاموش</code>\n"
+                "<code>ریسنت گروه روشن</code> / <code>ریسنت گروه خاموش</code>\n"
+                "<code>ریسنت چنل روشن</code> / <code>ریسنت چنل خاموش</code>\n\n"
+                "پیام‌های پاک‌شده رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه.")
         kb = [
             [toggle_button("ریسنت", "recent_on", toggles)],
+            [_state_toggle("ریسنت گروه", "hrc:group",
+                           M.recent_group_is_on(path=db_path))],
+            [_state_toggle("ریسنت چنل", "hrc:channel",
+                           M.recent_channel_is_on(path=db_path))],
             [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
@@ -1095,12 +1166,8 @@ def answer(token, cb_id, text=None, alert=False, url=None):
     return bot_api(token, "answerCallbackQuery", d)
 
 
-def send_message(token, chat_id, text):
-    """sendMessage as the helper bot (guide overflow chunks)."""
-    if not chat_id:
-        return None
-    return bot_api(token, "sendMessage",
-                   {"chat_id": int(chat_id), "parse_mode": "HTML", "text": text})
+# Edit 53: no Bot API sendMessage helper remains — every helper
+# answer is summoned inline by the self (PV-leak root cause).
 
 
 def edit_panel(token, uid, text, kb, db_path=None, chat_id=None, message_id=None):
@@ -1140,17 +1207,19 @@ def edit_panel(token, uid, text, kb, db_path=None, chat_id=None, message_id=None
             "chat_id": cid, "message_id": mid, "parse_mode": "HTML",
             field: chunks[0], "reply_markup": kb_json,
         })
-    if isinstance(res, dict) and res.get("ok"):
+    if isinstance(res, dict) and res.get("ok") and len(chunks) > 1:
+        # Edit 53 — overflow chunks are summoned INLINE by the
+        # self into the panel chat; Bot API sendMessage to the
+        # recorded chat_id lands in the helper bot's PV when the
+        # panel sits in Saved Messages / a PV.
         overflow_chat = int(state.get("panel_chat_id") or 0) or cid
-        for chunk in chunks[1:]:
-            if not overflow_chat:
-                log("helper panel edit: overflow chunk skipped, "
-                    "no panel_chat_id")
-                break
-            sres = send_message(token, overflow_chat, chunk)
-            if not isinstance(sres, dict) or not sres.get("ok"):
-                log("helper panel edit: overflow send failed")
-                break
+        if overflow_chat:
+            M.queue_helper_action(uid, "panel_overflow", {
+                "chat_id": overflow_chat,
+                "text": "\n".join(chunks[1:])}, path=db_path)
+        else:
+            log("helper panel edit: overflow skipped, "
+                "no panel_chat_id")
     return res
 
 
@@ -1240,6 +1309,58 @@ def handle_inline_query(uid, token, query, db_path=None):
     qid = str(query.get("id") or "")
     from_id = int((query.get("from") or {}).get("id") or 0)
     qtext = str(query.get("query") or "").strip()
+    # Edit 53 — "msg:<token>": a helper answer the SELF parked in
+    # state (inline_outbox) to summon INLINE into the chat where
+    # the command was typed — the پنل mechanism generalized, so
+    # no answer can ever land in the helper bot's PV. Owner only,
+    # exact token, payload must be fresh.
+    if qtext.startswith("msg:"):
+        if from_id != int(uid):
+            return bot_api(token, "answerInlineQuery", {
+                "inline_query_id": qid, "cache_time": 0,
+                "results": "[]",
+            })
+        payload = None
+        try:
+            outbox = json.loads(
+                M.get_state("inline_outbox", "", path=db_path)
+                or "{}")
+            payload = outbox.get(qtext[4:])
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict) or \
+                int(time.time()) - int(payload.get("ts") or 0) > 300:
+            return bot_api(token, "answerInlineQuery", {
+                "inline_query_id": qid, "cache_time": 0,
+                "results": "[]",
+            })
+        keyboard = payload.get("keyboard") or []
+        if payload.get("photo_url"):
+            result = {
+                "type": "photo", "id": "msg",
+                "photo_url": payload["photo_url"],
+                "thumbnail_url": payload["photo_url"],
+                "title": "سلف اتکر",
+                "caption": payload.get("caption") or "",
+                "parse_mode": "HTML",
+            }
+        else:
+            result = {
+                "type": "article", "id": "msg",
+                "title": "سلف اتکر",
+                "description": "پاسخ هلپر سلف اتکر",
+                "input_message_content": {
+                    "message_text": payload.get("text") or "…",
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+            }
+        if keyboard:
+            result["reply_markup"] = {"inline_keyboard": keyboard}
+        return bot_api(token, "answerInlineQuery", {
+            "inline_query_id": qid, "cache_time": 0,
+            "results": json.dumps([result], ensure_ascii=False),
+        })
     if from_id != int(uid) or qtext not in ("پنل", "گزینه ها"):
         return bot_api(token, "answerInlineQuery", {
             "inline_query_id": qid, "cache_time": 0, "results": "[]",
@@ -1370,30 +1491,33 @@ def is_active_subscriber(user_id):
 # ---------- callback_query ----------
 
 def _handle_game_callback(uid, token, cb, db_path=None):
-    """Edit 52 — دوز move / dice-match join taps (any player).
-    State lives in selfbot_state game_<chat>_<msg> (written by the
-    self at start, updated here + by the self on dice rolls)."""
+    """Edit 52/53 — دوز move / dice-match join taps (any player).
+    Edit 53: boards are INLINE messages; callback data carries
+    the game token (hg:move:<token>:<cell>, hg2:join:<token>)
+    and state lives in game_tok_<token>. The tap's
+    inline_message_id is stored into the game state so the self
+    can edit the match on dice rolls (rolls are detected by the
+    self account — the bot may not see group replies)."""
     import games52
     data = str(cb.get("data") or "")
     cb_id = str(cb.get("id") or "")
     from_user = cb.get("from") or {}
     from_id = int(from_user.get("id") or 0)
     from_name = (from_user.get("first_name") or "بازیکن").strip()
+    inline_id = str(cb.get("inline_message_id") or "")
+    msg = cb.get("message") or {}
+    chat_id = int((msg.get("chat") or {}).get("id") or 0)
+    msg_id = int(msg.get("message_id") or 0)
     parts = data.split(":")
-    try:
-        chat_id = int(parts[2])
-        msg_id = int(parts[3])
-    except (IndexError, TypeError, ValueError):
+    gtoken = parts[2] if len(parts) > 2 else ""
+    if not gtoken:
         answer(token, cb_id, "بازی پیدا نشد", alert=True)
         return True
-    # Edit 52 fix — وضعیت سلف off pauses an existing game too:
-    # joins and moves are refused (same alert as the panel pages)
-    # and the stored game is left untouched for when it resumes.
     if not M.self_is_on(path=db_path):
         answer(token, cb_id,
                "سلف خاموشه — از وضعیت سلف روشنش کن", alert=True)
         return True
-    key = "game_%d_%d" % (chat_id, msg_id)
+    key = "game_tok_" + gtoken
     try:
         state = json.loads(M.get_state(key, "", path=db_path) or "{}")
     except Exception:
@@ -1401,6 +1525,34 @@ def _handle_game_callback(uid, token, cb, db_path=None):
     if not state:
         answer(token, cb_id, "این بازی تموم شده", alert=True)
         return True
+    if inline_id:
+        state["inline_message_id"] = inline_id
+    if chat_id:
+        state["chat_id"] = chat_id
+    if msg_id:
+        state["msg_id"] = msg_id
+
+    def save():
+        M.set_state(key, json.dumps(state, ensure_ascii=False),
+                    path=db_path)
+        cid = int(state.get("chat_id") or 0)
+        mid = int(state.get("msg_id") or 0)
+        if cid and mid:
+            M.set_state("game_msg_%d_%d" % (cid, mid), gtoken,
+                        path=db_path)
+
+    def edit(text, keyboard):
+        if inline_id:
+            bot_api(token, "editMessageText", {
+                "inline_message_id": inline_id, "text": text,
+                "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": keyboard}})
+        elif chat_id and msg_id:
+            bot_api(token, "editMessageText", {
+                "chat_id": chat_id, "message_id": msg_id,
+                "text": text, "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": keyboard}})
+
     if data.startswith("hg:move:"):
         game = games52.TicTacToe.from_dict(state["game"])
         if not game.started and from_id != int(state.get("host_uid") or 0):
@@ -1409,27 +1561,17 @@ def _handle_game_callback(uid, token, cb, db_path=None):
                 answer(token, cb_id, reason, alert=True)
                 return True
         try:
-            index = int(parts[4])
+            index = int(parts[3])
         except (IndexError, TypeError, ValueError):
             index = -1
         ok, reason = game.move(from_id, index)
+        state["game"] = game.to_dict()
+        save()
         if not ok:
-            # Persist a join even if the move was the guest's
-            # invalid tap, so the game is started.
-            state["game"] = game.to_dict()
-            M.set_state(key, json.dumps(state, ensure_ascii=False),
-                        path=db_path)
             answer(token, cb_id, reason, alert=True)
             return True
-        state["game"] = game.to_dict()
-        M.set_state(key, json.dumps(state, ensure_ascii=False),
-                    path=db_path)
         text = "<b>❌⭕ دوز</b>\n" + game.status_text()
-        bot_api(token, "editMessageText", {
-            "chat_id": chat_id, "message_id": msg_id, "text": text,
-            "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard":
-                             M._ttt_keyboard(game, chat_id, msg_id)}})
+        edit(text, M._ttt_keyboard(game, gtoken))
         answer(token, cb_id)
         return True
     # hg2:join — dice match second player.
@@ -1439,17 +1581,13 @@ def _handle_game_callback(uid, token, cb, db_path=None):
         answer(token, cb_id, reason, alert=True)
         return True
     state["game"] = match.to_dict()
-    M.set_state(key, json.dumps(state, ensure_ascii=False),
-                path=db_path)
+    save()
     spec = games52.GAMES[match.game_key]
     text = ("<b>%s %s — %d دست</b>\n%s\n\n"
             "هر بازیکن به نوبت ایموجی %s رو روی همین پیام ریپلای کنه."
             % (spec["emoji"], spec["fa_name"], match.rounds,
                match.status_text(), spec["emoji"]))
-    bot_api(token, "editMessageText", {
-        "chat_id": chat_id, "message_id": msg_id, "text": text,
-        "parse_mode": "HTML",
-        "reply_markup": {"inline_keyboard": []}})
+    edit(text, [])
     answer(token, cb_id)
     return True
 
@@ -1547,7 +1685,10 @@ def handle_callback(uid, token, cb, db_path=None):
     # clear inline_message_id.
     # Edit 50 — Shorts picker taps (hq:) are NOT the panel: they
     # must not overwrite the recorded panel identity.
-    if data.startswith("hq:"):
+    # Edit 53 — hreg/hsp/hac decision taps are NOT the panel
+    # either (specs/counter/autoclicker inline messages).
+    if data.startswith(("hq:", "hreg:", "hsp:",
+                        "hac:continue", "hac:leave")):
         pass
     elif is_inline:
         M.set_panel_state(uid, path=db_path, inline_message_id=inline_id)
@@ -1571,7 +1712,8 @@ def handle_callback(uid, token, cb, db_path=None):
                 "hm:menu", "hm:home", "hm:guide", "hm:selfstatus",
                 "ht:self_enabled", "ha:close", "ha:miniapp",
                 "hp:guide", "hp:menu") \
-                and not data.startswith("hq:cancel:"):
+                and not data.startswith(("hq:cancel:", "hreg:",
+                                        "hsoon:", "hac:leave")):
             answer(token, cb_id,
                    "سلف خاموشه — از وضعیت سلف روشنش کن", alert=True)
             answered[0] = True
@@ -1776,9 +1918,145 @@ def handle_callback(uid, token, cb, db_path=None):
                 token, uid, "pv", db_path=db_path,
                 chat_id=chat_id, message_id=msg_id))
 
-        # Edit 50 — پنل photo options (مشخصات/قیمت ارز/بیوگرافی).
+        # Edit 53 — placeholders (اتو کلیکر/هوش مصنوعی/دیلیت اکانت):
+        # completed next update; a clean «به زودی» alert only.
+        if data.startswith("hsoon:"):
+            answer(token, cb_id, "به زودی ✨", alert=True)
+            answered[0] = True
+            return True
+        # Edit 53 — inline registration taps: the SELF clicks its
+        # own button once right after summoning an inline message
+        # so the inline_message_id lands in state for later edits;
+        # a later REAL tap (>5s after registration) is the stop
+        # button (توقف شمارش / لغو ...).
+        if data.startswith("hreg:"):
+            parts = data.split(":")
+            flow = parts[1] if len(parts) > 1 else ""
+            reg_token = parts[2] if len(parts) > 2 else ""
+            reg_key = "inline_reg_%s_%s" % (flow, reg_token)
+            try:
+                existing = json.loads(
+                    M.get_state(reg_key, "", path=db_path) or "{}")
+            except Exception:
+                existing = {}
+            now_ts = int(time.time())
+            if not existing.get("inline_message_id"):
+                M.set_state(reg_key, json.dumps({
+                    "inline_message_id": inline_id,
+                    "chat_id": chat_id, "msg_id": msg_id,
+                    "ts": now_ts}), path=db_path)
+                answer_ok()
+                return True
+            if now_ts - int(existing.get("ts") or 0) <= 5:
+                answer_ok()
+                return True
+            stop_actions = {"counter": ("counter", {"on": False}),
+                            "delete": ("delete_stop", {}),
+                            "autoclicker": ("autoclicker_cancel", {}),
+                            "cleanup": ("cleanup_cancel", {})}
+            if flow in stop_actions:
+                act, payload = stop_actions[flow]
+                payload = dict(payload)
+                payload["chat_id"] = chat_id
+                payload["inline_message_id"] = inline_id
+                M.queue_helper_action(uid, act, payload,
+                                      path=db_path)
+                answer(token, cb_id, "متوقف شد")
+                answered[0] = True
+                return True
+            answer_ok()
+            return True
+        # Edit 53 — recent group/channel toggles.
+        if data.startswith("hrc:"):
+            kind = data[4:]
+            keys = {"group": "recent_group_on",
+                    "channel": "recent_channel_on"}
+            if kind not in keys:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown hrc: action")
+                return True
+            now_on = M.get_state(keys[kind], "0",
+                                 path=db_path) != "1"
+            M.set_state(keys[kind], "1" if now_on else "0",
+                        path=db_path)
+            M.set_panel_state(uid, path=db_path, page="recent",
+                              awaiting="")
+            return finish_edit(show_page(
+                token, uid, "recent", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+        # Edit 53 — group guard toggles for the panel's group.
+        if data.startswith("hgg:"):
+            sub = data[4:]
+            state = M.get_panel_state(uid, path=db_path)
+            try:
+                panel_chat = int(chat_id
+                                 or state.get("panel_chat_id") or 0)
+            except (TypeError, ValueError):
+                panel_chat = 0
+            if panel_chat >= 0:
+                answer(token, cb_id,
+                       "پنل رو توی خود گروه باز کن", alert=True)
+                answered[0] = True
+                return True
+            guards = M.group_guards(panel_chat, path=db_path)
+            if sub in M.GROUP_GUARD_KEYS:
+                guards[sub] = not guards.get(sub)
+                M.group_guards_save(panel_chat, guards,
+                                    path=db_path)
+            elif sub == "filter_add":
+                M.set_panel_state(uid, path=db_path, page="group",
+                                  awaiting="group_filter_word")
+                return finish_edit(edit_panel(
+                    token, uid,
+                    "<b>🚫 فیلتر کلمه گروه:</b>\n\n"
+                    "کلمه رو به همین پیام ریپلای کن.",
+                    back_keyboard_to("hm:group"), db_path=db_path,
+                    chat_id=chat_id, message_id=msg_id))
+            elif sub == "filter_clear":
+                guards["words"] = []
+                M.group_guards_save(panel_chat, guards,
+                                    path=db_path)
+            else:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown hgg: action")
+                return True
+            M.set_panel_state(uid, path=db_path, page="group",
+                              awaiting="")
+            return finish_edit(show_page(
+                token, uid, "group", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+        # Edit 50/53 — پنل photo options. قیمت ارز taps are
+        # hn:cur:<key> (picker); مشخصات/بیوگرافی stay toggles.
+        if data.startswith("hn:cur:"):
+            cur = data[len("hn:cur:"):]
+            if cur not in M.CURRENCY_KEYS:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown currency")
+                return True
+            selected = M.panel_currencies(path=db_path)
+            if cur in selected:
+                selected.remove(cur)
+            else:
+                selected.append(cur)
+            M.set_state("panel_currencies",
+                        ",".join(k for k in M.CURRENCY_KEYS
+                                 if k in selected),
+                        path=db_path)
+            M.set_state("panel_opt_currency",
+                        "1" if selected else "0", path=db_path)
+            M.set_panel_state(uid, path=db_path,
+                              page="panelcurrency", awaiting="")
+            return finish_edit(show_page(
+                token, uid, "panelcurrency", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
         if data.startswith("hn:"):
             key = data[3:]
+            if key == "panel_opt_currency":
+                M.set_panel_state(uid, path=db_path,
+                                  page="panelcurrency", awaiting="")
+                return finish_edit(show_page(
+                    token, uid, "panelcurrency", db_path=db_path,
+                    chat_id=chat_id, message_id=msg_id))
             if key not in M.PANEL_OPTION_KEYS:
                 answer_fail("دستور ناشناخته‌ست",
                             "data=" + data + " unknown hn: option")
@@ -1799,26 +2077,20 @@ def handle_callback(uid, token, cb, db_path=None):
                 return True
             if sub in M.PRESENCE_KEYS:
                 now_on = not M.presence_is_on(sub, path=db_path)
-                if now_on:
-                    if sub == "presence_online":
-                        M.set_state("presence_offline", "0",
-                                    path=db_path)
-                    elif sub == "presence_offline":
-                        M.set_state("presence_online", "0",
-                                    path=db_path)
-                    elif sub in ("presence_typing", "presence_video",
-                                 "presence_game"):
-                        for other in ("presence_typing",
+                # Edit 53 — ONE exclusivity rule (util) for panel,
+                # mini app and typed commands alike.
+                for k, v in M.presence_exclusivity(
+                        sub, now_on).items():
+                    M.set_state(k, "1" if v else "0",
+                                path=db_path)
+                if now_on and sub in ("presence_typing",
                                       "presence_video",
                                       "presence_game"):
-                            if other != sub:
-                                M.set_state(other, "0", path=db_path)
-                        state = M.get_panel_state(uid, path=db_path)
-                        M.set_state(
-                            "presence_chat",
-                            str(chat_id or state.get("panel_chat_id")
-                                or 0), path=db_path)
-                M.set_state(sub, "1" if now_on else "0", path=db_path)
+                    state = M.get_panel_state(uid, path=db_path)
+                    M.set_state(
+                        "presence_chat",
+                        str(chat_id or state.get("panel_chat_id")
+                            or 0), path=db_path)
                 M.queue_helper_action(
                     uid, "presence_apply",
                     _action_target(uid, chat_id, msg_id, is_inline,
@@ -1979,6 +2251,10 @@ def handle_callback(uid, token, cb, db_path=None):
             if sub in M.CHAT_FORMAT_KEYS:
                 now_on = not M.chat_format_is_on(sub, path=db_path)
                 M.set_state(sub, "1" if now_on else "0", path=db_path)
+            elif sub == "msg_edit":
+                now_on = not M.msg_edit_is_on(path=db_path)
+                M.set_state("msg_edit", "1" if now_on else "0",
+                            path=db_path)
             elif sub == "filter_add":
                 M.set_panel_state(uid, path=db_path, page="chat",
                                   awaiting="filter_word")
@@ -2096,10 +2372,15 @@ def handle_callback(uid, token, cb, db_path=None):
                 ptoken = rest[len("cancel:"):]
                 if picker.get("token") == ptoken:
                     M.set_state("shorts_picker", "", path=db_path)
-                if chat_id and msg_id:
-                    bot_api(token, "deleteMessage",
-                            {"chat_id": chat_id,
-                             "message_id": msg_id})
+                # Edit 53 — the picker is an inline message; the
+                # SELF deletes it (Bot API cannot reach Saved
+                # Messages / groups the bot is not in).
+                M.queue_helper_action(
+                    uid, "shorts_cancel",
+                    {"chat_id": int(picker.get("chat_id") or 0),
+                     "message_id": int(
+                         picker.get("message_id") or 0)},
+                    path=db_path)
                 answer_ok()
                 return True
             parts = rest.split(":")
@@ -2121,17 +2402,18 @@ def handle_callback(uid, token, cb, db_path=None):
             M.queue_helper_action(
                 uid, "shorts_download",
                 {"token": parts[0], "index": idx,
-                 "chat_id": chat_id, "message_id": msg_id},
+                 "chat_id": chat_id, "message_id": msg_id,
+                 "inline_message_id": inline_id},
                 path=db_path)
-            if chat_id and msg_id:
+            if inline_id:
                 res = bot_api(token, "editMessageCaption", {
-                    "chat_id": chat_id, "message_id": msg_id,
+                    "inline_message_id": inline_id,
                     "caption": "⏳ در حال دانلود %s..."
                                % options[idx].get("label", ""),
                 })
                 if not (isinstance(res, dict) and res.get("ok")):
                     bot_api(token, "editMessageText", {
-                        "chat_id": chat_id, "message_id": msg_id,
+                        "inline_message_id": inline_id,
                         "text": "⏳ در حال دانلود %s..."
                                 % options[idx].get("label", ""),
                     })

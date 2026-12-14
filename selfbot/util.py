@@ -86,14 +86,20 @@ def parse_clock_command(text):
 
 
 def parse_recent_command(text):
-    """'ریسنت روشن' -> (True, True); 'ریسنت خاموش' -> (True, False)."""
+    """'ریسنت روشن' -> (True, ('pv', True));
+    'ریسنت گروه روشن' -> (True, ('group', True));
+    'ریسنت چنل خاموش' -> (True, ('channel', False)). Edit 53 —
+    group/channel recent are separate toggles beside PV recent."""
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
-    if t == "ریسنت روشن":
-        return (True, True)
-    if t == "ریسنت خاموش":
-        return (True, False)
+    for base, kind in (("ریسنت گروه", "group"),
+                       ("ریسنت چنل", "channel"),
+                       ("ریسنت", "pv")):
+        if t == base + " روشن":
+            return (True, (kind, True))
+        if t == base + " خاموش":
+            return (True, (kind, False))
     return (False, None)
 
 
@@ -602,10 +608,48 @@ PRESENCE_COMMANDS = {
     "نمایش درحال بازی": "presence_game",
 }
 
+# Edit 53 — دستورات گروه guards: typed base -> action key. Each
+# is a PER-GROUP toggle enforced on incoming group messages.
+GROUP_GUARD_COMMANDS = {
+    "ضد لینک گروه": "guard_link",
+    "ضد فوروارد گروه": "guard_forward",
+    "قفل مدیا گروه": "guard_media",
+    "قفل استیکر گروه": "guard_sticker",
+    "خوش آمدگویی گروه": "guard_welcome",
+}
+GROUP_GUARD_KEYS = tuple(GROUP_GUARD_COMMANDS.values())
+
+
+def presence_exclusivity(key, on):
+    """Edit 53 — the state writes for one presence toggle flip,
+    enforcing exclusivity CENTRALLY (typed command, helper panel
+    and mini app all go through this): آنلاین vs آفلاین are
+    mutually exclusive; تایپ/ارسال ویدیو/بازی one at a time.
+    Returns {state_key: bool} including the flipped key itself.
+    Ali: «یه گزینه رو که انتخاب میکنی اون یکی خاموش بشه — چطور
+    ممکنه همشون روشن باشن؟» (the panel/mini toggles used to flip
+    raw state and bypass the typed-command exclusivity)."""
+    writes = {key: bool(on)}
+    if on:
+        if key == "presence_online":
+            writes["presence_offline"] = False
+        elif key == "presence_offline":
+            writes["presence_online"] = False
+        elif key in ("presence_typing", "presence_video",
+                     "presence_game"):
+            for other in ("presence_typing", "presence_video",
+                          "presence_game"):
+                if other != key:
+                    writes[other] = False
+    return writes
+
 CHAT_FORMAT_COMMANDS = {
     "پیام بولد": "msg_bold",
     "پیام کپی شونده": "msg_copy",
     "پیام خط خورده": "msg_strike",
+    # Edit 53 — ادیت پیام (default ON): on = send then quickly
+    # edit into the formatted form; off = delete + resend.
+    "ادیت پیام": "msg_edit",
 }
 
 
@@ -695,6 +739,26 @@ def parse_group_command(text):
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
+    # Edit 53 — group guards (per-group toggles, enforced on
+    # incoming group messages): ضد لینک / ضد فوروارد / قفل مدیا /
+    # قفل استیکر / خوش آمدگویی, each '<base> روشن/خاموش'.
+    for base, action in GROUP_GUARD_COMMANDS.items():
+        on = _on_off(t, base)
+        if on is not None:
+            return (True, (action, on, None))
+    # Edit 53 — فیلتر کلمه گروه (per-group word filter).
+    if t == "لیست فیلتر کلمه گروه":
+        return (True, ("gfilter_list", None, None))
+    if t == "پاکسازی فیلتر کلمه گروه":
+        return (True, ("gfilter_clear", None, None))
+    if t.startswith("حذف فیلتر کلمه گروه "):
+        word = t[len("حذف فیلتر کلمه گروه "):].strip()
+        return (True, ("gfilter_del", word, None)) if word \
+            else (False, None)
+    if t.startswith("فیلتر کلمه گروه "):
+        word = t[len("فیلتر کلمه گروه "):].strip()
+        return (True, ("gfilter_add", word, None)) if word \
+            else (False, None)
     if t == "پین":
         return (True, ("pin", None, None))
     if t in ("حذف پین", "آنپین"):
@@ -760,6 +824,176 @@ def parse_game_command(text):
     if not isinstance(text, str):
         return (False, None)
     return (True, "ttt") if text.strip() == "دوز" else (False, None)
+
+
+# ---- Edit 53: currency (Chand widget cards) ----
+# Ali's selectable panel currencies, in his order. Feed keys are
+# tgju ajax.json `current` rows; prices there are RIAL — تومان is
+# rial/10 (live-verified 2026-12-14: price_dollar_rl 2,852,000
+# rial = 285,200 تومان, crypto-tether-irr 2,916,940 rial =
+# 291,694 تومان, sekee 2,486,850,000 rial = 248,685,000 تومان).
+# Edit 52 printed the rial number as تومان (10x too big — Ali's
+# «هزارتا صفر بیخود» complaint).
+CURRENCIES = (
+    # key, fa label, widget name, widget code, tgju feed key
+    ("usd", "دلار", "US Dollar", "USD", "price_dollar_rl"),
+    ("eur", "یورو", "Euro", "EUR", "price_eur"),
+    ("usdt", "تتر", "Tether USDT", "USDT", "crypto-tether-irr"),
+    ("coin", "سکه", "Coin", "COIN", "sekee"),
+)
+CURRENCY_KEYS = tuple(c[0] for c in CURRENCIES)
+
+
+def parse_currency_selection(raw):
+    """'usd,coin' -> ['usd', 'coin'] (Ali's order, unique, known
+    keys only). Empty/garbage -> []."""
+    picked = {p.strip() for p in str(raw or "").split(",")}
+    return [k for k in CURRENCY_KEYS if k in picked]
+
+
+def format_toman(value):
+    """285200 -> '285,200'. Widget style: comma separators, no
+    ریال, no extra zeros (Ali's exact ask)."""
+    try:
+        return f"{int(round(float(value))):,}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def format_price_card(value):
+    """The big card price: full comma form while it fits a card,
+    the widget's M-suffix for the coin (248,685,000 -> '248.685M',
+    like Chand's 55.023M)."""
+    try:
+        v = int(round(float(value)))
+    except (TypeError, ValueError):
+        return ""
+    if v >= 100_000_000:
+        return ("%.3f" % (v / 1_000_000.0)).rstrip("0").rstrip(".") + "M"
+    return f"{v:,}"
+
+
+def format_change_card(change_toman):
+    """The small change indicator: '↓525' / '↑1.129K' / '↓69K'
+    (Chand style: K suffix from 1000 up, sign becomes the arrow).
+    0/unknown -> ''."""
+    try:
+        v = int(round(float(change_toman)))
+    except (TypeError, ValueError):
+        return ""
+    if v == 0:
+        return ""
+    arrow = "↓" if v < 0 else "↑"
+    a = abs(v)
+    if a >= 1000:
+        s = ("%.3f" % (a / 1000.0)).rstrip("0").rstrip(".") + "K"
+    else:
+        s = str(a)
+    return arrow + s
+
+
+def parse_currency_feed(current):
+    """tgju `current` dict -> {key: {'price': تومان int,
+    'change': تومان int (signed), 'dir': 'low'|'high'|''}} for
+    the four panel currencies + gold (نرخ ارز text keeps طلا).
+    Missing/garbage rows are simply absent — never invented."""
+    out = {}
+    if not isinstance(current, dict):
+        return out
+    rows = [(c[0], c[4]) for c in CURRENCIES] + [("gold", "geram18")]
+    for key, feed_key in rows:
+        row = current.get(feed_key) or {}
+        try:
+            price_rial = float(str(row.get("p") or "")
+                               .replace(",", "").strip())
+        except (TypeError, ValueError):
+            continue
+        if price_rial <= 0:
+            continue
+        try:
+            change_rial = float(str(row.get("d") or "0")
+                                .replace(",", "").strip())
+        except (TypeError, ValueError):
+            change_rial = 0.0
+        direction = str(row.get("dt") or "").strip().lower()
+        # tgju: d is the unsigned move; the SIGN is dp (percent) —
+        # live check 2026-12-14: dt='low' on every row while dp
+        # was positive (price near the day low, still up on the
+        # day), so dt alone would flip every arrow wrong.
+        try:
+            dp = float(row.get("dp"))
+        except (TypeError, ValueError):
+            dp = None
+        if dp is not None:
+            signed = -abs(change_rial) if dp < 0 else abs(change_rial)
+        else:
+            signed = -abs(change_rial) if direction == "low" \
+                else abs(change_rial)
+        out[key] = {
+            "price": int(round(price_rial / 10.0)),
+            "change": int(round(signed / 10.0)),
+            "dir": direction,
+        }
+    return out
+
+
+# ---- Edit 53: forced-join button/timer matching ----
+# The Morphin example (Ali's screenshots): channels live ONLY in
+# URL buttons; the confirm callback reads «تایید عضویت | دانلود ✅»
+# while the text says «عضوم شدم رو بزن». Match broadly.
+_CONFIRM_BUTTON_WORDS = (
+    "تایید عضویت", "تأیید عضویت", "عضوم شدم", "عضو شدم",
+    "جوین شدم", "بررسی عضویت", "چک عضویت", "دانلود", "joined",
+    "i joined", "check membership", "verify",
+)
+_REACTION_BUTTON_WORDS = (
+    "ری اکشن زدم", "ری‌اکشن زدم", "بازدید کردم", "ویو زدم",
+    "انجام شد", "done",
+)
+
+
+def _button_text_norm(text):
+    return " ".join(str(text or "").replace("‌", " ").split()).lower()
+
+
+def is_confirm_button(text):
+    """A forced-join confirm callback button label?"""
+    t = _button_text_norm(text)
+    return any(w in t for w in _CONFIRM_BUTTON_WORDS)
+
+
+def is_reaction_button(text):
+    t = _button_text_norm(text)
+    return any(w in t for w in _REACTION_BUTTON_WORDS)
+
+
+def parse_timer_seconds(text):
+    """The album timer message: «مدیای ارسال شده پس از [30] ثانیه
+    حذف خواهد شد» -> 30. Bracketed or bare 'N ثانیه'; Persian
+    digits fine. None when no timer is stated."""
+    if not isinstance(text, str):
+        return None
+    t = text.translate(_PANEL_DIGITS)
+    m = re.search(r"\[\s*(\d{1,4})\s*\]\s*ثانیه", t)
+    if not m:
+        m = re.search(r"پس از\s*(\d{1,4})\s*ثانیه", t)
+    if not m:
+        return None
+    n = int(m.group(1))
+    return n if 0 < n <= 3600 else None
+
+
+def valid_session_string(raw):
+    """Telethon StringSession shape check (the ورود با سشن paste):
+    version char '1' + base64url payload, plausible length. This
+    is a FORMAT gate only — the self still validates by actually
+    connecting before anything is stored as the session."""
+    if not isinstance(raw, str):
+        return False
+    s = raw.strip()
+    if not (100 <= len(s) <= 2000) or not s.startswith("1"):
+        return False
+    return re.fullmatch(r"1[A-Za-z0-9_\-=]+", s) is not None
 
 
 # ---- Edit 50: clock font selection (پروفایل font pickers) ----

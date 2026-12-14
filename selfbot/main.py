@@ -43,6 +43,7 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -79,16 +80,25 @@ from util import (  # noqa: E402
     CHAT_FORMAT_COMMANDS,
     CLOCK_FONTS,
     clock_font_label,
+    CURRENCIES,
+    CURRENCY_KEYS,
     DELETE_MAX,
     find_media_link,
     font_index_for_minute,
+    format_change_card,
+    format_price_card,
+    format_toman,
     FUN_BEST,
     FUN_COMMANDS,
     FUN_EMOJIS,
     format_file_size,
+    GROUP_GUARD_COMMANDS,
+    GROUP_GUARD_KEYS,
+    is_confirm_button,
     is_guide_command,
     is_panel_command,
     is_ping_command,
+    is_reaction_button,
     is_shorts_url,
     MANAGER_COMMANDS,
     normalize_phone,
@@ -98,6 +108,8 @@ from util import (  # noqa: E402
     parse_chat_command,
     parse_clock_command,
     parse_command,
+    parse_currency_feed,
+    parse_currency_selection,
     parse_delete_helper_command,
     parse_download_command,
     parse_downloader_command,
@@ -117,8 +129,10 @@ from util import (  # noqa: E402
     parse_save_command,
     parse_set_helper_command,
     parse_spam_command,
+    parse_timer_seconds,
     parse_update_command,
     parse_video_link_command,
+    presence_exclusivity,
     PRESENCE_COMMANDS,
     resolve_short_media_link,
     resolve_uptime_start,
@@ -133,6 +147,7 @@ from util import (  # noqa: E402
     tehran_weekday_date_fa,
     tehran_weekday_fa,
     to_persian_digits,
+    valid_session_string,
     VIDEO_LINK_MAX_BYTES,
 )
 
@@ -150,6 +165,8 @@ from telethon.errors import (  # noqa: E402
 from telethon.sessions import StringSession  # noqa: E402
 from telethon.tl.functions import PingRequest  # noqa: E402
 from telethon.tl.functions.account import (  # noqa: E402
+    GetPrivacyRequest,
+    SetPrivacyRequest,
     UpdateProfileRequest,
     UpdateStatusRequest,
 )
@@ -172,6 +189,15 @@ from telethon.tl.types import (  # noqa: E402
     ChatBannedRights,
     DocumentAttributeAnimated,
     DocumentAttributeSticker,
+    InputPrivacyKeyStatusTimestamp,
+    InputPrivacyValueAllowAll,
+    InputPrivacyValueAllowContacts,
+    InputPrivacyValueAllowPremium,
+    InputPrivacyValueAllowUsers,
+    InputPrivacyValueDisallowAll,
+    InputPrivacyValueDisallowContacts,
+    InputPrivacyValueDisallowUsers,
+    InputUser,
     InputMediaDice,
     InputStickerSetEmpty,
     SendMessageGamePlayAction,
@@ -599,6 +625,63 @@ def recent_is_on(path=None):
     return get_state("recent_on", "0", path) == "1"
 
 
+def recent_group_is_on(path=None):
+    """Edit 53 — ریسنت گروه (deleted group messages), default OFF."""
+    return get_state("recent_group_on", "0", path) == "1"
+
+
+def recent_channel_is_on(path=None):
+    """Edit 53 — ریسنت چنل (deleted channel posts), default OFF."""
+    return get_state("recent_channel_on", "0", path) == "1"
+
+
+def msg_edit_is_on(path=None):
+    """Edit 53 — ادیت پیام: DEFAULT ON (the Edit 52 behaviour:
+    send, then quickly edit into the formatted form). Off =
+    delete the original and resend formatted."""
+    return get_state("msg_edit", "1", path) == "1"
+
+
+def panel_currencies(path=None):
+    """Edit 53 — the ticked قیمت ارز currencies for the photo
+    panel box (دلار/یورو/تتر/سکه), Ali's order. [] = no box."""
+    return parse_currency_selection(
+        get_state("panel_currencies", "", path))
+
+
+def group_guards(chat_id, path=None):
+    """Edit 53 — per-group دستورات گروه guard state:
+    {'guard_link': bool, ..., 'words': [..]} for ONE group."""
+    try:
+        data = json.loads(get_state("group_guards", "", path)
+                          or "{}")
+    except Exception:
+        data = {}
+    row = data.get(str(int(chat_id))) or {}
+    out = {k: bool(row.get(k)) for k in GROUP_GUARD_KEYS}
+    out["words"] = [str(w) for w in (row.get("words") or [])
+                    if str(w).strip()]
+    return out
+
+
+def group_guards_save(chat_id, row, path=None):
+    try:
+        data = json.loads(get_state("group_guards", "", path)
+                          or "{}")
+    except Exception:
+        data = {}
+    clean = {k: bool(row.get(k)) for k in GROUP_GUARD_KEYS}
+    clean["words"] = [str(w) for w in (row.get("words") or [])
+                      if str(w).strip()]
+    if any(clean[k] for k in GROUP_GUARD_KEYS) or clean["words"]:
+        data[str(int(chat_id))] = clean
+    else:
+        data.pop(str(int(chat_id)), None)
+    set_state("group_guards", json.dumps(data, ensure_ascii=False),
+              path=path)
+    return clean
+
+
 def downloader_is_on(path=None):
     return get_state("downloader_on", "0", path) == "1"
 
@@ -748,6 +831,8 @@ def counter_state_save(counter, path=None):
         "count": int(counter.get("count") or 0),
         "msg_id": int(counter.get("msg_id") or 0),
         "via_helper": bool(counter.get("via_helper")),
+        "inline_message_id": str(
+            counter.get("inline_message_id") or ""),
     }), path=path)
 
 
@@ -775,6 +860,7 @@ def counter_state_load(path=None):
         "count": int(data.get("count") or 0),
         "msg_id": int(data.get("msg_id") or 0),
         "via_helper": bool(data.get("via_helper")),
+        "inline_message_id": str(data.get("inline_message_id") or ""),
     }
 
 
@@ -875,22 +961,33 @@ def ensure_recent_table(path=None):
             c.execute("ALTER TABLE selfbot_recent ADD COLUMN is_ttl INTEGER DEFAULT 0")
         except Exception:
             pass
+        # Edit 53 — ریسنت گروه/چنل: which kind of chat + its title
+        # (old rows: '' = PV, the only kind cached before).
+        for col in ("chat_kind TEXT DEFAULT ''",
+                    "chat_title TEXT DEFAULT ''"):
+            try:
+                c.execute("ALTER TABLE selfbot_recent ADD COLUMN "
+                          + col)
+            except Exception:
+                pass
 
 
 def cache_message(chat_id, msg_id, sender_id, sender_name, sender_username,
-                  date, text, media_type, media_path, is_ttl=False, path=None):
+                  date, text, media_type, media_path, is_ttl=False, path=None,
+                  chat_kind="", chat_title=""):
     try:
         ensure_recent_table(path)
         with db(path) as c:
             c.execute(
                 "INSERT OR REPLACE INTO selfbot_recent "
                 "(chat_id, msg_id, sender_id, sender_name, sender_username, "
-                "date, text, media_type, media_path, is_ttl) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "date, text, media_type, media_path, is_ttl, chat_kind, "
+                "chat_title) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(chat_id), int(msg_id), int(sender_id or 0),
                  sender_name or "", sender_username or "", int(date or 0),
                  text or "", media_type or "", media_path or "",
-                 1 if is_ttl else 0),
+                 1 if is_ttl else 0, chat_kind or "", chat_title or ""),
             )
     except Exception as e:
         log("recent cache failed:", e)
@@ -946,6 +1043,28 @@ def get_cached_any(msg_id, path=None):
             return dict(r) if r else None
     except Exception as e:
         log("recent any-read failed:", e)
+        return None
+
+
+def get_cached_private(msg_id, path=None):
+    """Edit 53 — the ONLY safe fallback for a peer-less delete
+    event (updateDeleteMessages = private chats): rows from
+    PRIVATE chats (chat_id > 0) with this message id, newest
+    first. The old any-chat fallback matched group/channel
+    deletes against cached PV rows with a colliding id and
+    "recovered" old PV messages nobody deleted — the flood Ali
+    reported."""
+    try:
+        ensure_recent_table(path)
+        with db(path) as c:
+            r = c.execute(
+                "SELECT * FROM selfbot_recent WHERE msg_id = ? "
+                "AND chat_id > 0 ORDER BY date DESC LIMIT 1",
+                (int(msg_id),),
+            ).fetchone()
+            return dict(r) if r else None
+    except Exception as e:
+        log("recent private-read failed:", e)
         return None
 
 
@@ -1743,8 +1862,11 @@ def panel_running_keyboard():
     return [[_panel_button("استپ اسپم", "hs:stop", "danger")]]
 
 
-def _ttt_keyboard(game, chat_id, msg_id):
-    """دوز board: 9 UNSTYLED glass buttons (Ali's spec), 3x3."""
+def _ttt_keyboard(game, token):
+    """دوز board: 9 UNSTYLED glass buttons (Ali's spec), 3x3.
+    Edit 53 — callback data carries the game TOKEN (the board is
+    an inline message now; its chat/msg ids are not known when
+    the keyboard is built and an inline callback carries none)."""
     labels = game.board_labels()
     rows = []
     for r in range(3):
@@ -1753,31 +1875,43 @@ def _ttt_keyboard(game, chat_id, msg_id):
             i = r * 3 + c
             row.append({
                 "text": labels[i],
-                "callback_data": "hg:move:%d:%d:%d"
-                                 % (chat_id, msg_id, i)})
+                "callback_data": "hg:move:%s:%d" % (token, i)})
         rows.append(row)
     return rows
 
 
 def _cleanup_result_page(scan):
-    """پاکسازی چنل results: bold counts in Ali's order, then one
+    """پاکسازی اکانت results (Edit 53 census): exact counts in
+    Ali's order — display counts are the full census (protected
+    included), button counts are deletable only — then one
     cleanup button per category (style by count: >100 danger,
-    else success) + «پاکسازی کامل» with the TOTAL last."""
+    else success) + «پاکسازی کامل» with the deletable TOTAL
+    last. The بات ها row is the aggregate of its two halves."""
     import cleanup52
-    categories = (scan or {}).get("categories") or {}
-    lines = ["<b>🧹 پاکسازی چنل — نتیجه شناسایی:</b>", ""]
+    scan = scan or {}
+    categories = scan.get("categories") or {}
+    counts = scan.get("counts") or {}
+    deletable = scan.get("deletable_counts") or {}
+    lines = ["<b>🧹 پاکسازی اکانت — نتیجه شناسایی:</b>", ""]
     keyboard = []
     for key, label in cleanup52.CATEGORIES:
-        count = len(categories.get(key) or [])
+        count = int(counts.get(key)
+                    or len(categories.get(key) or []))
+        del_count = int(deletable.get(key)
+                        or len(categories.get(key) or []))
         lines.append("• %s: <b>%d</b>" % (label, count))
         keyboard.append([{
-            "text": cleanup52.cleanup_button_label(key, count),
+            "text": cleanup52.cleanup_button_label(key, del_count),
             "callback_data": "hcl:run:" + key,
-            "style": "danger" if count > 100 else "success"}])
-    total = int((scan or {}).get("total") or 0)
-    protected = len((scan or {}).get("protected") or [])
-    if protected:
+            "style": "danger" if del_count > 100 else "success"}])
+    total = int(scan.get("total") or 0)
+    census = int(scan.get("census_total") or 0)
+    if census:
         lines.append("")
+        lines.append("📊 کل چت‌ها: <b>%d</b> — دقیق شمرده شد"
+                     % census)
+    protected = len(scan.get("protected") or [])
+    if protected:
         lines.append("🔒 %d چت محافظت‌شده (مالک/ادمین/هلپر/ترور) "
                      "دست نمی‌خوره" % protected)
     keyboard.append([{
@@ -2224,7 +2358,7 @@ def subscription_box_value(uid, row, now=None):
 
 def compose_panel_image(photo_path, name, out_path, ts=None,
                         sub_value=None, user_id=None, self_on=True,
-                        bio=None):
+                        bio=None, currencies=None, specs=None):
     """Compose the Edit 46 panel photo (1672x941 JPEG) from
     panel_bg.png: profile circle + green online dot in the middle,
     name + «id: N» + «آنلاین»/«آفلاین» under it, Tehran time +
@@ -2246,7 +2380,14 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             return None
         bg = Image.open(PANEL_BG_PATH).convert("RGB")
         width, height = bg.size
-        name = _panel_name_clean(name)
+        # Edit 53 — emoji in the name render in COLOR from the
+        # Twemoji atlas (same tokenizer as the bio); «سلف اتکر»
+        # only when the name has nothing drawable at all.
+        name_tokens = [t for t in _panel_bio_tokens(name or "")
+                       if t[1] != "emoji" or _emoji_cells(t[0])]
+        if not name_tokens:
+            name_tokens = [("سلف اتکر", "main")]
+        name = "".join(t for t, _k in name_tokens)
         img = bg.convert("RGBA")
         cx = width // 2
         # Profile circle over the eclipse (the glow becomes its
@@ -2295,18 +2436,36 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                  cx + diameter // 2, cy + diameter // 2],
                 fill=(96, 44, 180, 255))
             letter = (name or "").strip()[:1] or "?"
+            if name_tokens and name_tokens[0][1] == "emoji":
+                # Edit 53 — emoji-only name: the emoji itself is
+                # the placeholder portrait.
+                data = _emoji_atlas()
+                cells = _emoji_cells(name_tokens[0][0])
+                if data and cells:
+                    atlas, cell, cols, _map = data
+                    idx = cells[0]
+                    glyph = atlas.crop((
+                        (idx % cols) * cell, (idx // cols) * cell,
+                        (idx % cols) * cell + cell,
+                        (idx // cols) * cell + cell)).resize(
+                        (150, 150), Image.LANCZOS)
+                    img.paste(glyph, (cx - 75, cy - 75), glyph)
+                    draw = ImageDraw.Draw(img, "RGBA")
+                    letter = ""
             # Edit 50 — the placeholder letter uses ITS font too
             # (a styled «𝙰» in Vazirmatn would tofu).
-            _lkind = _panel_char_kind(letter) or "main"
+            _lkind = (_panel_char_kind(letter) if letter
+                      else None) or "main"
             _lpath = (PANEL_FONT_CLOCK if _lkind == "clock"
                       else PANEL_FONT_FULLWIDTH if _lkind == "full"
                       else PANEL_FONT_STYLED if _lkind == "styled"
                       else PANEL_FONT_900)
-            draw.text(
+            if letter:
+                draw.text(
                 (cx, cy), letter.upper() if _lkind == "main" else letter,
-                font=ImageFont.truetype(_lpath, 136),
-                fill=(255, 255, 255), anchor="mm",
-                direction="rtl", language="fa")
+                    font=ImageFont.truetype(_lpath, 136),
+                    fill=(255, 255, 255), anchor="mm",
+                    direction="rtl", language="fa")
         # Vivid purple neon ring (Edit 48): a wide soft outer line
         # under a bright core line.
         for _off, _col, _w in ((10, (150, 0, 255, 160), 9),
@@ -2347,7 +2506,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         # digits), laid out right-to-left: the first logical run
         # is the rightmost. The clock time is part of the name
         # exactly as Telegram shows it — never stripped, never tofu.
-        runs = _panel_name_runs(name)
+        runs = [(t, k) for t, k in name_tokens]
 
         def _run_font(kind, size):
             path = (PANEL_FONT_CLOCK if kind == "clock"
@@ -2358,6 +2517,8 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
 
         def _runs_width(size):
             return sum(
+                len(_emoji_cells(t)) * (size + 8)
+                if k == "emoji" else
                 draw.textlength(t, font=_run_font(k, size),
                                 direction="rtl", language="fa")
                 for t, k in runs)
@@ -2381,9 +2542,43 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 segments.append((ar, [(text, kind)]))
 
         def _seg_width(seg, size):
-            return sum(draw.textlength(t, font=_run_font(k, size),
-                                       direction="rtl", language="fa")
-                       for t, k in seg[1])
+            return sum(
+                len(_emoji_cells(t)) * (size + 8)
+                if k == "emoji" else
+                draw.textlength(t, font=_run_font(k, size),
+                                direction="rtl", language="fa")
+                for t, k in seg[1])
+
+        def _draw_name_run(x, text, kind, size, rtl):
+            if kind == "emoji":
+                data = _emoji_atlas()
+                px = size + 8
+                rx = x - px if rtl else x
+                if data:
+                    atlas, cell, cols, _map = data
+                    for idx in _emoji_cells(text):
+                        glyph = atlas.crop((
+                            (idx % cols) * cell,
+                            (idx // cols) * cell,
+                            (idx % cols) * cell + cell,
+                            (idx // cols) * cell + cell)).resize(
+                            (px, px), Image.LANCZOS)
+                        img.paste(
+                            glyph,
+                            (int(rx), int(name_y - px // 2)), glyph)
+                        rx += px
+                return len(_emoji_cells(text)) * px
+            font = _run_font(kind, size)
+            w = draw.textlength(text, font=font, direction="rtl",
+                                language="fa")
+            draw.text(
+                (x, name_y), text, font=font,
+                fill=(255, 255, 255),
+                anchor="rm" if rtl else "lm",
+                direction="rtl" if rtl else "ltr",
+                language="fa" if rtl else "en",
+                stroke_width=2, stroke_fill=(5, 2, 12, 255))
+            return w
 
         total_w = _runs_width(name_size)
         rtl_layout = bool(segments) and segments[0][0]
@@ -2395,36 +2590,17 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 # Latin/digit segment, right-to-left for Persian.
                 rx = x - sw if not seg[0] else x
                 for text, kind in seg[1]:
-                    font = _run_font(kind, name_size)
-                    w = draw.textlength(text, font=font,
-                                        direction="rtl", language="fa")
                     if seg[0]:
-                        draw.text(
-                            (rx, name_y), text, font=font,
-                            fill=(255, 255, 255), anchor="rm",
-                            direction="rtl", language="fa",
-                            stroke_width=2, stroke_fill=(5, 2, 12, 255))
-                        rx -= w
+                        rx -= _draw_name_run(rx, text, kind,
+                                             name_size, True)
                     else:
-                        draw.text(
-                            (rx, name_y), text, font=font,
-                            fill=(255, 255, 255), anchor="lm",
-                            direction="ltr", language="en",
-                            stroke_width=2, stroke_fill=(5, 2, 12, 255))
-                        rx += w
+                        rx += _draw_name_run(rx, text, kind,
+                                             name_size, False)
                 x -= sw
         else:
             x = cx - total_w / 2.0
             for text, kind in runs:
-                font = _run_font(kind, name_size)
-                w = draw.textlength(text, font=font,
-                                    direction="rtl", language="fa")
-                draw.text(
-                    (x, name_y), text, font=font,
-                    fill=(255, 255, 255), anchor="lm",
-                    direction="ltr", language="en",
-                    stroke_width=2, stroke_fill=(5, 2, 12, 255))
-                x += w
+                x += _draw_name_run(x, text, kind, name_size, False)
         # Edit 48 — «id: N» very small + gray under the name, then
         # آنلاین (green neon) / آفلاین (dark gray, neon) under that.
         status_y = name_y + 68
@@ -2648,6 +2824,179 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 (box_x + box_w - pad_x, box_y + pad_y + 46), label,
                 font=label_font, fill=(232, 190, 255), anchor="ra",
                 direction="rtl", language="fa")
+        # Edit 53 — قیمت ارز box: Chand-widget mini-cards in
+        # purple neon, centered in the left column. Its TOP EDGE
+        # aligns exactly with the مشخصات box top edge (Ali:
+        # هم‌تراز — centering each box on cy by its own height
+        # left the currency grid looking higher). Specs box_h =
+        # 58 + 44*rows + 14, top = cy - box_h//2; currency-only
+        # uses the standard 5-row specs top (346).
+        # 1 card, 2 side by side, 3-4 = 2x2.
+        if currencies:
+            cards = list(currencies)[:4]
+            col_x, col_w = 44, 408
+            if len(cards) == 1:
+                card_w, card_h, cols = 360, 142, 1
+            elif len(cards) == 2:
+                card_w, card_h, cols = 198, 142, 2
+            else:
+                card_w, card_h, cols = 198, 134, 2
+            gap = 12
+            grid_rows = (len(cards) + cols - 1) // cols
+            grid_h = grid_rows * card_h + (grid_rows - 1) * gap
+            _specs_rows = min(len(specs), 6) if specs else 5
+            top_y = cy - (58 + 44 * _specs_rows + 14) // 2
+            grid_w = cols * card_w + (cols - 1) * gap
+            start_x = col_x + (col_w - grid_w) // 2
+            flag_emoji = {"usd": "🇺🇸", "eur": "🇪🇺"}
+            for i, card in enumerate(cards):
+                gx = start_x + (i % cols) * (card_w + gap)
+                gy = top_y + (i // cols) * (card_h + gap)
+                draw.rounded_rectangle(
+                    [gx - 3, gy - 3, gx + card_w + 3,
+                     gy + card_h + 3],
+                    radius=24, outline=(150, 0, 255, 130), width=5)
+                draw.rounded_rectangle(
+                    [gx, gy, gx + card_w, gy + card_h],
+                    radius=22, fill=(14, 7, 28, 175),
+                    outline=(205, 110, 255, 255), width=3)
+                # Icon circle top-left.
+                ix, iy, ir = gx + 34, gy + 34, 22
+                key = card.get("key") or ""
+                if key in flag_emoji:
+                    data = _emoji_atlas()
+                    cells = _emoji_cells(flag_emoji[key])
+                    if data and cells:
+                        atlas, cell, acols, _map = data
+                        idx = cells[0]
+                        glyph = atlas.crop((
+                            (idx % acols) * cell,
+                            (idx // acols) * cell,
+                            (idx % acols) * cell + cell,
+                            (idx // acols) * cell + cell)).resize(
+                            (ir * 2, ir * 2), Image.LANCZOS)
+                        mask = Image.new("L", (ir * 2, ir * 2), 0)
+                        ImageDraw.Draw(mask).ellipse(
+                            [0, 0, ir * 2, ir * 2], fill=255)
+                        img.paste(glyph, (ix - ir, iy - ir), mask)
+                        draw = ImageDraw.Draw(img, "RGBA")
+                    draw.ellipse([ix - ir, iy - ir, ix + ir, iy + ir],
+                                 outline=(235, 190, 255, 255),
+                                 width=2)
+                elif key == "usdt":
+                    draw.ellipse([ix - ir, iy - ir, ix + ir, iy + ir],
+                                 fill=(38, 161, 123, 255),
+                                 outline=(160, 255, 220, 255),
+                                 width=2)
+                    # ₮ is not in Vazirmatn — draw the Tether T
+                    # with its bar by hand.
+                    draw.text((ix, iy + 3), "T",
+                              font=ImageFont.truetype(
+                                  PANEL_FONT_900, 32),
+                              fill=(255, 255, 255), anchor="mm")
+                    draw.line([ix - 11, iy - 8, ix + 11, iy - 8],
+                              fill=(255, 255, 255), width=4)
+                else:  # coin
+                    draw.ellipse([ix - ir, iy - ir, ix + ir, iy + ir],
+                                 fill=(212, 160, 32, 255),
+                                 outline=(255, 230, 150, 255),
+                                 width=2)
+                    draw.ellipse(
+                        [ix - ir + 6, iy - ir + 6, ix + ir - 6,
+                         iy + ir - 6],
+                        outline=(255, 240, 190, 255), width=2)
+                    draw.text((ix, iy), "سکه",
+                              font=ImageFont.truetype(
+                                  PANEL_FONT_900, 17),
+                              fill=(90, 60, 0), anchor="mm",
+                              direction="rtl", language="fa")
+                # Name + code top-right (English, like Chand).
+                draw.text(
+                    (gx + card_w - 16, gy + 14),
+                    card.get("en") or "",
+                    font=ImageFont.truetype(
+                        PANEL_FONT_900,
+                        21 if len(card.get("en") or "") <= 9 else 18),
+                    fill=(255, 255, 255), anchor="ra",
+                    direction="ltr", language="en")
+                draw.text(
+                    (gx + card_w - 16, gy + 40),
+                    card.get("code") or "",
+                    font=ImageFont.truetype(PANEL_FONT_700, 17),
+                    fill=(170, 165, 185), anchor="ra",
+                    direction="ltr", language="en")
+                # Change (green down / red up) + big price.
+                change = card.get("change")
+                if change:
+                    down = change < 0
+                    col = ((0, 230, 140) if down
+                           else (255, 90, 110))
+                    # Arrow drawn by hand (↓/↑ not in Vazirmatn).
+                    ax, ay = gx + 16, gy + 64
+                    if down:
+                        draw.polygon(
+                            [(ax, ay), (ax + 13, ay),
+                             (ax + 6, ay + 11)], fill=col)
+                    else:
+                        draw.polygon(
+                            [(ax, ay + 11), (ax + 13, ay + 11),
+                             (ax + 6, ay)], fill=col)
+                    draw.text(
+                        (ax + 18, ay - 3),
+                        format_change_card(change),
+                        font=ImageFont.truetype(PANEL_FONT_700, 19),
+                        fill=col, anchor="la", direction="ltr",
+                        language="en")
+                price = format_price_card(card.get("price"))
+                psize = 30
+                while psize > 20 and draw.textlength(
+                        price,
+                        font=ImageFont.truetype(PANEL_FONT_900,
+                                                psize),
+                        direction="ltr", language="en") \
+                        > card_w - 28:
+                    psize -= 2
+                draw.text(
+                    (gx + 16, gy + card_h - 14), price,
+                    font=ImageFont.truetype(PANEL_FONT_900, psize),
+                    fill=(255, 255, 255), anchor="ld",
+                    direction="ltr", language="en")
+        # Edit 53 — مشخصات box: centered in the right column,
+        # vertically centered on the profile circle (Ali: aligned
+        # with the profile, not up by the clock/calendar),
+        # purple neon rows.
+        if specs:
+            rows = list(specs)[:6]
+            box_w = 408
+            box_x = width - 44 - box_w
+            row_h = 44
+            box_h = 58 + row_h * len(rows) + 14
+            box_y = cy - box_h // 2
+            draw.rounded_rectangle(
+                [box_x - 3, box_y - 3, box_x + box_w + 3,
+                 box_y + box_h + 3],
+                radius=24, outline=(150, 0, 255, 140), width=5)
+            draw.rounded_rectangle(
+                [box_x, box_y, box_x + box_w, box_y + box_h],
+                radius=22, fill=(12, 6, 24, 170),
+                outline=(205, 110, 255, 255), width=3)
+            draw.text(
+                (box_x + box_w // 2, box_y + 30), "مشخصات",
+                font=ImageFont.truetype(PANEL_FONT_900, 30),
+                fill=(232, 190, 255), anchor="mm",
+                direction="rtl", language="fa")
+            for i, (label, value) in enumerate(rows):
+                ry = box_y + 58 + i * row_h + row_h // 2
+                draw.text(
+                    (box_x + box_w - 24, ry), str(label),
+                    font=ImageFont.truetype(PANEL_FONT_700, 25),
+                    fill=(220, 200, 245), anchor="rm",
+                    direction="rtl", language="fa")
+                draw.text(
+                    (box_x + 24, ry), str(value),
+                    font=ImageFont.truetype(PANEL_FONT_900, 25),
+                    fill=(255, 255, 255), anchor="lm",
+                    direction="rtl", language="fa")
         img.convert("RGB").save(out_path, "JPEG", quality=90)
         return out_path
     except Exception as e:
@@ -3795,8 +4144,17 @@ def ensure_selfbot_schema(path=None):
             "phone_code_hash TEXT DEFAULT '', code TEXT DEFAULT '', "
             "password TEXT DEFAULT '', state TEXT DEFAULT 'idle', "
             "error TEXT DEFAULT '', updated_at INTEGER DEFAULT 0, "
-            "api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '')"
+            "api_id TEXT DEFAULT '', api_hash TEXT DEFAULT '', "
+            "session_string TEXT DEFAULT '')"
         )
+        # Edit 53 — ورود با سشن: the pasted session string waits
+        # here (server-side only) until poll_login consumes and
+        # clears it. Old DBs get the column by ALTER.
+        try:
+            c.execute("ALTER TABLE self_login ADD COLUMN "
+                      "session_string TEXT DEFAULT ''")
+        except Exception:
+            pass
         c.execute(
             "CREATE TABLE IF NOT EXISTS selfbot_status"
             "(id INTEGER PRIMARY KEY, last_beat INTEGER)"
@@ -4114,15 +4472,18 @@ def video_link_bar(pct):
     return "█" * filled + "░" * (10 - filled)
 
 
-def fetch_currency_text(now=None, urlopen=None):
-    """نرخ ارز (Edit 52): USD/EUR/18k gold/coin from tgju's public
-    ajax feed, cached 10 minutes in state. Clean Persian text;
-    a fetch failure says so instead of inventing numbers."""
+def fetch_currency_data(now=None, urlopen=None):
+    """Edit 53 — structured currency prices (تومان) from tgju's
+    public ajax feed, cached 10 minutes in state:
+    {key: {'price': int, 'change': int, 'dir': str}} for
+    usd/eur/usdt/coin/gold. {} on failure — never invented.
+    Prices in the feed are RIAL; parse_currency_feed converts
+    (Edit 52 printed rial as تومان, 10x too big)."""
     now = int(time.time()) if now is None else int(now)
     try:
         cached = json.loads(get_state("currency_cache", "") or "{}")
-        if cached.get("text") and now - int(cached.get("ts") or 0) < 600:
-            return cached["text"]
+        if cached.get("data") and now - int(cached.get("ts") or 0) < 600:
+            return cached["data"]
     except Exception:
         pass
     opener = urlopen or urllib.request.urlopen
@@ -4132,37 +4493,43 @@ def fetch_currency_text(now=None, urlopen=None):
             headers={"User-Agent": "Mozilla/5.0"})
         with opener(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
-        current = data.get("current") or {}
-
-        def price(key):
-            row = current.get(key) or {}
-            raw = str(row.get("p") or "").replace(",", "").strip()
-            return int(float(raw)) if raw else None
-
-        rows = [
-            ("💵 دلار", price("price_dollar_rl")),
-            ("💶 یورو", price("price_eur")),
-            ("🥇 طلای ۱۸ عیار (گرم)", price("geram18")),
-            ("🪙 سکه امامی", price("sekee")),
-        ]
-        lines = ["<b>💱 نرخ ارز:</b>", ""]
-        for label, value in rows:
-            if value:
-                lines.append("%s: <b>%s</b> تومان"
-                             % (label, f"{value:,}"))
-        if len(lines) == 2:
+        parsed = parse_currency_feed(data.get("current") or {})
+        if not parsed:
             raise ValueError("no prices in feed")
-        lines.append("")
-        lines.append("🕐 " + tehran_stamp(now))
-        text = "\n".join(lines)
         set_state("currency_cache",
-                  json.dumps({"ts": now, "text": text},
+                  json.dumps({"ts": now, "data": parsed},
                              ensure_ascii=False))
-        return text
+        return parsed
     except Exception as e:
         log("currency fetch failed:", e)
+        return {}
+
+
+def fetch_currency_text(now=None, urlopen=None):
+    """نرخ ارز: دلار/یورو/تتر/طلای ۱۸/سکه in تومان with comma
+    separators (285,200 — Ali's exact format, no ریال, no extra
+    zeros). A fetch failure says so instead of inventing."""
+    now = int(time.time()) if now is None else int(now)
+    data = fetch_currency_data(now=now, urlopen=urlopen)
+    rows = [
+        ("💵 دلار", "usd"),
+        ("💶 یورو", "eur"),
+        ("💲 تتر", "usdt"),
+        ("🥇 طلای ۱۸ عیار (گرم)", "gold"),
+        ("🪙 سکه امامی", "coin"),
+    ]
+    lines = ["<b>💱 نرخ ارز:</b>", ""]
+    for label, key in rows:
+        row = data.get(key) or {}
+        if row.get("price"):
+            lines.append("%s: <b>%s</b> تومان"
+                         % (label, format_toman(row["price"])))
+    if len(lines) == 2:
         return ("<b>💱 نرخ ارز:</b>\n\n"
                 "الان نتونستم نرخ‌ها رو بگیرم — چند دقیقه دیگه دوباره تلاش کن.")
+    lines.append("")
+    lines.append("🕐 " + tehran_stamp(now))
+    return "\n".join(lines)
 
 
 def _duration_fa(seconds):
@@ -4227,6 +4594,10 @@ def _extract_channel_links(msg):
             continue
         name = m.group(1)
         if name.lower() == bot or name.lower().endswith("bot"):
+            continue
+        if name.lower() in ("proxy", "socks", "addstickers",
+                            "addtheme", "share", "iv", "joinchat",
+                            "setlanguage", "bg", "boost"):
             continue
         if name not in channels:
             channels.append(name)
@@ -4382,7 +4753,8 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور بیستم =</b> <code>ست هلپر</code> <b>[توکن]</b> <b>/</b> <code>ست هلپر حذف</code>\n"
     + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل به لینک</code>\n"
     + SEP + "\n<b>متفرقه =</b> <code>نرخ ارز</code> <b>/</b> <code>پروکسی</code> <b>/</b> <code>دوز</code>\n"
-    + "<b>اتو کلیکر =</b> <code>شناسایی جوین اجباری</code>\n"
+    + "<b>شناسایی جوین اجباری =</b> <code>شناسایی جوین اجباری</code>\n"
+    + "<b>ریسنت گروه/چنل =</b> <code>ریسنت گروه روشن</code> <b>/</b> <code>ریسنت چنل روشن</code>\n"
 )
 
 # Edit 41 — the Edit 40 self-sent panel is GONE. Its buttons
@@ -4432,7 +4804,7 @@ GUIDE_TEXT_1 = (
     "<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت سر جاش می‌مونه.\n"
     "<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — عددهای ساعتِ بیو رو هر دقیقه با یه فونت جدید نشون می‌ده (۱۰ تا فونت).\n\n"
     "<b>۷. ریسنت</b>\n"
-    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه؛ فایل بالای ۵۰۰ مگابایت موقع رسیدن دانلود نمی‌شه.\n\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه؛ <code>ریسنت گروه روشن</code> و <code>ریسنت چنل روشن</code> برای گروه و چنل.\n\n"
     "<b>۸. دانلود</b>\n"
     "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (آهنگ با اسم و کاور حفظ می‌شه)؛ مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
     "<b>۹. اسپم</b>\n"
@@ -4467,17 +4839,17 @@ GUIDE_TEXT_2 = (
     "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (۶ ساعت می‌مونه، برای مالک اصلی ۲۴ ساعت؛ سابسکرایبر تا ۵۰۰ مگابایت، اونر بدون محدودیت).\n\n"
     "<b>متفرقه</b>\n"
     "<code>نمایش آنلاین بودن روشن</code> / <code>نمایش آفلاین بودن روشن</code> / <code>نمایش درحال تایپ روشن</code> / <code>نمایش درحال ارسال ویدیو روشن</code> / <code>نمایش درحال بازی روشن</code> — وضعیتت رو اون‌جوری نشون می‌ده (خاموشش هم با «خاموش»).\n"
-    "<code>نرخ ارز</code> — دلار، یورو، طلا و سکه. <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق توی سیو مسیج می‌نویسه (<code>چک لست سین خاموش</code> قطعش می‌کنه). <code>شمارش پیام روشن</code> / <code>شمارش پیام خاموش</code> — پیام‌های این چت رو از پیام بعدی می‌شمره.\n\n"
+    "<code>نرخ ارز</code> — دلار، یورو، تتر، طلا و سکه (تومان). <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق توی سیو مسیج می‌نویسه (<code>چک لست سین خاموش</code> قطعش می‌کنه). <code>شمارش پیام روشن</code> / <code>شمارش پیام خاموش</code> — پیام‌های این چت رو از پیام بعدی می‌شمره.\n\n"
     "<b>پروکسی</b>\n"
-    "<code>پروکسی</code> — پروکسی‌های MTProto جدید و تست‌شده رو میاره.\n\n"
-    "<b>اتو کلیکر</b>\n"
-    "<code>شناسایی جوین اجباری</code> — روی پیام/لینک ربات ریپلای کن؛ خودش استارت می‌کنه، چنل‌ها رو جوین می‌شه، «جوین شدم» رو می‌زنه و فایل رو سیو می‌کنه.\n\n"
+    "<code>پروکسی</code> — ۳۶ پروکسی MTProto جدید و تست‌شده رو میاره.\n\n"
+    "<b>شناسایی جوین اجباری</b>\n"
+    "<code>شناسایی جوین اجباری</code> — روی پیام/لینک ربات ریپلای کن؛ خودش استارت می‌کنه، چنل‌های دکمه‌ها رو جوین می‌شه، دکمه تایید رو می‌زنه و همه فایل‌ها (آلبوم کامل) رو سیو می‌کنه.\n\n"
     "<b>دستورات گروه</b>\n"
-    "<code>بن</code> / <code>حذف بن</code> / <code>سکوت</code> / <code>حذف سکوت</code> — روی پیام طرف ریپلای کن یا @یوزرنیم بده؛ با زمان هم می‌شه: <code>سکوت ۱۰ دقیقه</code>، <code>بن ۱ روز</code>. <code>پین</code> / <code>حذف پین</code> / <code>حذف پیام</code> روی پیام ریپلای.\n\n"
+    "<code>بن</code> / <code>حذف بن</code> / <code>سکوت</code> / <code>حذف سکوت</code> — روی پیام طرف ریپلای کن یا @یوزرنیم بده؛ با زمان هم می‌شه: <code>سکوت ۱۰ دقیقه</code>، <code>بن ۱ روز</code>. <code>پین</code> / <code>حذف پین</code> / <code>حذف پیام</code> روی پیام ریپلای. قفل‌های گروه: <code>ضد لینک گروه روشن</code> / <code>ضد فوروارد گروه روشن</code> / <code>قفل مدیا گروه روشن</code> / <code>قفل استیکر گروه روشن</code> / <code>خوش آمدگویی گروه روشن</code> / <code>فیلتر کلمه گروه [کلمه]</code> (هر گروه جدا).\n\n"
     "<b>بازی</b>\n"
     "<code>دوز</code> — بازی دوز با هلپر. فوتبال/دارت/بسکتبال/بولینگ از بخش «بازی» پنل.\n\n"
     "<b>چت</b>\n"
-    "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه."
+    "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>ادیت پیام روشن</code> (پیش‌فرض) یعنی ارسال و ادیت سریع؛ <code>ادیت پیام خاموش</code> یعنی حذف و ارسال دوباره با فرمت. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه."
 )
 
 # The full guide (both sends together); each part is sent on its
@@ -4573,9 +4945,18 @@ class SelfBot:
         self._presence_chat = 0       # chat the typing action targets
         self._counter = None          # {chat_id, count, msg_id}
         self._games = {}              # (chat_id,msg_id) -> game dict
-        self._cleanup_scan = None     # last پاکسازی چنل scan result
+        self._cleanup_scan = None     # last پاکسازی اکانت scan
         self._autoclicker = None      # running شناسایی جوین اجباری
         self._lastseen_state = None   # last known online bool
+        # Edit 53 — messages THIS process deleted itself (حذف,
+        # cheat dice, command cleanup, پیوی/word-filter guards):
+        # on_deleted must never "recover" them as ریسنت. The old
+        # get_cached_any fallback matched bare ids across chats,
+        # so deleting anything whose id collided with a cached PV
+        # row flooded Saved Messages with old PV messages Ali
+        # never deleted («ریسنت یهو دیوونه میشه»).
+        self._self_deleted = {}       # (chat_id,msg_id) -> ts
+        self._presence_allowed = set()  # آفلاین exceptions
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -4607,6 +4988,37 @@ class SelfBot:
                     self._own_ids = set(list(self._own_ids)[-500:])
         except Exception:
             pass
+
+    def _mark_own_id(self, chat_id, msg_id):
+        try:
+            if chat_id is not None and msg_id:
+                self._own_ids.add((int(chat_id), int(msg_id)))
+        except (TypeError, ValueError):
+            pass
+
+    def _note_self_deleted(self, chat_id, msg_id):
+        """Edit 53 — remember a deletion WE performed so
+        on_deleted/ریسنت never recovers it (see __init__)."""
+        try:
+            if msg_id:
+                self._self_deleted[(int(chat_id or 0),
+                                    int(msg_id))] = time.time()
+                if len(self._self_deleted) > 2000:
+                    cutoff = time.time() - 3600
+                    self._self_deleted = {
+                        k: v for k, v in self._self_deleted.items()
+                        if v > cutoff}
+        except (TypeError, ValueError):
+            pass
+
+    def _was_self_deleted(self, chat_id, msg_id):
+        try:
+            mid = int(msg_id)
+        except (TypeError, ValueError):
+            return False
+        if chat_id:
+            return (int(chat_id), mid) in self._self_deleted
+        return any(m == mid for (_c, m) in self._self_deleted)
 
     def _is_own(self, chat_id, msg_id):
         """True when (chat_id, msg_id) is one of this process's own
@@ -4711,6 +5123,11 @@ class SelfBot:
         # the NewMessage watcher never fires for edits, so the link
         # used to stay in the chat undeleted.
         self.client.add_event_handler(self.on_edited_message, events.MessageEdited(outgoing=True))
+        # Edit 53 — forced-join bots often EDIT the start message
+        # to add the channel buttons; feed edits to the autoclicker.
+        self.client.add_event_handler(
+            self.on_incoming_edited,
+            events.MessageEdited(incoming=True))
         # Edit 52 — چک لست سین: user status updates for the watched
         # person (the monitor loop also polls as a fallback).
         try:
@@ -4720,6 +5137,22 @@ class SelfBot:
             log("user-update watcher failed:", e)
         self.handler_registered = True
         log("watching all chats for commands + PVs for recent")
+
+    async def on_incoming_edited(self, event):
+        """Edit 53 — an edited incoming message: only the
+        autoclicker cares (channel buttons added by edit)."""
+        if self._autoclicker is None or not self_is_on():
+            return
+        msg = event.message
+        if msg is None:
+            return
+        try:
+            sender = await event.get_sender()
+            name = getattr(sender, "username", "") or ""
+        except Exception:
+            name = ""
+        if name.lower() == self._autoclicker["bot"].lower():
+            self._autoclicker["queue"].put_nowait(msg)
 
     async def on_edited_message(self, event):
         """An own message was edited: only the downloader cares
@@ -4807,11 +5240,43 @@ class SelfBot:
                 about = await self._get_current_about()
                 if about and about.strip():
                     bio = about
+            # Edit 53 — قیمت ارز cards + مشخصات box data.
+            currencies = None
+            selected = panel_currencies()
+            if selected:
+                data = await asyncio.to_thread(fetch_currency_data)
+                if data:
+                    currencies = []
+                    for key, fa, en, code, _field in CURRENCIES:
+                        if key in selected and key in data:
+                            currencies.append({
+                                "key": key, "fa": fa, "en": en,
+                                "code": code,
+                                "price": data[key]["price"],
+                                "change": data[key]["change"]})
+                    currencies = currencies or None
+            specs = None
+            if panel_option_is_on("panel_opt_specs"):
+                ms = await self.measure_ping()
+                specs = [
+                    ("ساعت", "روشن"
+                     if get_state("clock_on", "0") == "1"
+                     else "خاموش"),
+                    ("ساعت بیو", "روشن"
+                     if get_state("bio_clock_on", "0") == "1"
+                     else "خاموش"),
+                    ("پینگ", ("%dms" % ms) if ms is not None
+                     else "—"),
+                    ("وضعیت سلف", "روشن" if self_is_on()
+                     else "خاموش"),
+                    ("ریسنت", "روشن" if recent_is_on()
+                     else "خاموش"),
+                ]
             if not compose_panel_image(
                     profile_path, self._panel_display_name(),
                     composed_path, sub_value=sub_value,
                     user_id=self.owner_id, self_on=self_is_on(),
-                    bio=bio):
+                    bio=bio, currencies=currencies, specs=specs):
                 return False
             # Clear any stale file_id first: only the file_id of
             # THIS summon's image may answer the inline query.
@@ -4950,12 +5415,175 @@ class SelfBot:
                 target = r
                 break
         if target is None:
-            target = results[0]
+            # Never click a different result (e.g. the panel) —
+            # the outbox article is the only correct one.
+            log("helper inline send: no msg result from @%s"
+                % username)
+            return None
         try:
             return await target.click(entity), token
         except Exception as e:
             log("helper summon: click failed:", e)
             return False, token
+
+    # ----- Edit 53: helper answers INLINE, in the same chat -----
+    # Root cause of Ali's «هلپر توی پیوی بات پیام میده»: Edit 52
+    # sent helper answers with Bot API sendMessage(chat_id=...).
+    # In Saved Messages chat_id IS the owner's id, so the bot
+    # messaged the owner's PV with the bot; in a PV chat_id is
+    # the OTHER user (bot messages them / fails); in a group the
+    # bot is not a member of, it fails outright. پنل never had
+    # this bug because it is summoned INLINE (inline_query +
+    # click by the self account). Edit 53 generalizes that:
+    # EVERY helper-sent message goes through _helper_inline_send
+    # — the payload is parked in state (inline_outbox), the self
+    # inline-queries the helper with "msg:<token>", the helper
+    # answers that exact text/keyboard as an inline result, and
+    # the self clicks it into THIS chat. Bot API sendMessage to
+    # a chat_id is never used for answers again (no PV leak is
+    # possible: the message is created by the click, in-chat).
+    def _inline_outbox_put(self, payload):
+        import secrets
+
+        token = secrets.token_hex(6)
+        try:
+            data = json.loads(get_state("inline_outbox", "") or "{}")
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        now = int(time.time())
+        data = {k: v for k, v in data.items()
+                if now - int((v or {}).get("ts") or 0) < 300}
+        payload = dict(payload, ts=now)
+        data[token] = payload
+        # Keep only the newest 20 parked payloads.
+        items = sorted(data.items(),
+                       key=lambda kv: kv[1].get("ts", 0),
+                       reverse=True)[:20]
+        set_state("inline_outbox",
+                  json.dumps(dict(items), ensure_ascii=False))
+        return token
+
+    async def _helper_inline_send(self, chat_id, text=None,
+                                  keyboard=None, reply_to=None,
+                                  register=None, photo_url=None,
+                                  caption=None, hint=None):
+        """Send one helper message INTO chat_id via inline summon
+        (the پنل mechanism). Returns {'chat_id','msg_id',
+        'inline_message_id','token'} or None on failure (caller
+        falls back to the self in the SAME chat — never bot PV).
+
+        register='hreg:<flow>:<token>' — when the keyboard carries
+        that button and the message must be EDITED later (delete
+        progress, counter, autoclicker checklist, cleanup scan):
+        the self immediately clicks its own button once; the
+        helper records the callback's inline_message_id in state
+        (inline_reg_<flow>_<token>) and answers silently. A later
+        real tap on the same button runs the flow's stop action
+        (helper side, >5s after registration)."""
+        if not self._helper_connected() or not self.client:
+            return None
+        chat_id = int(chat_id or 0)
+        if not chat_id:
+            return None
+        helper = get_helper(self.owner_id) or {}
+        username = helper.get("username") or ""
+        if not username:
+            return None
+        token = self._inline_outbox_put({
+            "text": text or "", "keyboard": keyboard or [],
+            "photo_url": photo_url or "",
+            "caption": caption or "",
+        })
+        entity = await self._resolve_chat_entity(chat_id, hint)
+        try:
+            results = await self.client.inline_query(
+                username, "msg:" + token, entity=entity)
+        except Exception as e:
+            log("helper inline send: query failed:", e)
+            return None
+        if not results:
+            log("helper inline send: no results from @%s" % username)
+            return None
+        target = None
+        for r in results:
+            if getattr(getattr(r, "result", None), "id", None) == "msg":
+                target = r
+                break
+        if target is None:
+            # Never click a different result (e.g. the panel) —
+            # the outbox article is the only correct one.
+            log("helper inline send: no msg result from @%s"
+                % username)
+            return None
+        try:
+            clicked = await target.click(
+                entity, reply_to=int(reply_to) if reply_to else None)
+        except Exception as e:
+            log("helper inline send: click failed:", e)
+            return None
+        msg_id = int(getattr(clicked, "id", 0) or 0)
+        if not msg_id:
+            msg_id = await self._find_panel_message_id(chat_id)
+            if msg_id:
+                try:
+                    clicked = await self.client.get_messages(
+                        entity, ids=msg_id)
+                except Exception:
+                    clicked = None
+        if msg_id:
+            self._mark_own_id(chat_id, msg_id)
+        out = {"chat_id": chat_id, "msg_id": msg_id,
+               "inline_message_id": "", "token": token}
+        if register and clicked is not None and msg_id:
+            out["inline_message_id"] = \
+                await self._register_inline_message(
+                    clicked, register)
+        return out
+
+    async def _register_inline_message(self, clicked, register):
+        """Click our own progress button once so the helper learns
+        this message's inline_message_id (see _helper_inline_send).
+        Returns the id or '' (edits then fall back gracefully)."""
+        parts = str(register).split(":")
+        if len(parts) != 3 or parts[0] != "hreg":
+            return ""
+        key = "inline_reg_%s_%s" % (parts[1], parts[2])
+        set_state(key, "")
+        try:
+            await clicked.click(data=str(register).encode())
+        except Exception as e:
+            log("helper inline register click failed:", e)
+            return ""
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            value = get_state(key, "")
+            if value:
+                return value
+            await asyncio.sleep(0.15)
+        log("helper inline register: no inline_message_id for", key)
+        return ""
+
+    def _helper_inline_edit(self, inline_message_id, text,
+                            keyboard=None, caption=False):
+        """Edit a helper inline message by its inline_message_id.
+        True when Telegram accepted. Never sends anywhere else."""
+        if not inline_message_id:
+            return False
+        data = {"inline_message_id": inline_message_id,
+                "parse_mode": "HTML"}
+        data["caption" if caption else "text"] = text
+        if keyboard is not None:
+            data["reply_markup"] = {"inline_keyboard": keyboard}
+        try:
+            res = self.helper_api(
+                "editMessageCaption" if caption
+                else "editMessageText", data)
+        except Exception as e:
+            log("helper inline edit failed:", e)
+            return False
+        return bool(res and res.get("ok"))
 
     async def _record_panel(self, kind, page, chat_id, clicked,
                             token=""):
@@ -5364,22 +5992,30 @@ class SelfBot:
                 await asyncio.sleep(SPAM_REST_SECONDS)
 
     def _cleanup_scan_data(self, scan):
-        """Structured cleanup categories for the mini app (same
-        order/labels/style rule as the helper result page)."""
+        """Structured cleanup census for the mini app (same
+        order/labels/style rule as the helper result page;
+        count = census, deletable = button promise)."""
         import cleanup52
-        categories = (scan or {}).get("categories") or {}
+        scan = scan or {}
+        categories = scan.get("categories") or {}
+        counts = scan.get("counts") or {}
+        deletable = scan.get("deletable_counts") or {}
         rows = []
         for key, label in cleanup52.CATEGORIES:
-            count = len(categories.get(key) or [])
+            count = int(counts.get(key)
+                        or len(categories.get(key) or []))
+            del_count = int(deletable.get(key)
+                            or len(categories.get(key) or []))
             rows.append({"key": key, "label": label,
-                         "count": count,
-                         "danger": count > 100})
-        total = int((scan or {}).get("total") or 0)
+                         "count": count, "deletable": del_count,
+                         "danger": del_count > 100})
+        total = int(scan.get("total") or 0)
         return {"categories": rows, "total": total,
                 "total_danger": total > 100,
-                "protected": len((scan or {}).get("protected")
-                                 or []),
-                "ts": int((scan or {}).get("ts") or 0)}
+                "census_total": int(scan.get("census_total") or 0),
+                "type_totals": scan.get("type_totals") or {},
+                "protected": len(scan.get("protected") or []),
+                "ts": int(scan.get("ts") or 0)}
 
     async def _lastseen_set(self, username):
         """چک لست سین from the mini app: same validation as the
@@ -5543,21 +6179,41 @@ class SelfBot:
         return True
 
     def send_panel_message(self, text):
-        """Send a new message into the panel's chat via the helper
-        Bot API (the specs overflow). Returns True on success."""
+        """Overflow chunk into the panel's chat — Edit 53: via
+        inline summon like everything helper-sent (the old Bot
+        API sendMessage leaked to the bot PV from Saved Messages
+        and failed in groups the bot is not in). edit_panel is
+        sync, so the summon is scheduled; order of overflow
+        chunks is preserved by chaining them in one task."""
         state = get_panel_state(self.owner_id)
         chat_id = int(state.get("panel_chat_id") or 0)
         if not chat_id:
             return False
         try:
-            res = self.helper_api(
-                "sendMessage",
-                {"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
-            )
-        except Exception as e:
-            log("panel send failed:", e)
+            asyncio.get_running_loop()
+        except RuntimeError:
             return False
-        return bool(res and res.get("ok"))
+        prev = getattr(self, "_panel_overflow_task", None)
+
+        async def _send():
+            if prev is not None:
+                try:
+                    await prev
+                except Exception:
+                    pass
+            sent = await self._helper_inline_send(chat_id, text)
+            if sent is None and self.client:
+                # Inline failed: the self sends it in the SAME
+                # chat — never the bot PV.
+                try:
+                    msg = await self.client.send_message(
+                        chat_id, text, parse_mode="html")
+                    self._mark_own(msg)
+                except Exception as e:
+                    log("panel overflow send failed:", e)
+
+        self._panel_overflow_task = asyncio.create_task(_send())
+        return True
 
     def _helper_connected(self):
         """Edit 52 — a helper is set AND the helper toggle is on:
@@ -5569,27 +6225,6 @@ class SelfBot:
         helper = get_helper(self.owner_id)
         return bool(helper and helper.get("token")
                     and helper.get("username"))
-
-    def _send_via_helper(self, chat_id, text, keyboard=None,
-                         reply_to=None):
-        """Send one message as the helper bot. Returns True when
-        Telegram accepted it (the bot must be able to post in that
-        chat — a group it is not in, or Saved Messages, refuses,
-        and the caller falls back to the self)."""
-        if not chat_id:
-            return False
-        data = {"chat_id": int(chat_id), "text": text,
-                "parse_mode": "HTML"}
-        if keyboard is not None:
-            data["reply_markup"] = {"inline_keyboard": keyboard}
-        if reply_to:
-            data["reply_to_message_id"] = int(reply_to)
-        try:
-            res = self.helper_api("sendMessage", data)
-        except Exception as e:
-            log("helper send failed:", e)
-            return False
-        return bool(res and res.get("ok"))
 
     async def _notify(self, event, text, is_manager=False):
         """Edit 35 — a short confirmation goes INTO the command
@@ -5609,12 +6244,18 @@ class SelfBot:
         runs, so an answer always lands."""
         bold = "<b>%s</b>" % html.escape(text)
         if not is_manager and self._helper_connected():
+            # Edit 53 — the helper answers INLINE in this chat
+            # (the پنل mechanism), never via Bot API sendMessage
+            # (that leaked to the helper bot's PV — Ali's bug).
             chat_id = getattr(event, "chat_id", 0) or 0
             reply_to = getattr(
                 getattr(event.message, "reply_to", None),
                 "reply_to_msg_id", None)
-            if self._send_via_helper(chat_id, bold,
-                                     reply_to=reply_to):
+            sent = await self._helper_inline_send(
+                chat_id, bold, reply_to=reply_to)
+            if sent is not None:
+                self._note_self_deleted(
+                    chat_id, getattr(event.message, "id", 0))
                 try:
                     await event.message.delete()
                 except Exception:
@@ -5948,9 +6589,13 @@ class SelfBot:
                 "callback_data": "hsp:wipe",
                 "style": "danger",
             }]]
-            if self._send_via_helper(
-                    getattr(event, "chat_id", 0) or 0, text,
-                    keyboard=keyboard):
+            sent = await self._helper_inline_send(
+                getattr(event, "chat_id", 0) or 0, text,
+                keyboard=keyboard)
+            if sent is not None:
+                self._note_self_deleted(
+                    getattr(event, "chat_id", 0),
+                    getattr(event.message, "id", 0))
                 try:
                     await event.message.delete()
                 except Exception:
@@ -6240,20 +6885,11 @@ class SelfBot:
         return True
 
     async def _shorts_picker(self, link, chat_id):
-        """Edit 50 — send the Shorts quality picker via the helper
-        bot: thumbnail photo, quality buttons (primary) + کنسل
-        (danger). Returns True when the picker is up (the tap then
-        drives the download through helper_actions); False to fall
-        back to the direct download. The picker state (token, url,
-        options) is persisted per account; the license and the
-        Railway domain never appear anywhere in it."""
-        helper = get_helper(self.owner_id)
-        if not (helper or {}).get("username"):
-            return False
-        if int(chat_id or 0) == self.owner_id:
-            # Saved Messages: the helper bot cannot post there (the
-            # picker would land in the helper's PV) — direct
-            # download instead.
+        """Edit 50/53 — Shorts quality picker as a helper INLINE
+        photo message in this chat (thumbnail + quality buttons +
+        کنسل) — works in Saved Messages and groups too, never
+        the bot PV. Returns True when the picker is up."""
+        if not self._helper_connected():
             return False
         ok, title, thumb, cands, _reason = await asyncio.to_thread(
             _gfwdev_shorts_info, link)
@@ -6262,31 +6898,19 @@ class SelfBot:
         options = shorts_quality_options(cands)
         if not options:
             return False
-        import secrets
-
-        token = secrets.token_hex(4)
+        token = secrets.token_hex(6)
         kb = shorts_picker_keyboard(options, token)
         caption = (title or "کیفیت رو انتخاب کن")[:1000]
-        res = None
-        if thumb:
-            res = self.helper_api("sendPhoto", {
-                "chat_id": chat_id, "photo": thumb,
-                "caption": caption,
-                "reply_markup": {"inline_keyboard": kb},
-            })
-        if not res or not res.get("ok"):
-            res = self.helper_api("sendMessage", {
-                "chat_id": chat_id, "text": caption,
-                "reply_markup": {"inline_keyboard": kb},
-            })
-        if not res or not res.get("ok"):
-            log("shorts picker: helper could not send into chat %s, "
-                "direct download instead" % chat_id)
+        sent = await self._helper_inline_send(
+            chat_id, text=caption, keyboard=kb,
+            photo_url=thumb or None, caption=caption)
+        if sent is None:
+            log("shorts picker: inline summon failed, "
+                "direct download instead")
             return False
-        msg_id = int(((res.get("result") or {}).get("message_id"))
-                     or 0)
         set_state("shorts_picker", json.dumps({
-            "token": token, "chat_id": chat_id, "message_id": msg_id,
+            "token": token, "chat_id": chat_id,
+            "message_id": sent["msg_id"],
             "url": link, "title": title or "",
             "options": options, "ts": int(time.time()),
         }, ensure_ascii=False))
@@ -6323,22 +6947,17 @@ class SelfBot:
             quality, out_path)
         if not ok:
             # The picker becomes the failure notice + a dismiss
-            # button (کنسل), so the user sees why.
+            # button (بستن), edited by inline_message_id.
             notice = _shorts_fail_notice(reason)
             kb = [[_panel_button(
                 "بستن", "hq:cancel:%s" % picker.get("token"),
                 "danger")]]
-            edited = self.helper_api("editMessageCaption", {
-                "chat_id": chat_id, "message_id": picker_msg,
-                "caption": notice,
-                "reply_markup": {"inline_keyboard": kb},
-            })
-            if not edited or not edited.get("ok"):
-                self.helper_api("editMessageText", {
-                    "chat_id": chat_id, "message_id": picker_msg,
-                    "text": notice,
-                    "reply_markup": {"inline_keyboard": kb},
-                })
+            inline_id = str(payload.get("inline_message_id") or "")
+            if inline_id:
+                if not self._helper_inline_edit(
+                        inline_id, notice, kb, caption=True):
+                    self._helper_inline_edit(
+                        inline_id, notice, kb)
             return
         thumb_path = None
         if thumb:
@@ -6361,10 +6980,15 @@ class SelfBot:
                         os.remove(pth)
                     except OSError:
                         pass
-        # Clean up the picker.
-        if picker_msg:
-            self.helper_api("deleteMessage", {
-                "chat_id": chat_id, "message_id": picker_msg})
+        # Clean up the picker (Telethon: the self's own
+        # inline-sent message, deletable in any chat).
+        if chat_id and picker_msg:
+            try:
+                await self.client.delete_messages(
+                    chat_id, [picker_msg])
+                self._note_self_deleted(chat_id, picker_msg)
+            except Exception as e:
+                log("shorts picker cleanup failed:", e)
 
     # ----- ping measurement (the mini app ping box) -----
 
@@ -6873,6 +7497,14 @@ class SelfBot:
                 set_panel_state(self.owner_id, awaiting="")
                 await self.chat_command(
                     ("filter_add", text, None), event)
+            elif awaiting == "group_filter_word":
+                # Edit 53 — فیلتر کلمه گروه panel reply (the panel
+                # sits in that group).
+                text = (getattr(event.message, "text", None)
+                        or "").strip()
+                set_panel_state(self.owner_id, awaiting="")
+                await self.group_command(
+                    ("gfilter_add", text, None), event)
             else:
                 log("panel reply: unknown awaiting value:", awaiting)
         except Exception as e:
@@ -7172,6 +7804,11 @@ class SelfBot:
         if msg is None or self._is_own(
                 getattr(event, "chat_id", None), getattr(msg, "id", 0) or 0):
             return
+        # Edit 53 — آفلاین mode: messaging someone in PV makes Ali
+        # online TO THEM only (privacy exception).
+        _cid = int(getattr(event, "chat_id", 0) or 0)
+        if _cid > 0 and _cid != int(self.owner_id or 0):
+            asyncio.create_task(self._presence_note_messaged(_cid))
         # Edit 42 — a reply to the recorded panel message is panel
         # input (handle_panel_reply), never a command and never a
         # media link. This runs BEFORE parse_command, and before the
@@ -7845,11 +8482,20 @@ class SelfBot:
         return sent
 
     # ----- recent: save deleted PV messages to Saved Messages -----
-    async def set_recent(self, on, event, is_manager=False):
-        set_state("recent_on", "1" if on else "0")
+    async def set_recent(self, payload, event, is_manager=False):
+        # Edit 53 — payload (kind, on): pv/group/channel.
+        if isinstance(payload, tuple):
+            kind, on = payload
+        else:
+            kind, on = "pv", bool(payload)
+        keys = {"pv": ("recent_on", "ریسنت"),
+                "group": ("recent_group_on", "ریسنت گروه"),
+                "channel": ("recent_channel_on", "ریسنت چنل")}
+        key, label = keys.get(kind, keys["pv"])
+        set_state(key, "1" if on else "0")
         await self._notify(
-            event, "ریسنت روشن شد" if on else "ریسنت خاموش شد", is_manager
-        )
+            event, "%s %s شد" % (label, "روشن" if on else "خاموش"),
+            is_manager)
 
     @staticmethod
     def _media_kind(msg):
@@ -7912,6 +8558,10 @@ class SelfBot:
         # deleted for both sides.
         if await self._word_filter_guard(event):
             return
+        # Edit 53 — group guards (ضد لینک/فوروارد، قفل مدیا/
+        # استیکر، فیلتر کلمه گروه) + خوش آمدگویی.
+        if await self._group_guard(event):
+            return
         # Edit 52 — شمارش پیام counts every message in its chat.
         await self._counter_tick(event)
         # Edit 52 — a dice-emoji reply to a بازی match is a roll.
@@ -7952,12 +8602,27 @@ class SelfBot:
         # reach it now, via on_command_message.)
         if sender_id and await self.enemy_auto_reply(event):
             return
-        # 3) The recent cache: PVs only (groups are not recovered).
-        if not getattr(event, "is_private", False):
+        # 3) The recent cache. Edit 53 — PV always; group/channel
+        # only while ریسنت گروه/چنل is on (volume control).
+        if getattr(event, "is_private", False):
+            chat_kind = "pv"
+        elif getattr(event, "is_channel", False):
+            chat_kind = "channel"
+        elif getattr(event, "is_group", False):
+            chat_kind = "group"
+        else:
+            return
+        if chat_kind == "group" and not recent_group_is_on():
+            return
+        if chat_kind == "channel" and not recent_channel_is_on():
             return
         chat_id = getattr(event, "chat_id", None)
         if not chat_id or int(chat_id) == (self.me.id if self.me else 0):
             return  # Saved Messages to self — nothing to recover there
+        chat_title = ""
+        if chat_kind != "pv":
+            chat_obj = getattr(event, "chat", None)
+            chat_title = (getattr(chat_obj, "title", "") or "")
         sender = await event.get_sender() if hasattr(event, "get_sender") else None
         kind = self._media_kind(msg)
         is_ttl = getattr(getattr(msg, "media", None), "ttl_seconds", None) is not None
@@ -7987,9 +8652,13 @@ class SelfBot:
             int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()),
             msg.text or "",
             kind, "", is_ttl=is_ttl,
+            chat_kind=chat_kind, chat_title=chat_title,
         )
         path = ""
-        if kind and recent_is_on():
+        kind_on = (recent_is_on() if chat_kind == "pv" else
+                   recent_group_is_on() if chat_kind == "group"
+                   else recent_channel_is_on())
+        if kind and kind_on:
             size = 0
             try:
                 size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
@@ -8029,13 +8698,17 @@ class SelfBot:
         # only moment it can be saved). Ordinary photos, voice,
         # gifs and stickers are NOT saved on arrival — only when they
         # are DELETED (the on_deleted path) or when they are timed.
-        if recent_is_on() and is_ttl and kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
+        if kind_on and is_ttl and kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
             name = (getattr(sender, "first_name", "") or "").strip()
             uname = (getattr(sender, "username", "") or "").strip()
             who = name + (" (@" + uname + ")" if uname else "")
+            where = {"pv": "پیوی", "group": "گروه",
+                     "channel": "چنل"}[chat_kind]
             header = (
-                "<b>📥 پیام تایم‌دار پیوی</b>\n"
-                "👤 " + (who or "ناشناس") + "\n"
+                "<b>📥 پیام تایم‌دار %s</b>\n" % where
+                + ("💬 " + html.escape(chat_title) + "\n"
+                   if chat_title else "")
+                + "👤 " + (who or "ناشناس") + "\n"
                 "🕐 " + tehran_stamp(int(getattr(msg, "date", None).timestamp()) if getattr(msg, "date", None) else int(time.time()))
             )
             try:
@@ -8082,23 +8755,38 @@ class SelfBot:
             self._recent_downloads.pop(msg_id, None)
 
     async def on_deleted(self, event):
-        """A message was deleted in a chat — recover it from the cache."""
+        """A message was deleted in a chat — recover it from the
+        cache. Edit 53 (the flood fix): a delete event WITH a
+        chat_id only ever matches THAT chat's row; a peer-less
+        event (private chats) only matches PRIVATE rows. The old
+        any-chat fallback turned every group admin delete / own
+        حذف / cheat-dice delete whose id collided with a cached
+        PV row into a fake "deleted PV message" recovery. Rows
+        older than the cache window and our own deletions are
+        never recovered either."""
         if not self_is_on():
             return  # Edit 48 — off: recent recovery paused
         for mid in event.deleted_ids or []:
-            # Channel/supergroup deletes carry the chat id; private
-            # ones do not (chat_id is None) — resolve by message id.
             chat_id = getattr(event, "chat_id", None)
-            row = get_cached(chat_id, mid) if chat_id else None
-            if not row:
-                row = get_cached_any(mid)
+            if chat_id:
+                if self._was_self_deleted(chat_id, mid):
+                    continue
+                row = get_cached(chat_id, mid)
+            else:
+                row = get_cached_private(mid)
+                if row and self._was_self_deleted(
+                        row.get("chat_id"), mid):
+                    continue
             if not row:
                 continue
-            # Edit 38 — the media download may still be running (it
-            # is a background task now): wait for it (bounded) and
-            # re-read the row before deciding the media is gone. The
-            # task is shielded, so a timeout does not cancel the
-            # download — it keeps running for a later retry.
+            if int(row.get("date") or 0) < \
+                    int(time.time()) - CACHE_MAX_AGE:
+                delete_cached(row["chat_id"], mid)
+                continue
+            if int(row.get("sender_id") or 0) == \
+                    int(self.owner_id or 0):
+                delete_cached(row["chat_id"], mid)
+                continue
             kind0 = row.get("media_type") or ""
             path0 = row.get("media_path") or ""
             if kind0 and (not path0 or not os.path.exists(path0)):
@@ -8106,38 +8794,54 @@ class SelfBot:
                 if task is not None:
                     try:
                         await asyncio.wait_for(
-                            asyncio.shield(task), timeout=ON_DELETED_WAIT_SECONDS)
+                            asyncio.shield(task),
+                            timeout=ON_DELETED_WAIT_SECONDS)
                     except Exception as e:
-                        log("recent: waited for the pending download:", e)
-                    row = get_cached(row["chat_id"], mid) or get_cached_any(mid) or row
+                        log("recent: waited for the pending "
+                            "download:", e)
+                    row = get_cached(row["chat_id"], mid) or row
             delete_cached(row["chat_id"], mid, remove_file=False)
-            if not recent_is_on():
-                # Off: the row is gone now and can never be recovered.
+            row_kind = row.get("chat_kind") or "pv"
+            kind_on = (recent_is_on() if row_kind == "pv" else
+                       recent_group_is_on() if row_kind == "group"
+                       else recent_channel_is_on())
+            if not kind_on:
                 continue
             name = (row.get("sender_name") or "").strip()
             uname = (row.get("sender_username") or "").strip()
             who = name + (" (@" + uname + ")" if uname else "")
+            where = {"pv": "پیوی", "group": "گروه",
+                     "channel": "چنل"}.get(row_kind, "پیوی")
             header = (
-                "<b>🗑 پیام حذف‌شده</b>\n"
-                "👤 " + (who or "ناشناس") + "\n"
-                "🕐 " + tehran_stamp(row.get("date") or int(time.time()))
+                "<b>🗑 پیام حذف‌شده %s</b>\n" % where
+                + ("💬 " + html.escape(row.get("chat_title") or "")
+                   + "\n" if row.get("chat_title") else "")
+                + "👤 " + (who or "ناشناس") + "\n"
+                "🕐 " + tehran_stamp(
+                    row.get("date") or int(time.time()))
             )
             text = (row.get("text") or "").strip()
             kind = row.get("media_type") or ""
             path = row.get("media_path") or ""
             try:
-                if kind and path and os.path.exists(path) and os.path.getsize(path) > 0:
-                    await self.save_media_to_saved_messages(path, kind, header, text)
+                if kind and path and os.path.exists(path) \
+                        and os.path.getsize(path) > 0:
+                    await self.save_media_to_saved_messages(
+                        path, kind, header, text)
                     try:
                         os.remove(path)
                     except OSError:
                         pass
                 elif text:
-                    sent = await self.client.send_message("me", header + "\n\n" + text, parse_mode="html")
+                    sent = await self.client.send_message(
+                        "me", header + "\n\n" + html.escape(text),
+                        parse_mode="html")
                     self._mark_own(sent)
                 else:
                     sent = await self.client.send_message(
-                        "me", header + "\n<i>(رسانه قابل بازیابی نبود)</i>", parse_mode="html")
+                        "me",
+                        header + "\n<i>(رسانه قابل بازیابی نبود)</i>",
+                        parse_mode="html")
                     self._mark_own(sent)
             except Exception as e:
                 log("recent save failed:", e)
@@ -8557,6 +9261,12 @@ class SelfBot:
         """حذف کامل اطلاعات: wipe everything, then drop ALL
         runtime state + disconnect, so this process cannot
         rewrite state/session after the wipe (Edit 52 fix)."""
+        # Edit 53 — restore original last-seen privacy before
+        # the wipe deletes the backup.
+        try:
+            await self._presence_restore_rules()
+        except Exception:
+            pass
         reset_all_user_data(self.owner_id)
         log("reset_all done for %d — disconnecting" % self.owner_id)
         self._counter = None
@@ -8657,7 +9367,9 @@ class SelfBot:
                 await self._reset_all_and_disconnect()
             elif not self_is_on() and action not in (
                     "panel_menu", "panel_home", "panel_close",
-                    "spam_stop"):
+                    "spam_stop", "panel_overflow", "delete_stop",
+                    "autoclicker_cancel", "cleanup_cancel",
+                    "counter"):
                 log("helper action %s ignored: self is off" % action)
             elif action == "spam_start":
                 await self._exec_action_spam_start(payload, row)
@@ -8724,7 +9436,8 @@ class SelfBot:
                     int(payload.get("chat_id") or 0),
                     str(payload.get("game") or ""),
                     int(payload.get("rounds") or 1),
-                    int(payload.get("message_id") or 0))
+                    int(payload.get("message_id") or 0),
+                    str(payload.get("inline_message_id") or ""))
             elif action == "game_ttt":
                 # Edit 52 — دوز panel tap: board in the panel chat.
                 await self._exec_action_game_ttt(payload)
@@ -8734,6 +9447,37 @@ class SelfBot:
             elif action == "counter":
                 # Edit 52 — شمارش پیام panel toggle in panel chat.
                 await self._exec_action_counter(payload)
+            elif action == "panel_overflow":
+                # Edit 53 — helper panel overflow chunks, summoned
+                # inline into the panel chat (never bot PV).
+                chat_id = int(payload.get("chat_id") or 0)
+                text = str(payload.get("text") or "")
+                if chat_id and text:
+                    sent = await self._helper_inline_send(
+                        chat_id, text)
+                    if sent is None and self.client:
+                        msg = await self.client.send_message(
+                            chat_id, text, parse_mode="html")
+                        self._mark_own(msg)
+            elif action == "shorts_cancel":
+                chat_id = int(payload.get("chat_id") or 0)
+                msg_id = int(payload.get("message_id") or 0)
+                if chat_id and msg_id and self.client:
+                    try:
+                        await self.client.delete_messages(
+                            chat_id, [msg_id])
+                        self._note_self_deleted(chat_id, msg_id)
+                    except Exception as e:
+                        log("shorts cancel delete failed:", e)
+            elif action == "delete_stop":
+                self._delete_cancelled = True
+            elif action == "autoclicker_cancel":
+                if self._autoclicker is not None:
+                    self._autoclicker["cancelled"] = True
+                    await self._autoclicker_leave(
+                        self._autoclicker)
+            elif action == "cleanup_cancel":
+                self._cleanup_cancelled = True
             elif action.startswith("mini_"):
                 # Edit 52 — mini-app کنترل تنظیمات action buttons:
                 # run + write panel_result_<name> for the poll.
@@ -8748,30 +9492,53 @@ class SelfBot:
 
     async def _fetch_working_proxies(self):
         """Read @iMTProto + @mtpproxyirani, extract, dedupe and
-        CHECK proxies; returns up to 18 working proxy dicts
-        (panel + typed + mini app share this)."""
+        CHECK proxies; returns up to 36 working proxy dicts,
+        newest first (panel + typed + mini app share this).
+        Edit 53 — Ali: 9 -> 36, older posts too: scan deeper
+        (30 -> 120 -> 300 messages per channel) and check in
+        batches until 36 handshake-valid proxies are collected
+        or the candidates run out (honest count in the render)."""
         import proxy52
-        proxies = []
-        for channel in ("iMTProto", "mtpproxyirani"):
-            try:
-                msgs = await self.client.get_messages(channel, limit=30)
-            except Exception as e:
-                log("proxy channel %s read failed:" % channel, e)
-                continue
-            for msg in msgs or []:
-                if msg is not None:
-                    proxies.extend(proxy52.extract_proxies(
-                        getattr(msg, "text", "") or "",
-                        getattr(msg, "entities", None)))
         seen = set()
-        unique = []
-        for proxy in proxies:
-            key = (proxy["server"], proxy["port"], proxy["secret"])
-            if key not in seen:
-                seen.add(key)
-                unique.append(proxy)
-        working = await proxy52.check_proxies(unique[:60], limit=18)
-        return working[:18]
+        candidates = []
+        checked_upto = 0
+        working = []
+        for depth in (30, 120, 300):
+            fresh = []
+            for channel in ("iMTProto", "mtpproxyirani"):
+                try:
+                    msgs = await self.client.get_messages(
+                        channel, limit=depth)
+                except Exception as e:
+                    log("proxy channel %s read failed:" % channel, e)
+                    continue
+                for msg in msgs or []:
+                    if msg is None:
+                        continue
+                    date = getattr(msg, "date", None)
+                    ts = date.timestamp() if date else 0
+                    for proxy in proxy52.extract_proxies(
+                            getattr(msg, "text", "") or "",
+                            getattr(msg, "entities", None)):
+                        fresh.append((ts, proxy))
+            # Newest first across both channels, deduped.
+            fresh.sort(key=lambda item: item[0], reverse=True)
+            for _ts, proxy in fresh:
+                key = (proxy["server"], proxy["port"],
+                       proxy["secret"])
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(proxy)
+            # Check the unchecked candidates in batches of 60.
+            while checked_upto < len(candidates) \
+                    and len(working) < 36:
+                batch = candidates[checked_upto:checked_upto + 60]
+                checked_upto += len(batch)
+                working.extend(await proxy52.check_proxies(
+                    batch, limit=36 - len(working)))
+            if len(working) >= 36:
+                break
+        return working[:36]
 
     async def _exec_action_proxy(self, payload):
         """پروکسی panel tap: checking note, then the linked list
@@ -8801,37 +9568,45 @@ class SelfBot:
 
     async def _counter_set(self, on, chat_id):
         """شمارش پیام on/off core (typed + panel + mini app).
-        State is PERSISTED (chat/count/message/via_helper) so a
-        restart resumes the same counter (Edit 52 fix).
-        Returns the final total when turning off."""
+        State is PERSISTED (chat/count/message/inline id) so a
+        restart resumes the SAME counter. Edit 53 — the counter
+        message is helper INLINE in this chat with a «توقف
+        شمارش» button (registration click gives the helper the
+        inline_message_id for edits; a later real tap stops the
+        counter). Returns the final total when turning off."""
         if not on:
             counter = self._counter or counter_state_load() or {}
             total = int(counter.get("count") or 0)
             self._counter = None
             counter_state_save(None)
             return total
+        import secrets
+
         self._counter = {"chat_id": int(chat_id), "count": 0,
-                         "msg_id": 0, "via_helper": False}
+                         "msg_id": 0, "via_helper": False,
+                         "inline_message_id": ""}
         counter_state_save(self._counter)
         text = "<b>🔢 شمارش پیام: 0</b>"
-        sent_id = 0
-        if self._helper_connected():
-            res = self.helper_api("sendMessage", {
-                "chat_id": int(chat_id), "text": text,
-                "parse_mode": "HTML"})
-            if res and res.get("ok"):
-                sent_id = int((res.get("result") or {})
-                              .get("message_id") or 0)
-                self._counter["via_helper"] = bool(sent_id)
-        if not sent_id and self.client:
+        reg = "hreg:counter:" + secrets.token_hex(4)
+        sent = await self._helper_inline_send(
+            int(chat_id), text,
+            keyboard=[[{"text": "توقف شمارش",
+                        "callback_data": reg, "style": "danger"}]],
+            register=reg)
+        if sent is not None:
+            self._counter["msg_id"] = int(sent.get("msg_id") or 0)
+            self._counter["via_helper"] = True
+            self._counter["inline_message_id"] = str(
+                sent.get("inline_message_id") or "")
+        elif self.client:
             try:
-                sent = await self.client.send_message(
+                msg = await self.client.send_message(
                     int(chat_id), text, parse_mode="html")
-                self._mark_own(sent)
-                sent_id = int(getattr(sent, "id", 0) or 0)
+                self._mark_own(msg)
+                self._counter["msg_id"] = int(
+                    getattr(msg, "id", 0) or 0)
             except Exception as e:
                 log("counter start failed:", e)
-        self._counter["msg_id"] = sent_id
         counter_state_save(self._counter)
         return 0
 
@@ -8887,6 +9662,30 @@ class SelfBot:
             return None
         best = FUN_BEST.get(emoji)
         last = None
+        # Edit 53 — every losing attempt id is tracked; deletes go
+        # through delete_messages(revoke=True) with a final sweep,
+        # so no flood of dice can remain (msg.delete() alone left
+        # attempts behind on Ali's phone).
+        losers = []
+
+        async def sweep():
+            if not losers:
+                return
+            ids = list(losers)
+            losers.clear()
+            for _try in range(3):
+                try:
+                    await self.client.delete_messages(
+                        chat_id, ids, revoke=True)
+                    for mid in ids:
+                        self._note_self_deleted(chat_id, mid)
+                    return
+                except Exception as e:
+                    log("fun cheat sweep failed:", e)
+                    await asyncio.sleep(0.5)
+            log("fun cheat: %d losing rolls could not be deleted"
+                % len(ids))
+
         for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
             try:
                 msg = await self.client.send_file(
@@ -8901,62 +9700,212 @@ class SelfBot:
             last = msg
             value = self._fun_value(msg)
             if value is None or best is None or value >= best:
+                await sweep()
                 return msg
             if attempt >= self.FUN_CHEAT_MAX_ATTEMPTS:
                 log("fun cheat: %s never rolled %d in %d tries (last %d)"
                     % (emoji, best, attempt, value))
                 return msg
+            losers.append(int(getattr(msg, "id", 0) or 0))
             try:
-                await msg.delete()
+                await self.client.delete_messages(
+                    chat_id, [int(msg.id)], revoke=True)
+                self._note_self_deleted(chat_id, msg.id)
+                losers.remove(int(msg.id))
             except Exception as e:
-                # A losing roll we cannot delete stays visible;
-                # stop rather than pile up more of them.
-                log("fun cheat: could not delete losing roll:", e)
-                return msg
+                # Keep the id for the final sweep; do NOT stop —
+                # stopping is what left the flood behind.
+                log("fun cheat: delete retry queued:", e)
             await asyncio.sleep(self.FUN_CHEAT_DELAY)
+        await sweep()
         return last
 
     # ----- Edit 52: متفرقه (presence / currency / last-seen / counter) -----
     async def presence_command(self, key, on, event):
         """نمایش آنلاین/آفلاین/تایپ/ارسال ویدیو/بازی toggles.
-        Online/offline are account status; typing/video/game are
-        sustained chat actions in the chat where toggled (refreshed
-        by presence_loop). Turning one presence mode on turns the
-        conflicting ones off (online vs offline; one action at a
-        time)."""
-        if on:
-            if key == "presence_online":
-                set_state("presence_offline", "0")
-            elif key == "presence_offline":
-                set_state("presence_online", "0")
-            elif key in ("presence_typing", "presence_video",
-                         "presence_game"):
-                for other in ("presence_typing", "presence_video",
-                              "presence_game"):
-                    if other != key:
-                        set_state(other, "0")
-                self._presence_chat = int(
-                    getattr(event, "chat_id", 0) or 0)
-                set_state("presence_chat", str(self._presence_chat))
-        set_state(key, "1" if on else "0")
+        Edit 53 — exclusivity via the ONE util rule (panel, mini
+        app and typed commands identical); آنلاین/آفلاین are real
+        last-seen privacy + status (see _apply_presence)."""
+        for k, v in presence_exclusivity(key, on).items():
+            set_state(k, "1" if v else "0")
+        if on and key in ("presence_typing", "presence_video",
+                          "presence_game"):
+            self._presence_chat = int(
+                getattr(event, "chat_id", 0) or 0)
+            set_state("presence_chat", str(self._presence_chat))
         await self._apply_presence()
         labels = {v: k for k, v in PRESENCE_COMMANDS.items()}
         await self._notify(
             event, "%s %s شد" % (labels.get(key, key),
                                   "روشن" if on else "خاموش"))
 
-    async def _apply_presence(self):
-        """Push the current presence state to Telegram once."""
-        if not self.client or not self.me:
+    def _presence_normalize(self):
+        """Heal aged state (Edit 52 could leave آنلاین+آفلاین both
+        on): آفلاین wins — hiding is the safer default. Same for
+        multiple chat actions: first one wins."""
+        if presence_is_on("presence_online") and \
+                presence_is_on("presence_offline"):
+            set_state("presence_online", "0")
+        actions = [k for k in ("presence_typing", "presence_video",
+                               "presence_game")
+                   if presence_is_on(k)]
+        for extra in actions[1:]:
+            set_state(extra, "0")
+
+    async def _presence_backup_rules(self):
+        """Save the user's own last-seen privacy rules once, so
+        turning presence off restores exactly what they had."""
+        if get_state("presence_privacy_backup", ""):
             return
         try:
-            if presence_is_on("presence_offline"):
-                await self.client(UpdateStatusRequest(offline=True))
-            elif presence_is_on("presence_online"):
-                await self.client(UpdateStatusRequest(offline=False))
+            res = await self.client(GetPrivacyRequest(
+                key=InputPrivacyKeyStatusTimestamp()))
+            rules = []
+            for rule in (getattr(res, "rules", None) or []):
+                entry = {"kind": type(rule).__name__}
+                users = getattr(rule, "users", None)
+                if users:
+                    entry["users"] = [
+                        [int(getattr(u, "user_id", 0) or 0),
+                         int(getattr(u, "access_hash", 0) or 0)]
+                        for u in users]
+                rules.append(entry)
+            set_state("presence_privacy_backup",
+                      json.dumps(rules))
         except Exception as e:
-            log("presence status failed:", e)
+            log("presence privacy backup failed:", e)
+
+    async def _presence_restore_rules(self):
+        raw = get_state("presence_privacy_backup", "")
+        if not raw:
+            return
+        set_state("presence_privacy_backup", "")
+        set_state("presence_allowed", "")
+        self._presence_allowed = set()
+        try:
+            saved = json.loads(raw or "[]")
+        except Exception:
+            saved = []
+        kinds = {
+            "PrivacyValueAllowAll": InputPrivacyValueAllowAll,
+            "PrivacyValueDisallowAll": InputPrivacyValueDisallowAll,
+            "PrivacyValueAllowContacts":
+                InputPrivacyValueAllowContacts,
+            "PrivacyValueDisallowContacts":
+                InputPrivacyValueDisallowContacts,
+            "PrivacyValueAllowPremium":
+                InputPrivacyValueAllowPremium,
+        }
+        rules = []
+        for entry in saved:
+            kind = entry.get("kind")
+            if kind in kinds:
+                rules.append(kinds[kind]())
+            elif kind in ("PrivacyValueAllowUsers",
+                          "PrivacyValueDisallowUsers"):
+                users = [InputUser(user_id=int(u[0]),
+                                   access_hash=int(u[1]))
+                         for u in (entry.get("users") or [])
+                         if int(u[0] or 0)]
+                cls = (InputPrivacyValueAllowUsers
+                       if kind == "PrivacyValueAllowUsers"
+                       else InputPrivacyValueDisallowUsers)
+                if users:
+                    rules.append(cls(users=users))
+        if not rules:
+            rules = [InputPrivacyValueAllowContacts()]
+        try:
+            await self.client(SetPrivacyRequest(
+                key=InputPrivacyKeyStatusTimestamp(), rules=rules))
+        except Exception as e:
+            log("presence privacy restore failed:", e)
+
+    def _presence_allowed_users(self):
+        try:
+            raw = json.loads(
+                get_state("presence_allowed", "") or "[]")
+        except Exception:
+            raw = []
+        out = []
+        for item in raw:
+            try:
+                out.append((int(item[0]), int(item[1])))
+            except Exception:
+                continue
+        return out
+
+    async def _apply_presence(self):
+        """Edit 53 — real presence semantics, as far as Telegram
+        allows:
+        آنلاین: last-seen privacy = همه (AllowAll) + status kept
+        online — everyone sees آنلاین, even people who normally
+        cannot see last-seen.
+        آفلاین: privacy = هیچکس (DisallowAll) except people
+        messaged since enabling (AllowUsers exceptions) + status
+        kept online, so ONLY those exceptions see آنلاین; every
+        one else sees no last-seen («اخیراً» style) until Ali
+        messages them. Telegram has no per-person fake-offline:
+        disallowed viewers get the hidden-last-seen treatment,
+        not an exact «آفلاین» timestamp — honest limit.
+        Both off: the user's original privacy rules are restored.
+        The self never sends read receipts itself; ticks come
+        from Ali's phone app opening a chat."""
+        if not self.client or not self.me:
+            return
+        self._presence_normalize()
+        online = presence_is_on("presence_online")
+        offline = presence_is_on("presence_offline")
+        try:
+            if online or offline:
+                await self._presence_backup_rules()
+            if online:
+                await self.client(SetPrivacyRequest(
+                    key=InputPrivacyKeyStatusTimestamp(),
+                    rules=[InputPrivacyValueAllowAll()]))
+                await self.client(
+                    UpdateStatusRequest(offline=False))
+            elif offline:
+                rules = [InputPrivacyValueDisallowAll()]
+                allowed = self._presence_allowed_users()
+                if allowed:
+                    rules.append(InputPrivacyValueAllowUsers(
+                        users=[InputUser(user_id=uid,
+                                         access_hash=ah)
+                               for uid, ah in allowed]))
+                await self.client(SetPrivacyRequest(
+                    key=InputPrivacyKeyStatusTimestamp(),
+                    rules=rules))
+                await self.client(
+                    UpdateStatusRequest(offline=False))
+            else:
+                await self._presence_restore_rules()
+        except Exception as e:
+            log("presence apply failed:", e)
         await self._presence_action_once()
+
+    async def _presence_note_messaged(self, peer_id):
+        """آفلاین mode: messaging someone makes Ali online TO
+        THEM (privacy exception), nobody else."""
+        if not presence_is_on("presence_offline"):
+            return
+        peer_id = int(peer_id or 0)
+        if not peer_id or peer_id == int(self.owner_id or 0):
+            return
+        allowed = self._presence_allowed_users()
+        if any(uid == peer_id for uid, _ah in allowed):
+            return
+        access_hash = 0
+        try:
+            entity = await self.client.get_entity(peer_id)
+            access_hash = int(
+                getattr(entity, "access_hash", 0) or 0)
+        except Exception:
+            pass
+        allowed.append((peer_id, access_hash))
+        set_state("presence_allowed",
+                  json.dumps([list(x) for x in allowed[-200:]]))
+        self._presence_allowed = {uid for uid, _ah in allowed}
+        await self._apply_presence()
 
     async def _presence_action_once(self):
         if not self.client or not self.me:
@@ -8982,14 +9931,20 @@ class SelfBot:
             log("presence action failed:", e)
 
     async def presence_loop(self):
-        """Sustain presence: chat actions expire in ~5s, online
-        status in ~minutes — refresh both while toggled on."""
+        """Sustain presence: chat actions expire in ~5s (refresh
+        4s); online status in ~minutes (refresh ~50s) while
+        آنلاین OR آفلاین (exceptions must see آنلاین) is on."""
+        last_status = 0.0
         while True:
             try:
                 if self.me and self_is_on():
-                    if presence_is_on("presence_online"):
-                        await self.client(
-                            UpdateStatusRequest(offline=False))
+                    if presence_is_on("presence_online") or \
+                            presence_is_on("presence_offline"):
+                        now = time.time()
+                        if now - last_status >= 50:
+                            last_status = now
+                            await self.client(
+                                UpdateStatusRequest(offline=False))
                     await self._presence_action_once()
             except Exception as e:
                 log("presence loop failed:", e)
@@ -8999,8 +9954,12 @@ class SelfBot:
         """نرخ ارز: current USD/EUR/gold/coin rates (free source,
         cached 10 min in state). Helper answers when connected."""
         text = await asyncio.to_thread(fetch_currency_text)
-        if self._helper_connected() and self._send_via_helper(
-                getattr(event, "chat_id", 0) or 0, text):
+        sent = await self._helper_inline_send(
+            getattr(event, "chat_id", 0) or 0, text)
+        if sent is not None:
+            self._note_self_deleted(
+                getattr(event, "chat_id", 0),
+                getattr(event.message, "id", 0))
             try:
                 await event.message.delete()
             except Exception:
@@ -9142,11 +10101,12 @@ class SelfBot:
         counter_state_save(counter)
         text = "<b>🔢 شمارش پیام: %d</b>" % counter["count"]
         try:
-            if counter.get("via_helper"):
-                self.helper_api("editMessageText", {
-                    "chat_id": counter["chat_id"],
-                    "message_id": counter["msg_id"],
-                    "text": text, "parse_mode": "HTML"})
+            if counter.get("inline_message_id"):
+                # Edit 53 — helper edits its inline counter
+                # message in this chat (never bot PV).
+                if not self._helper_inline_edit(
+                        counter["inline_message_id"], text):
+                    log("counter inline edit rejected")
             elif counter["msg_id"]:
                 await self.client.edit_message(
                     counter["chat_id"], counter["msg_id"], text,
@@ -9156,12 +10116,12 @@ class SelfBot:
 
     # ----- Edit 52: پروکسی -----
     async def proxy_command(self, event):
-        """پروکسی: read the latest messages of @iMTProto and
-        @mtpproxyirani, extract MTProto proxy links (text-link
-        entities on «پروکسی» + plain links), CHECK each one really
-        connects, and show up to 18 fresh working ones as linked
-        «پروکسی» words (3 rows of 6). Helper answers when
-        connected."""
+        """پروکسی: read @iMTProto and @mtpproxyirani (older posts
+        too, Edit 53), extract MTProto proxy links (text-link
+        entities on «پروکسی» + plain links + button URLs), CHECK
+        each one really connects, and show up to 36 fresh working
+        ones as linked «پروکسی» words (6 rows of 6). The helper
+        answers INLINE in this chat (Edit 53)."""
         try:
             import proxy52
         except Exception as e:
@@ -9171,29 +10131,39 @@ class SelfBot:
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         wait = None
         if self._helper_connected():
-            helper = get_helper(self.owner_id)
-            res = self.helper_api("sendMessage", {
-                "chat_id": chat_id,
-                "text": "⏳ در حال پیدا کردن پروکسی‌های سالم...",
-                "parse_mode": "HTML"})
-            if res and res.get("ok"):
-                wait = int((res.get("result") or {})
-                           .get("message_id") or 0)
+            import secrets
+
+            reg = "hreg:proxy:" + secrets.token_hex(4)
+            wait = await self._helper_inline_send(
+                chat_id,
+                "⏳ در حال پیدا کردن پروکسی‌های سالم...",
+                keyboard=[[{"text": "⏳", "callback_data": reg,
+                            "style": "primary"}]],
+                register=reg)
         working = await self._fetch_working_proxies()
         text = proxy52.render_proxy_message(working)
-        if wait:
-            res = self.helper_api("editMessageText", {
-                "chat_id": chat_id, "message_id": wait,
-                "text": text, "parse_mode": "HTML",
-                "disable_web_page_preview": True})
-            if res and res.get("ok"):
+        if wait and wait.get("inline_message_id"):
+            if self._helper_inline_edit(
+                    wait["inline_message_id"], text, keyboard=[]):
+                self._note_self_deleted(
+                    chat_id, getattr(event.message, "id", 0))
                 try:
                     await event.message.delete()
                 except Exception:
                     pass
                 return
-        if self._helper_connected() and self._send_via_helper(
-                chat_id, text):
+        if wait and wait.get("msg_id"):
+            # Registered id unavailable: replace the wait note.
+            try:
+                await self.client.delete_messages(
+                    chat_id, [wait["msg_id"]])
+                self._note_self_deleted(chat_id, wait["msg_id"])
+            except Exception:
+                pass
+        sent = await self._helper_inline_send(chat_id, text)
+        if sent is not None:
+            self._note_self_deleted(
+                chat_id, getattr(event.message, "id", 0))
             try:
                 await event.message.delete()
             except Exception:
@@ -9214,6 +10184,52 @@ class SelfBot:
             await self._notify(event, "این دستور فقط توی گروهه")
             return
         chat_id = int(getattr(event, "chat_id", 0) or 0)
+        # Edit 53 — per-group guards + فیلتر کلمه گروه.
+        if action in GROUP_GUARD_KEYS:
+            guards = group_guards(chat_id)
+            guards[action] = bool(seconds)
+            group_guards_save(chat_id, guards)
+            labels = {v: k for k, v in GROUP_GUARD_COMMANDS.items()}
+            await self._notify(
+                event, "%s %s شد" % (labels.get(action, action),
+                                      "روشن" if seconds
+                                      else "خاموش"))
+            return
+        if action.startswith("gfilter_"):
+            guards = group_guards(chat_id)
+            words = list(guards.get("words") or [])
+            word = seconds
+            if action == "gfilter_add":
+                if word in words:
+                    await self._notify(
+                        event, "این کلمه از قبل توی فیلتر گروهه")
+                    return
+                words.append(word)
+                guards["words"] = words
+                group_guards_save(chat_id, guards)
+                await self._notify(
+                    event, "به فیلتر گروه اضافه شد: %s" % word)
+            elif action == "gfilter_del":
+                if word not in words:
+                    await self._notify(
+                        event, "این کلمه توی فیلتر گروه نیست")
+                    return
+                guards["words"] = [w for w in words if w != word]
+                group_guards_save(chat_id, guards)
+                await self._notify(
+                    event, "از فیلتر گروه حذف شد: %s" % word)
+            elif action == "gfilter_clear":
+                guards["words"] = []
+                group_guards_save(chat_id, guards)
+                await self._notify(event, "فیلتر کلمه گروه پاک شد")
+            else:
+                await self._notify(
+                    event,
+                    "کلمه‌های فیلتر گروه (%d):\n%s"
+                    % (len(words),
+                       "\n".join("• " + w for w in words))
+                    if words else "لیست فیلتر کلمه گروه خالیه")
+            return
         if action == "pin":
             reply_to = getattr(
                 getattr(event.message, "reply_to", None),
@@ -9341,8 +10357,17 @@ class SelfBot:
     async def _apply_chat_format(self, event):
         """پیام بولد/کپی شونده/خط خورده: reformat the owner's own
         outgoing plain-text message with the enabled entities.
-        Commands/panel input/media/link messages are untouched
-        (checked by the caller). Returns True when reformatted."""
+        Edit 53 root cause for کپی شونده: Telegram FORBIDS a code
+        entity overlapping bold/strike entities — <b><code>…</code>
+        </b> is rejected, so with بولد also on the whole edit
+        failed silently and the text stayed unchanged. کپی شونده
+        is therefore EXCLUSIVE: when it is on, the message becomes
+        pure mono (tap-to-copy), bold/strike do not apply.
+        ادیت پیام toggle (default ON): on = send then quickly edit
+        into the formatted form; OFF = delete the original and
+        send the formatted text as a NEW message, preserving the
+        reply target. Commands/panel input/media/link messages
+        are untouched (checked by the caller)."""
         bold = chat_format_is_on("msg_bold")
         copy = chat_format_is_on("msg_copy")
         strike = chat_format_is_on("msg_strike")
@@ -9357,15 +10382,111 @@ class SelfBot:
         escaped = html.escape(text)
         if copy:
             escaped = "<code>%s</code>" % escaped
-        if bold:
-            escaped = "<b>%s</b>" % escaped
-        if strike:
-            escaped = "<s>%s</s>" % escaped
+        else:
+            if bold:
+                escaped = "<b>%s</b>" % escaped
+            if strike:
+                escaped = "<s>%s</s>" % escaped
+        if msg_edit_is_on():
+            try:
+                await msg.edit(escaped, parse_mode="html")
+                return True
+            except Exception as e:
+                log("chat format edit failed:", e)
+                return False
+        # ادیت پیام OFF: delete + resend formatted, same reply
+        # target/context, fast. The resend is marked own so it is
+        # never reformatted again.
+        chat_id = getattr(event, "chat_id", None)
+        reply_to = getattr(msg, "reply_to_msg_id", None)
+        if reply_to is None:
+            rt = getattr(msg, "reply_to", None)
+            reply_to = getattr(rt, "reply_to_msg_id", None)
+        self._note_self_deleted(chat_id, getattr(msg, "id", 0))
         try:
-            await msg.edit(escaped, parse_mode="html")
+            await msg.delete()
+        except Exception as e:
+            log("chat format delete failed:", e)
+            return False
+        try:
+            sent = await self.client.send_message(
+                chat_id, escaped, parse_mode="html",
+                reply_to=reply_to or None)
+            self._mark_own(sent)
             return True
         except Exception as e:
-            log("chat format edit failed:", e)
+            log("chat format resend failed:", e)
+            return False
+
+    async def _group_guard(self, event):
+        """Edit 53 — دستورات گروه guards, enforced on incoming
+        GROUP messages (per-group state): ضد لینک گروه (URL /
+        t.me / @mention links), ضد فوروارد گروه, قفل مدیا گروه,
+        قفل استیکر گروه, فیلتر کلمه گروه — violating messages
+        are deleted (needs admin delete rights; failures are
+        logged, never announced in the group). خوش آمدگویی گروه
+        greets new members. Owner + managers are exempt. Returns
+        True when the message was consumed (deleted/welcomed)."""
+        if not getattr(event, "is_group", False):
+            return False
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        if not chat_id:
+            return False
+        guards = group_guards(chat_id)
+        if not any(guards.get(k) for k in GROUP_GUARD_KEYS) \
+                and not guards.get("words"):
+            return False
+        msg = event.message
+        sender_id = getattr(event, "sender_id", None)
+        # Welcome service messages first.
+        action_obj = getattr(msg, "action", None)
+        if action_obj is not None:
+            if guards.get("guard_welcome") and type(
+                    action_obj).__name__ in (
+                    "MessageActionChatAddUser",
+                    "MessageActionChatJoinedByLink",
+                    "MessageActionChatJoinedByRequest"):
+                try:
+                    sent = await self.client.send_message(
+                        chat_id, "خوش اومدی 🌹")
+                    self._mark_own(sent)
+                except Exception as e:
+                    log("group welcome failed:", e)
+                return True
+            return False
+        if sender_id and (int(sender_id) == int(self.owner_id or 0)
+                          or is_self_manager(sender_id)):
+            return False
+        text = getattr(msg, "text", None) or ""
+        violation = False
+        if guards.get("guard_link") and text and re.search(
+                r"https?://|www\.|t\.me/|@[A-Za-z0-9_]{4,}",
+                text):
+            violation = True
+        elif guards.get("guard_forward") and getattr(
+                msg, "fwd_from", None):
+            violation = True
+        elif guards.get("guard_sticker") and getattr(
+                msg, "sticker", None):
+            violation = True
+        elif guards.get("guard_media") and getattr(
+                msg, "media", None) and not getattr(
+                msg, "sticker", None):
+            violation = True
+        elif guards.get("words") and text:
+            lowered = text.lower()
+            if any(w.lower() in lowered
+                   for w in guards["words"]):
+                violation = True
+        if not violation:
+            return False
+        try:
+            await msg.delete()
+            self._note_self_deleted(
+                chat_id, getattr(msg, "id", 0))
+            return True
+        except Exception as e:
+            log("group guard delete failed:", e)
             return False
 
     async def _word_filter_guard(self, event):
@@ -9389,20 +10510,44 @@ class SelfBot:
             return False
         return True
 
-    # ----- Edit 52: بازی (دوز + dice matches) -----
-    def _game_state_key(self, chat_id, msg_id):
-        return "game_%d_%d" % (int(chat_id), int(msg_id))
+    # ----- Edit 52/53: بازی (دوز + dice matches) -----
+    # Edit 53 — boards/matches are helper INLINE messages in the
+    # chat where بازی was started (never the bot PV). Game state
+    # is keyed by a token embedded in callback data
+    # (game_tok_<token>); an index game_msg_<chat>_<msg> -> token
+    # lets the self detect dice-emoji REPLIES to the match
+    # message (the helper bot may not see group replies — privacy
+    # mode / not a member — so rolls are detected by the SELF
+    # account and fed to the engine here).
+    def _game_state_key(self, token):
+        return "game_tok_" + str(token)
 
-    def _save_game(self, chat_id, msg_id, data):
-        set_state(self._game_state_key(chat_id, msg_id),
+    def _save_game(self, token, data):
+        set_state(self._game_state_key(token),
                   json.dumps(data, ensure_ascii=False))
-        self._games[(int(chat_id), int(msg_id))] = data
+        chat_id = int(data.get("chat_id") or 0)
+        msg_id = int(data.get("msg_id") or 0)
+        if chat_id and msg_id:
+            set_state("game_msg_%d_%d" % (chat_id, msg_id),
+                      str(token))
+        self._games[str(token)] = data
+
+    def _load_game(self, token):
+        try:
+            data = json.loads(get_state(
+                self._game_state_key(token), "") or "{}")
+        except Exception:
+            data = {}
+        return data if isinstance(data, dict) and data else None
 
     async def game_start_ttt(self, event):
-        """دوز typed / panel: helper sends the board (9 unstyled
-        glass buttons), waits for a second player. Without a
-        helper the self explains (buttons need a bot)."""
+        """دوز typed / panel: helper sends the board INLINE in
+        this chat (9 unstyled glass buttons), waits for a second
+        player. Without a helper the self explains (buttons need
+        a bot)."""
         import games52
+        import secrets
+
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         if not self._helper_connected():
             await self._notify(
@@ -9411,41 +10556,45 @@ class SelfBot:
         me = await self._refresh_me()
         host_name = (getattr(me, "first_name", "") or "بازیکن")
         game = games52.TicTacToe(self.owner_id, host_name)
+        token = secrets.token_hex(5)
         text = "<b>❌⭕ دوز</b>\n" + game.status_text()
-        keyboard = _ttt_keyboard(game, chat_id, 0)
-        helper = get_helper(self.owner_id)
-        res = self.helper_api("sendMessage", {
-            "chat_id": chat_id, "text": text, "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": keyboard}})
-        if not res or not res.get("ok"):
+        sent = await self._helper_inline_send(
+            chat_id, text, keyboard=_ttt_keyboard(game, token))
+        if sent is None:
             await self._notify(
                 event, "هلپر نتونست توی این چت پیام بده")
             return
-        msg_id = int((res.get("result") or {}).get("message_id") or 0)
-        # Re-render with the real message id in callback data.
-        self.helper_api("editMessageReplyMarkup", {
-            "chat_id": chat_id, "message_id": msg_id,
-            "reply_markup": {"inline_keyboard":
-                             _ttt_keyboard(game, chat_id, msg_id)}})
-        self._save_game(chat_id, msg_id, {
+        self._save_game(token, {
             "type": "ttt", "host_uid": self.owner_id,
+            "chat_id": chat_id,
+            "msg_id": int(sent.get("msg_id") or 0),
+            "inline_message_id": "",
             "game": game.to_dict()})
+        self._note_self_deleted(
+            chat_id, getattr(event.message, "id", 0))
         try:
             await event.message.delete()
         except Exception:
             pass
 
     async def game_start_dice(self, chat_id, game_key, rounds,
-                              panel_msg_id=0):
-        """بازی page: rounds chosen -> the SAME panel message edits
-        into the waiting match (helper edits), players reply with
-        the animated emoji on it. Returns True when started."""
+                              panel_msg_id=0,
+                              inline_message_id=""):
+        """بازی page: rounds chosen -> the SAME panel message
+        edits into the waiting match (helper edits by
+        inline_message_id), players reply with the animated
+        emoji on it. Without a panel message (mini app), a fresh
+        inline match message is summoned into the chat.
+        Returns True when started."""
         import games52
+        import secrets
+
         me = await self._refresh_me()
         host_name = (getattr(me, "first_name", "") or "بازیکن")
         match = games52.DiceMatch(game_key, int(rounds),
                                   self.owner_id, host_name)
         spec = games52.GAMES[game_key]
+        token = secrets.token_hex(5)
         text = ("<b>%s %s — %d دست</b>\n%s\n\n"
                 "بازیکن دوم روی «پیوستن» بزنه، بعد هر بازیکن به "
                 "نوبت ایموجی %s رو روی همین پیام ریپلای کنه."
@@ -9453,47 +10602,45 @@ class SelfBot:
                    match.status_text(), spec["emoji"]))
         keyboard = [[{
             "text": "🎮 پیوستن به بازی",
-            "callback_data": "hg2:join:%d:%d" % (chat_id, panel_msg_id),
+            "callback_data": "hg2:join:" + token,
             "style": "primary"}]]
-        if panel_msg_id:
+        msg_id = int(panel_msg_id or 0)
+        if inline_message_id:
+            if not self._helper_inline_edit(
+                    inline_message_id, text, keyboard=keyboard):
+                return False
+        elif msg_id:
+            # Legacy message-form panel (bot can edit it directly).
             res = self.helper_api("editMessageText", {
-                "chat_id": chat_id, "message_id": panel_msg_id,
+                "chat_id": chat_id, "message_id": msg_id,
                 "text": text, "parse_mode": "HTML",
                 "reply_markup": {"inline_keyboard": keyboard}})
             if not res or not res.get("ok"):
-                # Photo panel: caption edit.
                 res = self.helper_api("editMessageCaption", {
-                    "chat_id": chat_id, "message_id": panel_msg_id,
+                    "chat_id": chat_id, "message_id": msg_id,
                     "caption": text, "parse_mode": "HTML",
                     "reply_markup": {"inline_keyboard": keyboard}})
             if not res or not res.get("ok"):
                 return False
-            msg_id = int(panel_msg_id)
         else:
-            res = self.helper_api("sendMessage", {
-                "chat_id": chat_id, "text": text,
-                "parse_mode": "HTML",
-                "reply_markup": {"inline_keyboard": keyboard}})
-            if not res or not res.get("ok"):
+            sent = await self._helper_inline_send(
+                int(chat_id), text, keyboard=keyboard)
+            if sent is None:
                 return False
-            msg_id = int((res.get("result") or {})
-                         .get("message_id") or 0)
-            self.helper_api("editMessageReplyMarkup", {
-                "chat_id": chat_id, "message_id": msg_id,
-                "reply_markup": {"inline_keyboard": [[{
-                    "text": "🎮 پیوستن به بازی",
-                    "callback_data": "hg2:join:%d:%d"
-                                     % (chat_id, msg_id),
-                    "style": "primary"}]]}})
-        self._save_game(chat_id, msg_id, {
+            msg_id = int(sent.get("msg_id") or 0)
+        self._save_game(token, {
             "type": "dice", "host_uid": self.owner_id,
+            "chat_id": int(chat_id), "msg_id": msg_id,
+            "inline_message_id": inline_message_id or "",
             "game": match.to_dict()})
         return True
 
     async def _game_roll_tick(self, event):
-        """An incoming (or own) dice-emoji reply to a game message:
-        record the REAL roll (no cheat), edit the match message.
-        True when consumed as a game roll."""
+        """An incoming (or own) dice-emoji reply to a game
+        message: record the REAL roll (no cheat), edit the match
+        message. Detected by the SELF account (Edit 53 — the
+        helper bot cannot see group replies when it is not a
+        member / privacy mode is on). True when consumed."""
         if not self_is_on():
             return False  # وضعیت سلف off: the match is paused
         msg = event.message
@@ -9502,20 +10649,26 @@ class SelfBot:
         if not reply_to:
             return False
         chat_id = int(getattr(event, "chat_id", 0) or 0)
-        raw = get_state(self._game_state_key(chat_id, reply_to), "")
-        if not raw:
+        token = get_state(
+            "game_msg_%d_%d" % (chat_id, int(reply_to)), "")
+        if not token:
             return False
-        try:
-            data = json.loads(raw)
-        except Exception:
-            return False
-        if data.get("type") != "dice":
+        data = self._load_game(token)
+        if not data or data.get("type") != "dice":
             return False
         value = self._fun_value(msg)
         if value is None:
             return False
+        # The roll must be THIS match's emoji.
         import games52
+
         match = games52.DiceMatch.from_dict(data["game"])
+        spec = games52.GAMES[match.game_key]
+        media = getattr(msg, "media", None)
+        emoji = getattr(media, "emoticon", None) \
+            or getattr(media, "emoji", None)
+        if emoji and emoji != spec["emoji"]:
+            return False
         sender = int(getattr(event, "sender_id", 0) or 0)
         if getattr(msg, "out", False):
             sender = self.owner_id
@@ -9523,49 +10676,83 @@ class SelfBot:
         if not ok:
             return True  # a game reply, just not a valid roll
         data["game"] = match.to_dict()
-        self._save_game(chat_id, int(reply_to), data)
-        spec = games52.GAMES[match.game_key]
+        self._save_game(token, data)
         text = ("<b>%s %s — %d دست</b>\n%s"
                 % (spec["emoji"], spec["fa_name"], match.rounds,
                    match.status_text()))
         keyboard = [] if match.finished else [[{
             "text": "🎮 پیوستن به بازی",
-            "callback_data": "hg2:join:%d:%d" % (chat_id, reply_to),
+            "callback_data": "hg2:join:" + token,
             "style": "primary"}]]
-        res = self.helper_api("editMessageText", {
-            "chat_id": chat_id, "message_id": int(reply_to),
-            "text": text, "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": keyboard}})
-        if not res or not res.get("ok"):
-            self.helper_api("editMessageCaption", {
+        inline_id = str(data.get("inline_message_id") or "")
+        if inline_id:
+            self._helper_inline_edit(inline_id, text,
+                                     keyboard=keyboard)
+        else:
+            res = self.helper_api("editMessageText", {
                 "chat_id": chat_id, "message_id": int(reply_to),
-                "caption": text, "parse_mode": "HTML",
+                "text": text, "parse_mode": "HTML",
                 "reply_markup": {"inline_keyboard": keyboard}})
+            if not res or not res.get("ok"):
+                self.helper_api("editMessageCaption", {
+                    "chat_id": chat_id,
+                    "message_id": int(reply_to),
+                    "caption": text, "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": keyboard}})
         return True
 
     # ----- Edit 52: پاکسازی چنل -----
     async def cleanup_scan(self, payload, mini=False):
-        """شروع شناسایی: iterate dialogs, classify (cleanup52),
-        store the scan in state, edit progress into the panel.
-        Protected (own/admin/helper/teror/saved) chats are listed
-        in counts but excluded from cleanup lists."""
+        """شروع شناسایی (Edit 53 census): iterate dialogs with
+        LIVE progress (the Edit 52 hang: no progress until every
+        dialog was collected, and any exception left the panel on
+        loading forever), classify each dialog exactly once via
+        cleanup52.build_scan, verify the census, ALWAYS edit the
+        panel with the result or the error. Protected chats are
+        counted in the census, excluded from cleanup lists."""
         import cleanup52
-        chat_id = self._panel_chat_id(payload)
         helper = get_helper(self.owner_id) or {}
         protected_ids = {self.owner_id, MAIN_BOT_ID,
                          int(helper.get("bot_id") or 0)}
-        categories = {}
-        protected = []
-        total = 0
+        self._cleanup_cancelled = False
+        dialogs = []
         try:
-            dialogs = []
+            if not mini:
+                await asyncio.to_thread(
+                    self.edit_panel,
+                    "<b>🧹 پاکسازی اکانت — در حال شناسایی...</b>")
             async for dialog in self.client.iter_dialogs():
                 dialogs.append(dialog)
+                if len(dialogs) % 50 == 0:
+                    if self._cleanup_cancelled \
+                            or not self_is_on():
+                        raise RuntimeError(
+                            "شناسایی متوقف شد")
+                    if not mini:
+                        await asyncio.to_thread(
+                            self.edit_panel,
+                            "<b>🧹 پاکسازی اکانت — در حال "
+                            "شناسایی...</b>\n\n%d چت تا الان"
+                            % len(dialogs))
+        except RuntimeError as e:
+            if not mini:
+                await asyncio.to_thread(
+                    self.edit_panel, "<b>⏸ %s</b>" % e,
+                    panel_back_keyboard())
+            return {"categories": {}, "total": 0,
+                    "ts": int(time.time()), "error": str(e)}
         except Exception as e:
             log("cleanup scan dialogs failed:", e)
-            dialogs = []
+            if not mini:
+                await asyncio.to_thread(
+                    self.edit_panel,
+                    "<b>❌ شناسایی نشد</b> — دوباره تلاش کن",
+                    panel_back_keyboard())
+            return {"categories": {}, "total": 0,
+                    "ts": int(time.time()), "error": str(e)}
         now = int(time.time())
-        for i, dialog in enumerate(dialogs):
+        records = []
+        for dialog in dialogs:
             entity = getattr(dialog, "entity", None)
             if entity is None:
                 continue
@@ -9573,8 +10760,8 @@ class SelfBot:
             kind = type(entity).__name__
             is_bot = bool(getattr(entity, "bot", False))
             if kind == "Channel":
-                dkind = "group" if getattr(entity, "megagroup", False) \
-                    else "channel"
+                dkind = "group" if getattr(
+                    entity, "megagroup", False) else "channel"
             elif kind == "Chat":
                 dkind = "group"
             elif is_bot:
@@ -9582,14 +10769,15 @@ class SelfBot:
             else:
                 dkind = "user"
             top = getattr(dialog, "message", None)
-            d = {
+            records.append({
+                "id": eid,
                 "kind": dkind,
                 "title": getattr(dialog, "title", "") or
                          getattr(entity, "title", "") or
                          getattr(entity, "first_name", "") or "",
                 "username": getattr(entity, "username", "") or "",
-                "messages_count": int(getattr(top, "id", 0) or 0)
-                                  or None,
+                "messages_count": int(
+                    getattr(top, "id", 0) or 0) or None,
                 "last_message_ts": int(dialog.date.timestamp())
                                    if getattr(dialog, "date", None)
                                    else None,
@@ -9598,34 +10786,27 @@ class SelfBot:
                     getattr(entity, "creator", False)
                     or getattr(entity, "admin_rights", None)),
                 "is_helper_or_teror": eid in protected_ids,
-                "is_contact": bool(getattr(entity, "contact", False)),
+                "is_contact": bool(
+                    getattr(entity, "contact", False)),
                 "is_deleted_account": bool(
                     getattr(entity, "deleted", False)),
                 "is_bot": is_bot,
-            }
-            category, is_protected = cleanup52.classify_dialog(d, now=now)
-            if category:
-                if is_protected:
-                    protected.append(eid)
-                else:
-                    categories.setdefault(category, []).append(eid)
-                    total += 1
-            if not self_is_on():
-                raise RuntimeError(
-                    "سلف خاموش شد — شناسایی متوقف شد")
-            if not mini and dialogs and (i % 25 == 0
-                                         or i == len(dialogs) - 1):
-                pct = int((i + 1) * 100 / len(dialogs))
-                self.edit_panel(
-                    "<b>🧹 پاکسازی چنل — در حال شناسایی...</b>\n\n"
-                    "%s %d%%" % (video_link_bar(pct), pct))
-        scan = {"categories": categories, "protected": protected,
-                "total": total, "ts": now}
+            })
+        try:
+            scan = cleanup52.build_scan(records, now=now)
+        except Exception as e:
+            log("cleanup census failed:", e)
+            scan = {"categories": {}, "total": 0, "ts": now,
+                    "error": str(e)}
+        if scan.get("verify") and not scan["verify"].get("ok"):
+            log("cleanup census verify failed:",
+                scan["verify"].get("errors"))
         self._cleanup_scan = scan
         set_state("cleanup_scan", json.dumps(scan))
         if not mini:
             text, keyboard = _cleanup_result_page(scan)
-            self.edit_panel(text, keyboard=keyboard)
+            await asyncio.to_thread(
+                self.edit_panel, text, keyboard)
             set_panel_state(self.owner_id, page="cleanup_result",
                             awaiting="")
         return scan
@@ -9666,6 +10847,13 @@ class SelfBot:
         categories = scan.get("categories") or {}
         if category == "all":
             ids = [eid for lst in categories.values() for eid in lst]
+        elif category == "bot":
+            # Edit 53 — بات ها aggregate (پورن + معمولی).
+            ids = list((scan.get("aggregate_categories")
+                        or {}).get("bot") or [])
+            if not ids:
+                ids = (list(categories.get("porn_bot") or [])
+                       + list(categories.get("normal_bot") or []))
         else:
             ids = list(categories.get(category) or [])
         if not ids:
@@ -9673,8 +10861,9 @@ class SelfBot:
         done = 0
         processed = []
         stopped = False
+        self._cleanup_cancelled = False
         for i, eid in enumerate(ids):
-            if not self_is_on():
+            if not self_is_on() or self._cleanup_cancelled:
                 stopped = True
                 break
             try:
@@ -9700,10 +10889,29 @@ class SelfBot:
         # rest (still bound by the scan's 1-hour expiry).
         done_set = set(processed)
         for key in list(categories.keys()):
+            before = len(categories[key])
             categories[key] = [eid for eid in categories[key]
                                if eid not in done_set]
+            removed = before - len(categories[key])
+            if removed:
+                for field in ("counts", "deletable_counts"):
+                    if isinstance(scan.get(field), dict) \
+                            and key in scan[field]:
+                        scan[field][key] = max(
+                            0, int(scan[field][key]) - removed)
         scan["categories"] = categories
         scan["total"] = sum(len(v) for v in categories.values())
+        if isinstance(scan.get("aggregate_categories"), dict):
+            scan["aggregate_categories"]["bot"] = (
+                list(categories.get("porn_bot") or [])
+                + list(categories.get("normal_bot") or []))
+            if isinstance(scan.get("deletable_counts"), dict):
+                scan["deletable_counts"]["bot"] = len(
+                    scan["aggregate_categories"]["bot"])
+            if isinstance(scan.get("counts"), dict):
+                scan["counts"]["bot"] = (
+                    int(scan["counts"].get("porn_bot") or 0)
+                    + int(scan["counts"].get("normal_bot") or 0))
         self._cleanup_scan = scan
         set_state("cleanup_scan", json.dumps(scan))
         if stopped:
@@ -9739,24 +10947,26 @@ class SelfBot:
 
     async def _autoclicker_edit(self, run):
         text = self._autoclicker_text(run)
-        if run.get("via_helper"):
-            res = self.helper_api("editMessageText", {
-                "chat_id": run["chat_id"],
-                "message_id": run["msg_id"],
-                "text": text, "parse_mode": "HTML"})
-            if res and res.get("ok"):
+        kb = [[{"text": "لغو", "style": "danger",
+                "callback_data": "hreg:autoclicker:"
+                                 + run.get("reg_token", "")}]] \
+            if not run.get("finished") else []
+        if run.get("inline_message_id"):
+            if self._helper_inline_edit(
+                    run["inline_message_id"], text, kb):
                 return
         try:
             await self.client.edit_message(
-                run["chat_id"], run["msg_id"], text, parse_mode="html")
+                run["chat_id"], run["msg_id"], text,
+                parse_mode="html")
         except Exception as e:
             log("autoclicker checklist edit failed:", e)
 
     async def autoclicker_start(self, event, link=""):
-        """شناسایی جوین اجباری on a bot link/message: helper replies
-        on that same message with the checklist (✗→✓ + % bar);
-        the flow then runs step by step. link may come from the
-        panel reply-capture."""
+        """شناسایی جوین اجباری on a bot link/message. Edit 53 —
+        the checklist is a helper INLINE message in this chat
+        (never the bot PV, never quoting a possibly-deleted
+        target message)."""
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         reply_to = getattr(getattr(event.message, "reply_to", None),
                            "reply_to_msg_id", None)
@@ -9781,27 +10991,35 @@ class SelfBot:
                        "یا لینکش رو بده")
             return
         run = {
-            "chat_id": chat_id, "msg_id": 0, "via_helper": False,
+            "chat_id": chat_id, "msg_id": 0,
+            "inline_message_id": "", "reg_token": "",
             "bot": bot_username, "start": start_param,
             "steps": ["✗"] * len(self.AUTOCLICKER_STEPS),
             "notes": {}, "joined": [], "queue": asyncio.Queue(),
-            "kept_link": "", "saved": False,
+            "kept_link": "", "saved": False, "cancelled": False,
+            "finished": False, "started_at": time.time(),
         }
         text = self._autoclicker_text(run)
-        if self._helper_connected():
-            data = {"chat_id": chat_id, "text": text,
-                    "parse_mode": "HTML"}
-            if reply_to:
-                data["reply_to_message_id"] = int(reply_to)
-            res = self.helper_api("sendMessage", data)
-            if res and res.get("ok"):
-                run["msg_id"] = int((res.get("result") or {})
-                                    .get("message_id") or 0)
-                run["via_helper"] = bool(run["msg_id"])
-        if not run["msg_id"]:
-            sent = await self._reply(event, text)
-            run["msg_id"] = int(getattr(sent, "id", 0) or 0)
+        reg_token = secrets.token_hex(6)
+        run["reg_token"] = reg_token
+        kb = [[{"text": "لغو", "style": "danger",
+                "callback_data": "hreg:autoclicker:" + reg_token}]]
+        sent = await self._helper_inline_send(
+            chat_id, text, keyboard=kb)
+        if sent is not None:
+            run["msg_id"] = sent["msg_id"]
+            run["inline_message_id"] = \
+                await self._register_inline_message(
+                    "autoclicker", reg_token, chat_id,
+                    sent["msg_id"])
+        else:
+            msg = await self.client.send_message(
+                chat_id, text, parse_mode="html")
+            self._mark_own(msg)
+            run["msg_id"] = int(getattr(msg, "id", 0) or 0)
         self._autoclicker = run
+        self._note_self_deleted(
+            chat_id, getattr(event.message, "id", 0))
         try:
             await event.message.delete()
         except Exception:
@@ -9809,36 +11027,102 @@ class SelfBot:
         asyncio.create_task(self._autoclicker_run(run))
 
     async def _autoclicker_wait(self, run, timeout=60):
-        """Next message from the target bot (or None on timeout)."""
+        """Next message from the target bot (or None on timeout /
+        cancel)."""
+        if run.get("cancelled"):
+            return None
         try:
             return await asyncio.wait_for(run["queue"].get(), timeout)
         except asyncio.TimeoutError:
             return None
 
+    def _ac_fresh(self, run, msg):
+        """True when a history message belongs to THIS run (not
+        an old burst from a previous run with the same bot).
+        Messages without a date (fakes) pass."""
+        date = getattr(msg, "date", None)
+        if date is None:
+            return True
+        try:
+            ts = date.timestamp()
+        except Exception:
+            return True
+        return ts >= float(run.get("started_at") or 0) - 5
+
+    async def _autoclicker_collect(self, run, first, window=10,
+                                   quiet=3.0):
+        """Gather the bot's opening burst: the first message plus
+        everything arriving within `window`s (quiet `quiet`s ends
+        it), then re-fetch the bot chat history and merge — the
+        channel buttons may sit on a later message or arrive by
+        EDIT (the Morphin case: channels ONLY in URL buttons)."""
+        msgs = [first] if first is not None else []
+        deadline = time.time() + window
+        while time.time() < deadline and not run.get("cancelled"):
+            msg = await self._autoclicker_wait(
+                run, min(quiet, max(0.1, deadline - time.time())))
+            if msg is None:
+                break
+            msgs.append(msg)
+        try:
+            history = await self.client.get_messages(
+                run["bot"], limit=10)
+            seen = {int(getattr(m, "id", 0) or 0) for m in msgs}
+            for m in history or []:
+                if m is not None and int(
+                        getattr(m, "id", 0) or 0) not in seen \
+                        and self._ac_fresh(run, m):
+                    msgs.append(m)
+        except Exception as e:
+            log("autoclicker history merge failed:", e)
+        return msgs
+
+    def _autoclicker_confirm_button(self, msgs):
+        """(msg, button_text) of the confirm callback button —
+        تایید عضویت/عضوم شدم/جوین شدم/دانلود/بررسی عضویت... —
+        URL buttons are channels, never the confirm."""
+        for msg in msgs:
+            markup = getattr(msg, "reply_markup", None)
+            for row in getattr(markup, "rows", None) or []:
+                for btn in getattr(row, "buttons", None) or []:
+                    if getattr(btn, "url", None):
+                        continue
+                    text = getattr(btn, "text", "") or ""
+                    if is_confirm_button(text) and not \
+                            is_reaction_button(text):
+                        return msg, text
+        return None, None
+
     async def _autoclicker_run(self, run):
         """The forced-join flow. Every step marks ✓/✗(failed note)
         and the checklist edits; failures report, never hang."""
         try:
-            # ۱ استارت ربات
             cmd = "/start" + ((" " + run["start"]) if run["start"]
                               else "")
             await self.client.send_message(run["bot"], cmd)
             msg = await self._autoclicker_wait(run, 30)
             if msg is None:
                 run["notes"]["0"] = "ربات جواب نداد"
+                run["finished"] = True
                 await self._autoclicker_edit(run)
                 return
             run["steps"][0] = "✓"
             await self._autoclicker_edit(run)
-            await self._autoclicker_round(run, msg)
+            msgs = await self._autoclicker_collect(run, msg)
+            await self._autoclicker_round(run, msgs)
         except Exception as e:
             log("autoclicker run failed:", e)
             run["notes"]["0"] = "خطا: %s" % e
+            run["finished"] = True
             await self._autoclicker_edit(run)
 
-    async def _autoclicker_round(self, run, msg):
-        # ۲ شناسایی چنل ها
-        channels = _extract_channel_links(msg)
+    async def _autoclicker_round(self, run, msgs):
+        # ۲ شناسایی چنل ها — text + entities + ALL URL buttons.
+        channels = []
+        for m in msgs:
+            for chan in _extract_channel_links(m):
+                if chan not in channels:
+                    channels.append(chan)
         if channels:
             run["steps"][1] = "✓"
             run["notes"]["1"] = "%d چنل: %s" % (
@@ -9849,6 +11133,8 @@ class SelfBot:
         await self._autoclicker_edit(run)
         # ۳ جوین دونه‌دونه با تاخیر ۳ ثانیه
         for chan in channels:
+            if run.get("cancelled"):
+                break
             try:
                 await self._join_channel(chan)
                 run["joined"].append(chan)
@@ -9861,35 +11147,68 @@ class SelfBot:
             run["notes"]["2"] = "%d از %d جوین شد" % (
                 len(run["joined"]), len(channels))
         await self._autoclicker_edit(run)
-        # ۴ کلیک «جوین شدم»
-        clicked = await self._click_button(msg, ("جوین شدم", "عضو شدم",
-                                                 "joined"))
+        # ۴ کلیک دکمه تایید — even when no channel was found
+        # (the bot may only want the confirm tap).
+        clicked = False
+        cmsg, ctext = self._autoclicker_confirm_button(msgs)
+        if cmsg is not None:
+            try:
+                await cmsg.click(text=ctext)
+                clicked = True
+            except Exception as e:
+                log("autoclicker confirm click failed:", e)
         if not clicked:
-            msg2 = await self._autoclicker_wait(run, 15)
-            if msg2 is not None:
-                msg = msg2
-                clicked = await self._click_button(
-                    msg, ("جوین شدم", "عضو شدم", "joined"))
+            more = await self._autoclicker_collect(
+                run, await self._autoclicker_wait(run, 10),
+                window=6, quiet=2.0)
+            cmsg, ctext = self._autoclicker_confirm_button(more)
+            if cmsg is not None:
+                try:
+                    await cmsg.click(text=ctext)
+                    clicked = True
+                except Exception as e:
+                    log("autoclicker confirm click failed:", e)
+            msgs = msgs + more
         run["steps"][3] = "✓" if clicked else "✗"
         if not clicked:
-            run["notes"]["3"] = "دکمه جوین شدم پیدا نشد"
+            run["notes"]["3"] = "دکمه تایید پیدا نشد"
         await self._autoclicker_edit(run)
-        # ۵ صبر پیام بازدید/ری‌اکشن — or the file directly
-        deadline = time.time() + 90
-        file_msg = None
-        while time.time() < deadline:
-            msg = await self._autoclicker_wait(
-                run, max(1, deadline - time.time()))
+        # ۵-۷ collect the file burst: EVERY album item + media
+        # until the timer message / quiet period. Timer seconds
+        # ([30] ثانیه) cap the wait so files are saved BEFORE
+        # the bot deletes them.
+        media_msgs = []
+        timer_deadline = None
+        deadline = time.time() + 120
+        last_media = 0.0
+        while time.time() < deadline and not run.get("cancelled"):
+            wait = 20
+            if timer_deadline:
+                wait = min(wait, max(0.5, timer_deadline
+                                     - time.time()))
+            elif media_msgs:
+                wait = min(wait, 6)
+            msg = await self._autoclicker_wait(run, wait)
             if msg is None:
-                break
-            if getattr(msg, "media", None):
-                file_msg = msg
-                break
+                if media_msgs or timer_deadline:
+                    break
+                continue
             text = (getattr(msg, "text", None) or "")
+            secs = parse_timer_seconds(text)
+            if secs:
+                timer_deadline = time.time() + max(2, secs - 2)
+                deadline = min(deadline, timer_deadline + 5)
+                continue
+            if getattr(msg, "media", None):
+                if int(getattr(msg, "id", 0) or 0) not in {
+                        int(getattr(m, "id", 0) or 0)
+                        for m in media_msgs}:
+                    media_msgs.append(msg)
+                last_media = time.time()
+                continue
             link = _extract_bot_link(msg)
-            if link and _parse_bot_link(link)[0]:
-                # Repeat-link bot: KEEP the link immediately (it is
-                # deleted seconds later), ask in Saved Messages.
+            if link and _parse_bot_link(link)[0] and \
+                    not media_msgs:
                 run["kept_link"] = link
                 run["steps"][4] = "✓"
                 run["notes"]["4"] = "لینک بعدی نگه داشته شد"
@@ -9902,47 +11221,89 @@ class SelfBot:
                                           "بازدید کردم")):
                 run["steps"][4] = "✓"
                 await self._autoclicker_edit(run)
-                # ۶ بعد از ۵ تا ۱۰ ثانیه کلیک
                 await asyncio.sleep(7)
-                clicked = await self._click_button(
+                clicked2 = await self._click_button(
                     msg, ("ری اکشن زدم", "بازدید کردم", "انجام شد"))
-                run["steps"][5] = "✓" if clicked else "✗"
-                if not clicked:
+                run["steps"][5] = "✓" if clicked2 else "✗"
+                if not clicked2:
                     run["notes"]["5"] = "دکمه پیدا نشد"
                 await self._autoclicker_edit(run)
+                deadline = time.time() + 120
                 continue
-        if file_msg is None:
-            # One more wait for the file after the click.
-            msg = await self._autoclicker_wait(run, 60)
-            if msg is not None and getattr(msg, "media", None):
-                file_msg = msg
-            elif msg is not None:
-                link = _extract_bot_link(msg)
-                if link:
-                    run["kept_link"] = link
-                    await self._autoclicker_ask_continue(run)
-                    return
-        if file_msg is None:
+            # A fresh confirm button mid-flow (second gate).
+            cmsg, ctext = self._autoclicker_confirm_button([msg])
+            if cmsg is not None and not media_msgs:
+                try:
+                    await cmsg.click(text=ctext)
+                except Exception as e:
+                    log("autoclicker re-confirm failed:", e)
+        if not media_msgs:
+            # History sweep: album items may have arrived while
+            # we were clicking (queue only feeds live events).
+            try:
+                history = await self.client.get_messages(
+                    run["bot"], limit=15)
+                for m in history or []:
+                    if m is not None and getattr(m, "media", None) \
+                            and not getattr(m, "out", False) \
+                            and self._ac_fresh(run, m):
+                        media_msgs.append(m)
+            except Exception as e:
+                log("autoclicker media sweep failed:", e)
+        if not media_msgs:
             run["notes"]["6"] = "فایل نیومد"
+            run["finished"] = True
             await self._autoclicker_edit(run)
             await self._autoclicker_leave(run)
             return
-        # ۷ سیو فایل
-        try:
-            sent = await self.client.send_message(
-                "me", file_msg, parse_mode="html")
-            self._mark_own(sent)
-            run["saved"] = True
+        # ۷ سیو همه فایل‌ها (آلبوم کامل) — forward, else
+        # download + reupload (forwarding-restricted bots).
+        saved = 0
+        for m in media_msgs:
+            try:
+                sent = await self.client.forward_messages("me", m)
+                self._mark_own(sent)
+                saved += 1
+                continue
+            except Exception as e:
+                log("autoclicker forward failed, downloading:", e)
+            try:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                ext = getattr(getattr(m, "file", None), "ext", "") \
+                    or ""
+                path = os.path.join(
+                    CACHE_DIR, "ac_%s_%s%s" % (
+                        int(time.time()),
+                        getattr(m, "id", 0), ext))
+                got = await m.download_media(file=path)
+                if got and os.path.exists(path) \
+                        and os.path.getsize(path) > 0:
+                    sent = await self.client.send_file(
+                        "me", path,
+                        caption=(getattr(m, "text", None)
+                                 or None))
+                    self._mark_own(sent)
+                    saved += 1
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            except Exception as e:
+                log("autoclicker save one failed:", e)
+        run["saved"] = saved > 0
+        if saved:
             run["steps"][4] = run["steps"][5] = "✓"
             run["steps"][6] = "✓"
-        except Exception as e:
-            log("autoclicker save failed:", e)
+            run["notes"]["6"] = "%d فایل سیو شد" % saved
+        else:
             run["notes"]["6"] = "سیو نشد"
+        run["finished"] = True
         await self._autoclicker_edit(run)
         await self._autoclicker_leave(run)
 
     async def _autoclicker_ask_continue(self, run):
-        """Saved Messages: continue with the kept link or leave?"""
+        """Saved Messages: continue with the kept link or leave?
+        Inline helper message INTO Saved Messages (Edit 53)."""
         text = ("<b>🤖 ربات یه لینک دیگه داد</b>\n"
                 "لینک رو نگه داشتم. ادامه بدم؟")
         keyboard = [
@@ -9951,18 +11312,15 @@ class SelfBot:
             [{"text": "نه، از چنل ها لفت بده",
               "callback_data": "hac:leave", "style": "danger"}],
         ]
-        if self._helper_connected():
-            res = self.helper_api("sendMessage", {
-                "chat_id": self.owner_id, "text": text,
-                "parse_mode": "HTML",
-                "reply_markup": {"inline_keyboard": keyboard}})
-            if res and res.get("ok"):
-                return
-        sent = await self.client.send_message(
+        sent = await self._helper_inline_send(
+            int(self.owner_id or 0), text, keyboard=keyboard)
+        if sent is not None:
+            return
+        msg = await self.client.send_message(
             "me", text + "\n(هلپر وصل نیست — برای ادامه دستور "
                          "شناسایی جوین اجباری رو دوباره بزن)",
             parse_mode="html")
-        self._mark_own(sent)
+        self._mark_own(msg)
 
     async def autoclicker_decide(self, continue_run):
         run = self._autoclicker
@@ -10075,7 +11433,12 @@ class SelfBot:
         ids = await self._collect_own_ids(chat_id, count, exclude)
         found = len(ids)
         done = 0
+        self._delete_cancelled = False
         for i in range(0, found, self.DELETE_BATCH):
+            if getattr(self, "_delete_cancelled", False):
+                log("delete: stopped by user (%d/%d)"
+                    % (done, found))
+                break
             if not self_is_on():
                 log("delete: stopped, self turned off (%d/%d)"
                     % (done, found))
@@ -10572,7 +11935,9 @@ class SelfBot:
             clear_session()
             set_login("idle")
             return
-        if self.me and state == "code_requested" and not get_session():
+        if self.me and state in ("code_requested",
+                                 "session_requested") \
+                and not get_session():
             # Edit 51 — logout-then-login race: the mini app deleted
             # the session row and queued a fresh code request before
             # this process consumed the logged_out state (or the
@@ -10653,6 +12018,46 @@ class SelfBot:
             except Exception as e:
                 log("sign_in failed:", e)
                 set_login("failed", error="ورود نشد — دوباره تلاش کن")
+        elif state == "session_requested":
+            # Edit 53 — ورود با سشن: validate the pasted Telethon
+            # session string by CONNECTING with it. The string is
+            # a credential: never logged, never echoed, cleared
+            # from the row whatever happens.
+            pasted = (row.get("session_string") or "").strip()
+            set_login("session_requested", session_string="")
+            if not valid_session_string(pasted):
+                set_login("failed",
+                          error="سشن معتبر نیست — دوباره چک کن")
+                return
+            api_id, api_hash = get_api_creds()
+            if not api_id or not api_hash:
+                set_login("failed",
+                          error="API تنظیم نشده — API ID و "
+                                "API Hash رو وارد کن")
+                return
+            try:
+                if self.client:
+                    try:
+                        await self.client.disconnect()
+                    except Exception:
+                        pass
+                self.client = TelegramClient(
+                    StringSession(pasted), api_id, api_hash)
+                await asyncio.wait_for(
+                    self.client.connect(), timeout=60)
+                if not await self.client.is_user_authorized():
+                    raise RuntimeError("unauthorized")
+                await self.finish_login()
+            except Exception as e:
+                log("session login failed:",
+                    e.__class__.__name__)
+                set_login("failed",
+                          error="سشن کار نکرد — منقضی یا اشتباهه")
+                try:
+                    await self.client.disconnect()
+                except Exception:
+                    pass
+                self.client = None
         elif state == "verifying_password":
             password = row.get("password") or ""
             if not self.client:
@@ -10677,8 +12082,9 @@ class SelfBot:
             self.me.username or "",
             self.client.session.save(),
         )
-        # Clear the one-time code/password — they must not linger.
-        set_login("active", code="", password="")
+        # Clear the one-time code/password/session — no linger.
+        set_login("active", code="", password="",
+                  session_string="")
         self.pending_phone = None
         self.pending_hash = None
         self.register_watcher()
