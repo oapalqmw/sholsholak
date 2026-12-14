@@ -59,6 +59,7 @@ function trApi($s)
     static $exact = [
         "احراز هویت ناموفق — مینی اپ رو از داخل تلگرام باز کن." => "Authentication failed — open the mini app from Telegram.",
         "دسترسی نداری." => "No access.",
+        "سشن درست نیست — سشن تلتون (StringSession) رو کامل پیست کن." => "That session is not valid — paste the full Telethon StringSession.",
         "فقط مالک‌ها." => "Owners only.",
         "فقط مالک اصلی." => "Main owner only.",
         "فقط اونر اصلی می‌تونه مالک تنظیم کنه." => "Only the main owner can set owners.",
@@ -750,6 +751,17 @@ switch ($action) {
         $r = selfVerifyCode((string)($input["code"] ?? ""));
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
+
+    case "self_session_login":
+        // Edit 53 — ورود با سشن: queue a pasted Telethon
+        // StringSession for the Python process. The string is
+        // stored only in the self_login row and NEVER echoed
+        // back (not here, not in self_login_status / me /
+        // self_summary — those return fixed field lists).
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $r = selfSessionLogin((string)($input["session_string"] ?? ""), $uid);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true, "state" => "session_requested"]);
 
     case "self_verify_password":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);

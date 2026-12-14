@@ -53,6 +53,16 @@
   @font-face{font-family:'Outfit';font-style:normal;font-weight:700;font-display:swap;src:url("fonts/outfit-latin-700-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
   @font-face{font-family:'Outfit';font-style:normal;font-weight:800;font-display:swap;src:url("fonts/outfit-latin-800-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
   @font-face{font-family:'Cinzel Decorative';font-style:normal;font-weight:900;font-display:swap;src:url("fonts/cinzel-decorative-latin-900-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+  /* Edit 53 — the 10 clock-font digit sets (selfbot/util.py
+     CLOCK_FONTS) for the font-picker chips. Phones often lack the
+     mathematical/circled/super/subscript glyphs (the chips all
+     looked plain), so the exact subsets of the panel's bundled
+     clock-digits.ttf (fonts 2-6 + circled/super/subscript) and
+     clock-fullwidth.ttf (fullwidth) are embedded base64 woff2
+     (~6.5 KB total, OFL Noto subsets — same files the helper
+     panel photo uses). unicode-range keeps them off normal text. */
+  @font-face{font-family:'TerorClockDigits';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/woff2;base64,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) format("woff2");unicode-range:U+00B2,U+00B3,U+00B9,U+2070,U+2074-2079,U+2080-2089,U+2460-2469,U+24EA,U+1D7CE-1D7FF;}
+  @font-face{font-family:'TerorClockDigits';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/woff2;base64,d09GMk9UVE8AAAVYAA4AAAAACAwAAAUIAAIBBgAAAAAAAAAAAAAAAAAAAAAAAAAADYgzG4ICHEgGYA4sADQBNgIkAxgEBgUGByAXJBgYGxYHAOb/57d53w9ARRvrb3zswlkRLDpZdbCMun8+z/j/76furvXbw0XhAO8Z2IAnEhX0gxZN31YhNvFoGtXxBpkIzQeC4qXjYZxLgGOAEGKb36NvjxJd9z4p2TmdewZcbmUv9TVxkiC1mKxUSy2JpGYkkZXsOOqrZL9RZZNjE8erfSFq4XKl2BLAaFS64glLPKP0aNqodMfr1iAnRGbRZqB+85lL4NzXOLW12z5z+gNW1I6KUhrvlYN9WvDrijqGbd4nUNOF45pfZ3QMC/tlDs7LTbis7m0Cq7L3hE+jWU12oUZ3LdGjRwMBl45VWrfr26nN75rN6lOZ6yldGwHI230mLDAAJCkHMx+TfUcGEqEelsMv4km6k/PkC9OWOWYh6YerMAnl6IyzcAaVoy1NIiqnkBl0FtLOmCSqOi468wq2EUZXTz9+fLWYtvm/ZWZFixbY2166hGa09h9HQVbaPnt04BBFECY3d6Y95RbYx146iZa0g6xDpwn6NiKGoTPaox26O6MvZZ/SAE//uogE9YtI/tI5w7brwp0TtUnUlCZQH9qRRosW0pjhKvRCq0do/y33SuQKcbr8ydqDF547o8LrAQ3z8G9IjlffD+Evnr+y7rLwdF/b8ty8Shosusox41RdSl5Rm6iYmN3nS8WUID797KcCdBEspBv22AJLfyDvIWXTYhm90FzOe6JRjjxH28jQGnPX7llv2HjCabpMX6nPb3C2kAYPV6EvOr7FWIykyjtUqG83dnAHcQGG8/gMrZrrZQOayVUdv+nInrknhKdXa8NDM2u1MUVbjlSI6cF89tWndWgjWEgLh6vQH+ETBqGWml2nyvjCjrrWIhbPfXv8qXDhYK/228WHr3lDTfx+D4HGUR9qSzfRWShQgmEi9cOdKsPmEzsvCGeudQrW1lSlpOUcRqsBooWkssdA2VRcbcBwzMJeirfNu6mlZCun3rQ4l/oPoZsUo/tHSvnzFtmH7c75GcTp8muHtx2fdEeB8kn+T2mgQAM8Iqn5VHFK+paSq+0VE+StauuLQ5yp7FcopqnPSykq33XhmybdVpyddGTfdeHdntJScUrD0E6V9Ypi+lgVnHv4yrF1e0/uEtGpze0eic6l1dVatYU04N8EFfWn4EeDqBbN0lF5/+y2fXtEWjIquLyVkFe3dkcHMTaMrzx8v+GHgHHog7a4CWdRAQkNE9GP7lRVdSlrlycUZWx99+yw4daNSzXUarloAQwhJtaSRuk5remYjeSi9JzRdNKmaaidf6e/KiAAYAqT4AjIU9NzS8G/zaDeXaFVh97tukBqR133DlDokk5Q2+W4Djp21fXtDn2BA9jaaM/HBDOYxRzmFy0Def+euq7gDwcAxAAH0KgABoLB1BTUxh0gAt4SEZxMiQGmm8HUORTMUyFdpBVpRVqRVqSVadsSp1n2FnMEeABmElMJADnZBqQeQknafMZMAfituCmjoCADNEYroxPb06gH4PRE020FYETmCQoNyIAQtieY8Nj2wLAdgEsDX5CxOpDjUwAmYEoBMMD67LICRFAcaIATEMboZDQCVoEf1QSAzzJERv2MOQ2WsX8ULPseAODxjun7AADeJS/LhLZGPTuW7QkEWGDqpDn9/+fQ7HtoK63GZrokAqQs/zY8hTtwDm76hWfwBh5llaAQwKw6TgYsJCwax0AotBIrIL//K9sVAjmVYEPdF0bCMOFgm/H3BQAA) format("woff2");unicode-range:U+FF10-FF19;}
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;outline:none!important;touch-action:manipulation}
   img{-webkit-user-drag:none}
   input,textarea{user-select:text;-webkit-user-select:text}
@@ -103,8 +113,16 @@
     animation:logoPulse 1.6s ease-in-out infinite;
   }
   @keyframes logoPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}
-  .loader-ring{width:54px;height:54px;border-radius:50%;border:3px solid rgba(var(--acc),.2);border-top-color:var(--violet-light);animation:spin 1s linear infinite}
+  /* Edit 53 — neon double ring: outer arc spins one way, the
+     inner arc (counter-rotating) + pulsing core make it feel
+     alive. Transform/opacity only (FPS rule): the glows are
+     static box-shadows painted once. */
+  .loader-ring{position:relative;width:58px;height:58px;border-radius:50%;border:3px solid rgba(var(--acc),.22);border-top-color:var(--acc-neon);border-right-color:var(--acc-solid);box-shadow:0 0 22px rgba(var(--acc),.55),inset 0 0 14px rgba(var(--acc),.35);animation:spin .9s linear infinite}
+  .loader-ring::before{content:"";position:absolute;inset:7px;border-radius:50%;border:2.5px solid rgba(var(--acc),.18);border-bottom-color:var(--acc-light);border-left-color:var(--acc-neon);animation:spinRev 1.5s linear infinite}
+  .loader-ring::after{content:"";position:absolute;inset:21px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff,var(--acc-light) 55%,var(--acc-deep));box-shadow:0 0 16px rgba(var(--acc),.95);animation:corePulse 1.2s ease-in-out infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
+  @keyframes spinRev{to{transform:rotate(-360deg)}}
+  @keyframes corePulse{0%,100%{transform:scale(.78);opacity:.75}50%{transform:scale(1.12);opacity:1}}
   .loader-bar{width:180px;height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
   .loader-bar i{display:block;height:100%;width:40%;border-radius:99px;background:linear-gradient(90deg,var(--violet),var(--neon));animation:load 1.2s ease-in-out infinite}
   @keyframes load{0%{transform:translateX(160%)}100%{transform:translateX(-320%)}}
@@ -363,6 +381,31 @@
   .self-login-row select{flex:0 0 102px}
   .self-login-row input{flex:1;min-width:0}
   .self-login-sub{color:var(--muted);font-size:13px;line-height:1.8;margin:2px 0 4px}
+  /* Edit 53 — «خودم API رو دارم» + «ورود با سشن»: rectangular
+     (panel-structure) neon buttons side by side under ارسال کد,
+     stronger glow than the old pill back-btn. */
+  .self-login-alt-row{display:flex;gap:9px;margin-top:12px}
+  .self-login-alt{
+    flex:1;min-width:0;cursor:pointer;padding:14px 6px;border-radius:14px;
+    font-family:inherit;font-size:14.5px;font-weight:900;color:#fff;
+    border:1.5px solid rgba(216,180,254,.90);
+    background:linear-gradient(135deg, rgba(168,85,247,.55), rgba(126,34,206,.22));
+    box-shadow:0 0 20px rgba(168,85,247,.55),inset 0 0 14px rgba(216,180,254,.22);
+    transition:transform .12s ease,filter .2s;
+  }
+  .self-login-alt:active{transform:scale(.96);filter:brightness(1.2)}
+  .self-login-alt-session{
+    border-color:rgba(147,197,253,.92);
+    background:linear-gradient(135deg, rgba(59,130,246,.58), rgba(29,78,216,.24));
+    box-shadow:0 0 20px rgba(59,130,246,.55),inset 0 0 14px rgba(191,219,254,.22);
+  }
+  .manage textarea.self-session-input{
+    direction:ltr;text-align:left;min-height:112px;resize:vertical;
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;
+    line-height:1.7;word-break:break-all;
+    border:1.5px solid rgba(147,197,253,.65);
+    box-shadow:0 0 16px rgba(59,130,246,.30);
+  }
   .manage textarea{min-height:90px;resize:vertical}
   .manage .field{margin-bottom:12px}
   .btn-primary{
@@ -637,6 +680,7 @@
   .opt-sep{text-align:center;color:var(--muted);font-weight:800;letter-spacing:2px;margin:10px 0}
   .opt-danger{background:linear-gradient(135deg,#b91c1c,#ef4444);box-shadow:0 6px 22px rgba(239,68,68,.45)}
   .opt-green{background:linear-gradient(135deg,#15803d,#22c55e);box-shadow:0 6px 22px rgba(34,197,94,.40)}
+  .opt-primary{background:linear-gradient(135deg,#1d4ed8,#3b82f6);box-shadow:0 6px 22px rgba(59,130,246,.45)}
   .opt-blue{background:linear-gradient(135deg,#1d4ed8,#3b82f6);box-shadow:0 6px 22px rgba(59,130,246,.45)}
   .proxy-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin:4px 0 12px}
   .proxy-link{
@@ -667,9 +711,17 @@
   .game-round:active{transform:scale(.94)}
   .font-grid{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:6px}
   .font-chip{
-    cursor:pointer;min-width:44px;padding:10px 8px;border-radius:12px;font-family:inherit;
-    font-size:14px;font-weight:800;transition:transform .12s ease;
+    cursor:pointer;min-width:47px;min-height:49px;padding:10px 7px;border-radius:12px;
+    display:inline-flex;align-items:center;justify-content:center;
+    /* Edit 53 — each chip's number is rendered IN its clock font
+       (styled unicode digits + the embedded TerorClockDigits
+       subsets above), like the helper panel chips. */
+    font-family:'TerorClockDigits','Vazirmatn',-apple-system,'Segoe UI',Tahoma,sans-serif;
+    font-size:18px;font-weight:800;line-height:1;transition:transform .12s ease;
   }
+  /* Superscript (9) and subscript (10) glyphs are drawn small by
+     design — bump them so they read as clearly as the rest. */
+  .font-chip[data-font-n="9"],.font-chip[data-font-n="10"]{font-size:25px}
   .font-chip:active{transform:scale(.93)}
   .font-chip.on{color:#4ade80;border:1.5px solid rgba(74,222,128,.80);background:rgba(74,222,128,.16);box-shadow:0 0 14px rgba(74,222,128,.32)}
   .font-chip.off{color:var(--muted);border:1.5px solid rgba(var(--acc),.40);background:rgba(var(--acc),.08)}
@@ -716,14 +768,27 @@
   .self-cmd-group h3{margin:0 0 6px;font-size:14px;font-weight:800;color:var(--acc)}
   .self-name{font-size:17px;font-weight:800;margin-top:10px}
   .self-sub{font-size:13px;color:var(--muted);margin-top:2px;direction:ltr}
-  /* 3-second login loading (plain dim background, FPS rule Edit 19) */
+  /* Edit 53 — login loading: alive purple neon (double ring +
+     pulsing core + sliding bar, transform/opacity only) over a
+     dimmed radial glow. Shown IMMEDIATELY on تایید کد / ورود /
+     ورود با سشن and kept until the account page opens in place. */
   #selfLoading{
     position:fixed;inset:0;z-index:200;display:none;
-    flex-direction:column;align-items:center;justify-content:center;gap:16px;
-    background:rgba(0,0,0,.62);
+    flex-direction:column;align-items:center;justify-content:center;gap:20px;
+    background:
+      radial-gradient(circle at 50% 42%, rgba(168,85,247,.34), rgba(76,29,149,.20) 42%, rgba(0,0,0,.78) 78%),
+      rgba(10,4,24,.72);
   }
   #selfLoading.show{display:flex}
-  #selfLoading .loader-text{font-size:15px}
+  #selfLoading .loader-ring{width:92px;height:92px;border-width:4px}
+  #selfLoading .loader-ring::before{inset:11px;border-width:3px}
+  #selfLoading .loader-ring::after{inset:34px}
+  #selfLoading .loader-text{
+    font-size:16.5px;font-weight:900;color:var(--acc-neon);
+    text-shadow:0 0 14px rgba(168,85,247,.95),0 0 34px rgba(168,85,247,.55);
+  }
+  .self-loading-bar{width:190px;height:5px;border-radius:99px;background:rgba(255,255,255,.12);overflow:hidden;box-shadow:0 0 14px rgba(168,85,247,.45)}
+  .self-loading-bar i{display:block;height:100%;width:42%;border-radius:99px;background:linear-gradient(90deg,var(--acc-deep),var(--acc-light),#fff);animation:load 1.15s ease-in-out infinite}
   .list-empty{
     color:var(--text);font-size:13px;font-weight:800;line-height:1.8;
     padding:10px 14px;border-radius:14px;
@@ -1053,10 +1118,12 @@
   </div>
 </div>
 
-<!-- self attacker login loading (Edit 26): 3 seconds, theme neon -->
+<!-- self attacker login loading (Edit 53): immediate neon ring on
+     confirm, kept while polling until the account page opens -->
 <div id="selfLoading">
   <div class="loader-ring"></div>
   <div class="loader-text" id="selfLoadingText"></div>
+  <div class="self-loading-bar"><i></i></div>
 </div>
 
 <div id="toast"></div>
@@ -1088,7 +1155,12 @@
       var raw = (w && w.initData) || initData || "";
       var m = /(?:^|&)start_param=([^&]*)/.exec(raw);
       if (m) return decodeURIComponent(m[1]);
-      m = /[#?&]tgWebAppStartParam=([^&]*)/.exec(location.hash || "");
+      // Edit 53 — some clients put the param in the hash as
+      // tgWebAppStartParam OR startapp, sometimes URL-encoded
+      // inside tgWebAppData; accept every shape.
+      m = /[#?&](?:tgWebAppStartParam|startapp)=([^&]*)/.exec(location.hash || "");
+      if (m) return decodeURIComponent(m[1]);
+      m = /start_param%3D([^&%]*)/.exec(location.hash || "");
       if (m) return decodeURIComponent(m[1]);
       m = /[?&](?:startapp|tgWebAppStartParam)=([^&]*)/.exec(location.search || "");
       if (m) return decodeURIComponent(m[1]);
@@ -1184,8 +1256,9 @@
       self_cmd_group_cmds: "بن/سکوت/پین و حذفشون، با زمان یا بدون زمان",
       self_cmd_game: "دوز و بازی‌های ایموجی",
       self_cmd_cleanup: "شناسایی و پاکسازی چنل‌ها، گپ‌ها، بات‌ها و پیوی‌های قدیمی",
+      self_cmd_recent_group: "ریسنت گروه — پیام‌های پاک‌شده گروه رو سیو کن", self_cmd_recent_channel: "ریسنت چنل — پست‌های پاک‌شده چنل رو سیو کن",
       self_cmd_chat: "پیام بولد/کپی شونده/خط خورده و فیلتر کلمه پیوی",
-      self_own_api: "API خودم رو دارم",
+      self_own_api: "خودم API رو دارم",
       self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها", self_box_helper: "هلپر",
       self_box_sub: "مدت زمان اشتراک", self_sub_unlimited: "نامحدود",
       self_box_ping: "پینگ سلف", self_ping_tap: "برای پینگ جدید بزن",
@@ -1228,6 +1301,10 @@
       self_api_title: "API تلگرام", self_api_sub: "برای ورود سلف‌بات، API ID و API Hash اکانتت رو وارد کن (از my.telegram.org). موقع تایپ به‌صورت * نشون داده می‌شن و فقط توی سرور خودت ذخیره می‌شن.",
       self_api_id_ph: "API ID (فقط عدد)", self_api_hash_ph: "API Hash (۳۲ کاراکتر)",
       self_api_save: "ذخیره و ارسال کد",
+      self_session_login: "ورود با سشن", self_session_title: "ورود با سشن",
+      self_session_sub: "سشن تلتون (StringSession) اکانتت رو پیست کن — مستقیم وارد همون اکانت می‌شی، بدون شماره و کد.",
+      self_session_ph: "سشن رو اینجا پیست کن…", self_session_confirm: "ورود با سشن",
+      self_session_bad: "سشن درست نیست — سشن تلتون (StringSession) رو کامل پیست کن.",
       token_enabled: "بات فعال شد", token_disabled: "بات غیرفعال شد",
       token_del: "حذف توکن", token_disabled_lbl: " — ⛔ غیرفعال", bot_fallback: "ربات",
       repeat_title: "🔂 تکرار", repeat_user: "یوزرنیم یا آیدی کاربر",
@@ -1378,6 +1455,7 @@
       self_cmd_group_cmds: "Ban/mute/pin and their undo, timed or permanent",
       self_cmd_game: "Tic-tac-toe and emoji games",
       self_cmd_cleanup: "Scan and clean channels, groups, bots and old PVs",
+      self_cmd_recent_group: "Group recent — save deleted group messages", self_cmd_recent_channel: "Channel recent — save deleted channel posts",
       self_cmd_chat: "Bold/copyable/strikethrough messages and PV word filter",
       self_own_api: "I have my own API",
       self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media", self_box_helper: "Helper",
@@ -1422,6 +1500,10 @@
       self_api_title: "Telegram API", self_api_sub: "For the self-bot login, enter your account's API ID and API Hash (from my.telegram.org). They show as * while typing and are stored only on your own server.",
       self_api_id_ph: "API ID (digits only)", self_api_hash_ph: "API Hash (32 chars)",
       self_api_save: "Save and send code",
+      self_session_login: "Log in with session", self_session_title: "Log in with session",
+      self_session_sub: "Paste your account's Telethon session (StringSession) — you log straight into that account, no number or code.",
+      self_session_ph: "Paste the session here…", self_session_confirm: "Log in with session",
+      self_session_bad: "That session is not valid — paste the full Telethon StringSession.",
       token_enabled: "Bot enabled", token_disabled: "Bot disabled",
       token_del: "Delete token", token_disabled_lbl: " — ⛔ Disabled", bot_fallback: "Bot",
       repeat_title: "🔂 Repeat", repeat_user: "Username or user ID",
@@ -2626,35 +2708,171 @@
   // code / verify). Merely opening the login page or tapping the
   // phone box must never start a login from a stale server state.
   var selfLoginArmed = false;
-  function stopSelfLoginPoll(){ if (selfLoginTimer) { clearInterval(selfLoginTimer); selfLoginTimer = null; } }
-  function startSelfLoginPoll(){
-    stopSelfLoginPoll();
-    selfLoginTimer = setInterval(function(){
-      if (!selfLoginArmed) return;
-      api("self_login_status", {}).then(function(res){
-        if (!res || !res.ok || !selfLoginArmed) return;
-        var st = res.state || "idle";
-        if (st === "code_sent") renderSelfCodeStep();
-        else if (st === "needs_password") renderSelfPasswordStep();
-        else if (st === "active") {
-          selfLoginArmed = false;
-          stopSelfLoginPoll();
-          selfActive = true;
-          showSelfLoadingThen(function(){ toast("✅ " + t("self_activated")); haptic("success"); openSelfPage(); });
-        }
-        else if (st === "failed") { selfLoginArmed = false; stopSelfLoginPoll(); toast("❌ " + (res.error || t("err_generic")), true); selfLoginStep = ""; renderSelfPhoneStep(); }
-      }).catch(function(){});
-    }, 2000);
-  }
-  function showSelfLoadingThen(cb){
+  // Edit 53 — Ali's login bug: tapping تایید کد showed NOTHING
+  // (no loading), the button silently came back, and a second tap
+  // answered «اول کد رو درخواست کن» even though the self had
+  // logged in; only a refresh got him in. Root causes: (1) the
+  // confirm handlers never showed the loading screen and
+  // re-enabled the button as soon as the queueing POST returned;
+  // (2) a just-finished login reports 'idle' until the next
+  // heartbeat flips connected=1 (up to 30s), and the poller
+  // ignored 'idle'; (3) the PHP verify refused a repeat confirm
+  // once the state had moved past code_sent. Now: confirm shows
+  // the neon loading IMMEDIATELY (before any request), the button
+  // stays disabled, the poller runs at once + every second and
+  // treats every non-terminal state (idle included) as "still
+  // working" while busy, and the account page opens in place.
+  var selfLoginBusy = false;      // a confirm is in flight
+  var selfLoginBusySince = 0;
+  var selfLoadingSince = 0;
+  var selfLoginDone = false;      // active already handled once
+  function showSelfLoading(){
     var ov = $("selfLoading");
+    if (!ov.classList.contains("show")) selfLoadingSince = Date.now();
     $("selfLoadingText").textContent = t("self_login_loading");
     ov.classList.add("show");
-    setTimeout(function(){ ov.classList.remove("show"); cb(); }, 3000);
+  }
+  function hideSelfLoading(){
+    $("selfLoading").classList.remove("show");
+  }
+  function stopSelfLoginPoll(){ if (selfLoginTimer) { clearInterval(selfLoginTimer); selfLoginTimer = null; } }
+  function finishSelfLogin(){
+    if (selfLoginDone) return;
+    selfLoginDone = true;
+    selfLoginArmed = false;
+    selfLoginBusy = false;
+    stopSelfLoginPoll();
+    selfActive = true;
+    showSelfLoading();
+    // Keep the neon ring up for a beat even on an instant login,
+    // so it never just flashes; then the account page, in place.
+    var wait = 900 - (Date.now() - selfLoadingSince);
+    if (wait < 0) wait = 0;
+    setTimeout(function(){
+      hideSelfLoading();
+      toast("✅ " + t("self_activated"));
+      haptic("success");
+      openSelfPage();
+    }, wait);
+  }
+  function failSelfLogin(msg){
+    selfLoginArmed = false;
+    selfLoginBusy = false;
+    stopSelfLoginPoll();
+    hideSelfLoading();
+    toast("❌ " + msg, true);
+    selfLoginStep = "";
+    renderSelfPhoneStep();
+  }
+  function pollSelfLoginOnce(){
+    if (!selfLoginArmed) return;
+    api("self_login_status", {}).then(function(res){
+      if (!res || !res.ok || !selfLoginArmed) return;
+      var st = res.state || "idle";
+      if (st === "active") { finishSelfLogin(); return; }
+      if (st === "needs_password"
+          && !(selfLoginBusy && selfLoginStep === "password")) {
+        selfLoginBusy = false;
+        hideSelfLoading();
+        renderSelfPasswordStep();
+        return;
+      }
+      if (st === "failed") {
+        failSelfLogin(res.error || t("err_generic"));
+        return;
+      }
+      if (st === "code_sent" && !selfLoginBusy) {
+        hideSelfLoading();
+        renderSelfCodeStep();
+        return;
+      }
+      // code_requested / verifying / verifying_password /
+      // session_requested / code_sent-while-busy / idle-while-busy:
+      // the login is still working. 'idle' here is the heartbeat
+      // lag after a finished login (or status reconciliation) —
+      // NEVER bounce the user or drop the loading for it.
+      if (selfLoginBusy) {
+        showSelfLoading();
+        var waited = Date.now() - selfLoginBusySince;
+        if ((st === "code_sent" || st === "needs_password")
+            && waited > 8000) {
+          // The verify POST was lost before it queued: back to
+          // the step he confirmed from so he can confirm again
+          // (the code was requested and sent — no
+          // «اول درخواست کد بده» here).
+          selfLoginBusy = false;
+          hideSelfLoading();
+          var backTo = st === "needs_password" ? "password" : "code";
+          selfLoginStep = "";
+          if (backTo === "password") renderSelfPasswordStep();
+          else renderSelfCodeStep();
+        } else if (waited > 180000) {
+          failSelfLogin(t("err_generic"));
+        }
+      }
+    }).catch(function(){});
+  }
+  function startSelfLoginPoll(pollNow){
+    stopSelfLoginPoll();
+    if (pollNow) pollSelfLoginOnce();
+    selfLoginTimer = setInterval(pollSelfLoginOnce, 1000);
+  }
+  // A confirm tap (code / 2FA password / session): loading first,
+  // request second. The poller then drives everything.
+  function beginSelfLoginWait(){
+    selfLoginArmed = true;
+    selfLoginBusy = true;
+    selfLoginDone = false;
+    selfLoginBusySince = Date.now();
+    showSelfLoading();
+    // No immediate poll here: it would read the PRE-submit state
+    // (needs_password / a stale failed) and bounce the loading.
+    // The submit handlers poll as soon as their POST queues.
+    startSelfLoginPoll(false);
+  }
+  // A submit POST came back not-ok (or the network dropped). If
+  // the login already progressed on the server, that error is
+  // stale — keep the loading and keep polling, never toast
+  // «اول کد رو درخواست کن» over a login that is in flight/done.
+  function selfLoginSubmitFailed(btn, res){
+    api("self_login_status", {}).then(function(st){
+      var s = (st && st.state) || "";
+      if (s === "active") { finishSelfLogin(); return; }
+      if (s === "needs_password") {
+        selfLoginBusy = false;
+        hideSelfLoading();
+        if (selfLoginStep === "password") {
+          // The password POST itself failed; stay on the step.
+          if (btn) btn.disabled = false;
+          toast("❌ " + ((res && res.error) || t("err_generic")), true);
+        } else renderSelfPasswordStep();
+        return;
+      }
+      if (s === "verifying" || s === "verifying_password"
+          || s === "session_requested" || s === "code_requested") {
+        selfLoginArmed = true;
+        selfLoginBusy = true;
+        showSelfLoading();
+        startSelfLoginPoll(true);
+        return;
+      }
+      selfLoginBusy = false;
+      hideSelfLoading();
+      if (btn) btn.disabled = false;
+      toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){
+      selfLoginBusy = false;
+      hideSelfLoading();
+      if (btn) btn.disabled = false;
+      toast("❌ " + t("err_conn"), true);
+    });
   }
   function openSelfLogin(){
     selfLoginArmed = false;
+    selfLoginBusy = false;
+    selfLoginDone = false;
     selfLoginStep = "";
+    hideSelfLoading();
     renderSelfPhoneStep();
     $("view-home").style.display = "none";
     $("view-section").style.display = "none";
@@ -2689,8 +2907,10 @@
     sel.value = "+98";
     var num = mkInput(t("self_phone_ph"), true);
     num.setAttribute("inputmode", "tel");
-    row.appendChild(sel);
+    // Edit 53 (Ali) — the number box and the +98 country box swap
+    // places: number first (right in RTL), country code after it.
     row.appendChild(num);
+    row.appendChild(sel);
     box.appendChild(mkField("", row));
     box.appendChild(submitBtn(t("self_send_code"), function(btn){
       var v = (num.value || "").trim();
@@ -2703,9 +2923,13 @@
     // Edit 34 — the shared pair is the default now (the self fetches
     // the api id/hash itself), but a user who has their own pair can
     // still enter it here instead of the shared one.
+    // Edit 53 (Ali) — «خودم API رو دارم» is a rectangular
+    // stronger-neon button now, with «ورود با سشن» beside it.
+    var altRow = document.createElement("div");
+    altRow.className = "self-login-alt-row";
     var ownApi = document.createElement("button");
-    ownApi.className = "back-btn";
-    ownApi.style.marginTop = "10px";
+    ownApi.className = "self-login-alt";
+    ownApi.id = "selfOwnApiBtn";
     ownApi.textContent = t("self_own_api");
     ownApi.addEventListener("click", function(){
       // Keep the number the user already typed, so the code can be
@@ -2716,7 +2940,17 @@
       if (v) { selfLoginPhone = v; selfLoginPrefix = sel.value; }
       renderSelfApiStep();
     });
-    box.appendChild(ownApi);
+    altRow.appendChild(ownApi);
+    var sessionBtn = document.createElement("button");
+    sessionBtn.className = "self-login-alt self-login-alt-session";
+    sessionBtn.id = "selfSessionBtn";
+    sessionBtn.textContent = t("self_session_login");
+    sessionBtn.addEventListener("click", function(){
+      haptic("light");
+      renderSelfSessionStep();
+    });
+    altRow.appendChild(sessionBtn);
+    box.appendChild(altRow);
     host.appendChild(box);
   }
   var selfLoginPhone = "";
@@ -2724,10 +2958,12 @@
   function sendSelfCode(btn){
     // Edit 51 — a real submit arms the poller.
     selfLoginArmed = true;
-    startSelfLoginPoll();
+    selfLoginBusy = false;
+    selfLoginDone = false;
+    startSelfLoginPoll(false);
     api("self_send_code", {phone: selfLoginPhone, prefix: selfLoginPrefix}).then(function(res){
       if (btn) btn.disabled = false;
-      if (res && res.ok && res.starting) { toast(t("self_starting")); }
+      if (res && res.ok && res.starting) { toast(t("self_starting")); pollSelfLoginOnce(); }
       else if (res && res.ok) { toast("✅ " + t("self_code_sent")); haptic("success"); renderSelfCodeStep(); }
       else if (res && res.need_api) { selfLoginArmed = false; renderSelfApiStep(); }
       else { selfLoginArmed = false; toast("❌ " + ((res && res.error) || t("err_generic")), true); }
@@ -2769,6 +3005,52 @@
     }));
     host.appendChild(box);
   }
+  /* Edit 53 — ورود با سشن: paste a Telethon StringSession and
+     log straight in. Same loading + status polling as the code
+     login; the string is sent once and cleared from the field. */
+  function renderSelfSessionStep(){
+    if (selfLoginStep === "session") return;
+    selfLoginStep = "session";
+    var host = $("selfLoginHost");
+    host.innerHTML = "";
+    var box = manageBox(t("self_session_title"));
+    selfLoginSub(box, t("self_session_sub"));
+    var ta = mkTextarea(t("self_session_ph"));
+    ta.className = "self-session-input";
+    ta.id = "selfSessionInput";
+    ta.setAttribute("dir", "ltr");
+    ta.setAttribute("autocomplete", "off");
+    ta.setAttribute("autocapitalize", "off");
+    ta.setAttribute("spellcheck", "false");
+    box.appendChild(mkField("", ta));
+    box.appendChild(submitBtn(t("self_session_confirm"), function(btn){
+      var v = (ta.value || "").replace(/\s+/g, "");
+      if (!v) { toast(t("write_first"), true); return; }
+      // Same shape check as the server (Telethon StringSession:
+      // '1' + urlsafe-base64, plausible length) so junk is
+      // refused here with a clean message, no loading flash.
+      if (v.length < 100 || v.length > 2000 || v.charAt(0) !== "1"
+          || !/^1[A-Za-z0-9_-]+={0,2}$/.test(v)) {
+        toast("❌ " + t("self_session_bad"), true);
+        return;
+      }
+      btn.disabled = true;
+      beginSelfLoginWait();
+      api("self_session_login", {session_string: v}).then(function(res){
+        if (res && res.ok) { ta.value = ""; pollSelfLoginOnce(); }
+        else selfLoginSubmitFailed(btn, res);
+      }).catch(function(){ selfLoginSubmitFailed(btn, null); });
+    }));
+    var back = document.createElement("button");
+    back.className = "opt-back";
+    back.textContent = t("back");
+    back.addEventListener("click", function(){
+      selfLoginStep = "";
+      renderSelfPhoneStep();
+    });
+    box.appendChild(back);
+    host.appendChild(box);
+  }
   function renderSelfCodeStep(){
     if (selfLoginStep === "code") return;
     selfLoginStep = "code";
@@ -2784,12 +3066,13 @@
       var v = (code.value || "").replace(/\D/g, "");
       if (v.length !== 5) { toast(t("write_first"), true); return; }
       btn.disabled = true;
-      selfLoginArmed = true;
-      startSelfLoginPoll();
+      // Edit 53 — loading NOW, before the request; the button
+      // stays disabled and the poller opens the account page.
+      beginSelfLoginWait();
       api("self_verify_code", {code: v}).then(function(res){
-        btn.disabled = false;
-        if (!(res && res.ok)) toast("❌ " + ((res && res.error) || t("err_generic")), true);
-      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+        if (res && res.ok) pollSelfLoginOnce();
+        else selfLoginSubmitFailed(btn, res);
+      }).catch(function(){ selfLoginSubmitFailed(btn, null); });
     }));
     host.appendChild(box);
   }
@@ -2808,25 +3091,29 @@
       var v = pw.value || "";
       if (!v) { toast(t("write_first"), true); return; }
       btn.disabled = true;
-      selfLoginArmed = true;
-      startSelfLoginPoll();
+      // Edit 53 — same immediate loading as the code confirm.
+      beginSelfLoginWait();
       api("self_verify_password", {password: v}).then(function(res){
-        btn.disabled = false;
-        if (!(res && res.ok)) toast("❌ " + ((res && res.error) || t("err_generic")), true);
-      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+        if (res && res.ok) pollSelfLoginOnce();
+        else selfLoginSubmitFailed(btn, res);
+      }).catch(function(){ selfLoginSubmitFailed(btn, null); });
     }));
     host.appendChild(box);
   }
   $("selfLoginBackBtn").addEventListener("click", function(){
     selfLoginArmed = false;
+    selfLoginBusy = false;
     selfLoginStep = "";
     stopSelfLoginPoll();
+    hideSelfLoading();
     var os = ownerSection();
     if (os && myRole === "main_owner") openSection(os); else showHome();
   });
   function openSelfPage(){
     selfLoginArmed = false;
+    selfLoginBusy = false;
     selfLoginStep = "";
+    hideSelfLoading();
     renderSelfPage();
     stopSelfLoginPoll();
     $("view-home").style.display = "none";
@@ -2874,13 +3161,13 @@
     var cmdGroups = [
       [t("self_cmd_group_main"), [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]]],
       [t("self_cmd_group_clock"), [["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ساعت بیو روشن", t("self_cmd_bio_clock_on")], ["ساعت بیو خاموش", t("self_cmd_bio_clock_off")], ["فونت ساعت بیو روشن", t("self_cmd_font_bio_clock_on")], ["فونت ساعت بیو خاموش", t("self_cmd_font_bio_clock_off")]]],
-      [t("self_cmd_group_recent"), [["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["دانلود", t("self_cmd_download")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]]],
+      [t("self_cmd_group_recent"), [["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["ریسنت گروه روشن", t("self_cmd_recent_group")], ["ریسنت چنل روشن", t("self_cmd_recent_channel")], ["دانلود", t("self_cmd_download")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]]],
       [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
       [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
       [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
       [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]],
       // Edit 52 — the new commands, unnumbered like the guide.
-      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["اتو کلیکر", t("self_cmd_autoclicker")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی چنل", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")]]]
+      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی اکانت", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")]]]
     ];
     cmdGroups.forEach(function(g){
       var gb = document.createElement("div");
@@ -3084,9 +3371,12 @@
     [["self_status", "وضعیت سلف"]],
     [["delete", "حذف"], ["pv", "پیوی"]],
     [["panel", "پنل"], ["misc", "متفرقه"], ["proxy", "پروکسی"]],
-    [["autoclicker", "اتو کلیکر"]],
-    [["group_cmds", "دستورات گروه"], ["game", "بازی"]],
-    [["cleanup", "پاکسازی چنل"], ["chat", "چت"]],
+    [["autoclicker", "شناسایی جوین اجباری", "opt-primary"]],
+    [["group_cmds", "دستورات گروه"], ["game", "بازی", "opt-danger"]],
+    [["cleanup", "پاکسازی اکانت"], ["chat", "چت", "opt-green"],
+     ["soon_autoclicker", "اتو کلیکر", "opt-danger"]],
+    [["soon_ai", "هوش مصنوعی", "opt-danger"],
+     ["soon_delaccount", "دیلیت اکانت", "opt-danger"]],
     [["guide", "راهنما"]]
   ];
   /* Page spec: desc, toggles [[key,label]], fonts (profile font
@@ -3108,9 +3398,12 @@
       toggles: [["downloader_on", "دانلودر"]],
       cmds: [["دانلودر روشن", "دانلودر روشن"], ["دانلودر خاموش", "دانلودر خاموش"]] },
     recent: { title: "ریسنت",
-      desc: "پیام‌های پاک‌شده‌ی پیوی توی سیو مسیج برمی‌گردن.",
-      toggles: [["recent_on", "ریسنت"]],
-      cmds: [["ریسنت روشن", "ریسنت روشن"], ["ریسنت خاموش", "ریسنت خاموش"]] },
+      desc: "پیام‌های پاک‌شده توی سیو مسیج برمی‌گردن.",
+      toggles: [["recent_on", "ریسنت"],
+        ["recent_group_on", "ریسنت گروه"],
+        ["recent_channel_on", "ریسنت چنل"]],
+      cmds: [["ریسنت روشن", "ریسنت روشن"], ["ریسنت خاموش", "ریسنت خاموش"],
+        ["ریسنت گروه روشن", "ریسنت گروه"], ["ریسنت چنل روشن", "ریسنت چنل"]] },
     spam: { title: "اسپم",
       desc: "متن و تعداد رو بده؛ توی چتی که پنل رو باز کردی اسپم می‌شه. استیکر/گیف از پنل هلپر یا دستور تایپی.",
       inputs: [{ key: "text", ph: "متن اسپم", type: "text" },
@@ -3186,8 +3479,10 @@
       cmds: [["قفل پیوی روشن", "قفل پیوی روشن"], ["قفل پیوی خاموش", "قفل پیوی خاموش"],
         ["سکوت پیوی", "روی پیام طرف ریپلای کن"], ["بن پیوی", "روی پیام طرف ریپلای کن"]] },
     panel: { title: "پنل",
-      desc: "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس پنل نشون داده میشه رو انتخاب کن.",
-      toggles: [["panel_specs", "مشخصات"], ["panel_currency", "قیمت ارز"],
+      desc: "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس پنل نشون داده میشه رو انتخاب کن. میخوای چه ارز هایی نمایش داده بشن؟",
+      toggles: [["panel_specs", "مشخصات"],
+        ["cur_usd", "دلار"], ["cur_eur", "یورو"],
+        ["cur_usdt", "تتر"], ["cur_coin", "سکه"],
         ["panel_bio", "بیوگرافی"]],
       actions: [["panel", "فرستادن پنل"]],
       cmds: [["پنل", "پنل سلف"]] },
@@ -3203,41 +3498,51 @@
         ["نمایش درحال تایپ روشن", "نمایش درحال تایپ"],
         ["نمایش درحال ارسال ویدیو روشن", "نمایش درحال ارسال ویدیو"],
         ["نمایش درحال بازی روشن", "نمایش درحال بازی"],
-        ["نرخ ارز", "دلار، یورو، طلا و سکه"],
+        ["نرخ ارز", "دلار، یورو، تتر، طلا و سکه"],
         ["چک لست سین", "چک لست سین @یوزرنیم"],
         ["شمارش پیام روشن", "شمارش پیام این چت"]] },
     proxy: { title: "پروکسی",
       desc: "پروکسی‌های جدید رو از چنل‌ها میاره و تست می‌کنه؛ فقط سالم‌ها نشون داده می‌شن.",
       actions: [["proxy", "گرفتن پروکسی"]],
       cmds: [["پروکسی", "گرفتن پروکسی"]] },
-    autoclicker: { title: "اتو کلیکر",
+    autoclicker: { title: "شناسایی جوین اجباری",
       desc: "لینک ربات جوین اجباری رو بده، یا روی پیامش ریپلای کن و دستور رو بزن.",
       input: { key: "link", ph: "لینک ربات، مثل t.me/bot?start=...", type: "text" },
-      actions: [["autoclicker", "شناسایی جوین اجباری", "link", null, "opt-danger"],
-        ["autoclicker", "توقف اتو کلیکر", null, { on: false }]],
+      actions: [["autoclicker", "شناسایی جوین اجباری", "link", null, "opt-primary"],
+        ["autoclicker", "توقف شناسایی جوین اجباری", null, { on: false }]],
       cmds: [["شناسایی جوین اجباری", "روی پیام/لینک ربات ریپلای کن"],
-        ["اتو کلیکر", "اتو کلیکر"]] },
+        ["شناسایی جوین اجباری", "شناسایی جوین اجباری"]] },
     group_cmds: { title: "دستورات گروه",
       desc: "روی پیام طرف ریپلای کن یا @یوزرنیم بده. با زمان هم می‌شه: سکوت ۱۰ دقیقه، بن ۱ روز — بدون زمان یعنی دائمی.",
       actions: [["group_commands", "دستورات گروه"]],
       cmds: [["بن", "بن"], ["حذف بن", "حذف بن"], ["سکوت", "سکوت"],
         ["حذف سکوت", "حذف سکوت"], ["پین", "پین"], ["حذف پین", "حذف پین"],
-        ["حذف پیام", "حذف پیام"], ["دستورات گروه", "لیست دستورات گروه"]] },
+        ["حذف پیام", "حذف پیام"],
+        ["ضد لینک گروه روشن", "ضد لینک گروه"],
+        ["ضد فوروارد گروه روشن", "ضد فوروارد گروه"],
+        ["قفل مدیا گروه روشن", "قفل مدیا گروه"],
+        ["قفل استیکر گروه روشن", "قفل استیکر گروه"],
+        ["خوش آمدگویی گروه روشن", "خوش آمدگویی گروه"],
+        ["فیلتر کلمه گروه", "فیلتر کلمه گروه + کلمه"],
+        ["دستورات گروه", "لیست دستورات گروه"]] },
     game: { title: "بازی", desc: "دوز یا یکی از بازی‌های ایموجی رو انتخاب کن.",
       custom: "game",
       cmds: [["دوز", "بازی دوز"], ["بازی", "منوی بازی"]] },
-    cleanup: { title: "پاکسازی چنل", desc: "",
+    cleanup: { title: "پاکسازی اکانت", desc: "",
       custom: "cleanup" },
     chat: { title: "چت", desc: "استایل پیام‌ها و فیلتر کلمه پیوی.",
       toggles: [["msg_bold", "پیام بولد"],
         ["msg_copy", "پیام کپی شونده"],
-        ["msg_strike", "پیام خط خورده"]],
+        ["msg_strike", "پیام خط خورده"],
+        ["msg_edit", "ادیت پیام"]],
       custom: "chat",
       cmds: [["پیام بولد روشن", "پیام بولد"], ["پیام بولد خاموش", "پیام بولد خاموش"],
         ["پیام کپی شونده روشن", "پیام کپی شونده"],
         ["پیام کپی شونده خاموش", "پیام کپی شونده خاموش"],
         ["پیام خط خورده روشن", "پیام خط خورده"],
         ["پیام خط خورده خاموش", "پیام خط خورده خاموش"],
+        ["ادیت پیام روشن", "ادیت پیام (پیش‌فرض روشن)"],
+        ["ادیت پیام خاموش", "حذف و ارسال دوباره با فرمت"],
         ["فیلتر کلمه", "فیلتر کلمه + کلمه"],
         ["حذف فیلتر کلمه", "حذف فیلتر کلمه + کلمه"],
         ["لیست فیلتر کلمه", "لیست فیلتر کلمه"]] },
@@ -3257,15 +3562,15 @@
         ["قفل پیوی روشن", "قفل پیوی"], ["سرگرمی", "تاس/فوتبال/دارت/بولینگ"],
         ["وضعیت سلف", "روشن/خاموش کردن سلف"],
         ["متفرقه", "حضور، نرخ ارز، چک لست سین، شمارش پیام"],
-        ["نرخ ارز", "دلار، یورو، طلا و سکه"],
+        ["نرخ ارز", "دلار، یورو، تتر، طلا و سکه"],
         ["چک لست سین", "چک لست سین @یوزرنیم"],
         ["شمارش پیام روشن", "شمارش پیام این چت"],
         ["پروکسی", "پروکسی‌های جدید و سالم"],
-        ["اتو کلیکر", "اتو کلیکر"],
+        ["شناسایی جوین اجباری", "شناسایی جوین اجباری"],
         ["شناسایی جوین اجباری", "روی پیام/لینک ربات ریپلای کن"],
         ["دستورات گروه", "بن/سکوت/پین و حذفشون"],
         ["بازی", "دوز و بازی‌های ایموجی"], ["دوز", "بازی دوز"],
-        ["پاکسازی چنل", "شناسایی و پاکسازی چت‌ها"],
+        ["پاکسازی اکانت", "شناسایی و پاکسازی چت‌ها"],
         ["چت", "استایل پیام و فیلتر کلمه"],
         ["پیام بولد روشن", "پیام بولد"],
         ["فیلتر کلمه", "فیلتر کلمه پیوی"]] }
@@ -3318,12 +3623,12 @@
     var host = $("optResultData");
     if (!host) return;
     host.innerHTML = "";
-    // پروکسی: clickable 3x6 grid of «پروکسی» links (like helper).
+    // پروکسی: clickable 6x6 grid of «پروکسی» links (Edit 53: 36).
     var proxies = (optResultData && optResultData.proxies) || [];
     if (proxies.length) {
       var grid = document.createElement("div");
       grid.className = "proxy-grid";
-      proxies.slice(0, 18).forEach(function(url){
+      proxies.slice(0, 36).forEach(function(url){
         var a = document.createElement("a");
         a.className = "proxy-link";
         a.href = url;
@@ -3332,7 +3637,7 @@
       });
       host.appendChild(grid);
     }
-    // پاکسازی چنل: category buttons with counts (red >100,
+    // پاکسازی اکانت: category buttons with counts (red >100,
     // green otherwise) + پاکسازی کامل last, then بله/خیر confirm.
     var cleanup = optResultData && optResultData.cleanup;
     if (cleanup && cleanup.categories) {
@@ -3344,7 +3649,9 @@
         var label = optCleanupConfirm === "all"
           ? "پاکسازی کامل" : (cat ? cat.label : optCleanupConfirm);
         var count = optCleanupConfirm === "all"
-          ? cleanup.total : (cat ? cat.count : 0);
+          ? cleanup.total
+          : (cat ? (cat.deletable != null ? cat.deletable
+                    : cat.count) : 0);
         var q = document.createElement("div");
         q.className = "opt-result";
         q.textContent = "واقعا می‌خوای " + count + " تا از «" + label
@@ -3383,7 +3690,9 @@
           var b = document.createElement("button");
           b.className = "cleanup-cat " + (c.danger ? "danger" : "success");
           b.setAttribute("data-cleanup-cat", c.key);
-          b.textContent = "پاکسازی " + c.label + " (" + c.count + ")";
+          b.textContent = "پاکسازی " + c.label + " (" + c.count + ")"
+            + (c.deletable != null && c.deletable !== c.count
+               ? " — قابل حذف " + c.deletable : "");
           b.addEventListener("click", function(){
             optCleanupConfirm = c.key;
             optShowResult();
@@ -3473,10 +3782,15 @@
       r.className = "opt-row";
       row.forEach(function(it){
         var b = document.createElement("button");
-        b.className = "opt-btn";
+        b.className = "opt-btn" + (it[2] ? " " + it[2] : "");
         b.setAttribute("data-page", it[0]);
         b.textContent = it[1];
         b.addEventListener("click", function(){
+          if (it[0].indexOf("soon_") === 0) {
+            toast("به زودی ✨");
+            haptic("light");
+            return;
+          }
           optResultText = "";
           optResultData = {};
           optCleanupConfirm = null;
@@ -3598,6 +3912,35 @@
     });
     return btn;
   }
+  /* Edit 53 — the 10 clock fonts (selfbot/util.py CLOCK_FONTS,
+     index 0 = plain). Each chip's NUMBER is rendered in its own
+     font — chip 1 plain, chip 2 math-bold, chip 10 subscript —
+     exactly like the helper panel's clock_font_label(). Per-digit
+     arrays because the mathematical digits are surrogate pairs
+     (string indexing would split them). The embedded
+     TerorClockDigits @font-face subsets make the glyphs render
+     on phones that lack them. */
+  var CLOCK_FONT_DIGITS = [
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+    ["𝟎", "𝟏", "𝟐", "𝟑", "𝟒", "𝟓", "𝟔", "𝟕", "𝟖", "𝟗"],
+    ["𝟘", "𝟙", "𝟚", "𝟛", "𝟜", "𝟝", "𝟞", "𝟟", "𝟠", "𝟡"],
+    ["𝟢", "𝟣", "𝟤", "𝟥", "𝟦", "𝟧", "𝟨", "𝟩", "𝟪", "𝟫"],
+    ["𝟬", "𝟭", "𝟮", "𝟯", "𝟰", "𝟱", "𝟲", "𝟳", "𝟴", "𝟵"],
+    ["𝟶", "𝟷", "𝟸", "𝟹", "𝟺", "𝟻", "𝟼", "𝟽", "𝟾", "𝟿"],
+    ["０", "１", "２", "３", "４", "５", "６", "７", "８", "９"],
+    ["⓪", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨"],
+    ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"],
+    ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"]
+  ];
+  function clockFontLabel(num){
+    var font = CLOCK_FONT_DIGITS[(num - 1) % CLOCK_FONT_DIGITS.length];
+    var out = "";
+    var digits = String(num);
+    for (var i = 0; i < digits.length; i++) {
+      out += font[digits.charCodeAt(i) - 48];
+    }
+    return out;
+  }
   function optFontPicker(host, label, kind){
     var lbl = document.createElement("div");
     lbl.className = "opt-sec-lbl";
@@ -3613,7 +3956,8 @@
         chip.className = "font-chip " + (on ? "on" : "off");
         chip.setAttribute("data-font-kind", kind);
         chip.setAttribute("data-font-n", String(num));
-        chip.textContent = String(num);
+        chip.setAttribute("aria-label", String(num));
+        chip.textContent = clockFontLabel(num);
         chip.addEventListener("click", function(){
           optSet("font_" + kind + "_" + num, !on);
         });
@@ -4683,9 +5027,15 @@
     // Edit 50 — main-owner fast path: navigate NOW (the loader
     // still covers the screen, so no main-page flash), api "me"
     // refreshes/corrects when it lands.
-    if (startParam === "self" && tgUser
-        && Number(tgUser.id) === MAIN_OWNER_ID) {
-      selfActive = true; // provisional; "me" corrects to login
+    if (startParam === "self" && tgUser) {
+      // Edit 53 — provisional navigation for EVERYONE arriving
+      // from the panel's مینی اپ button (owner -> account page,
+      // others -> login step); api "me" then corrects: active
+      // subscriber -> account page, plain user -> main page.
+      // The loader covers the screen until "me" decides, so
+      // nothing flashes, and a slow/failed "me" can no longer
+      // strand Ali on the main page (his reported bug).
+      if (Number(tgUser.id) === MAIN_OWNER_ID) selfActive = true;
       navigateSelf();
     }
     var loaderRevealed = false;
