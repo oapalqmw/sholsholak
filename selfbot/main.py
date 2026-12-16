@@ -52,6 +52,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -185,6 +186,7 @@ from telethon.tl.functions.contacts import (  # noqa: E402
     UnblockRequest,
 )
 from telethon.tl.functions.channels import (  # noqa: E402
+    DeleteMessagesRequest as ChannelDeleteMessagesRequest,
     EditAdminRequest,
     EditBannedRequest,
     InviteToChannelRequest,
@@ -192,6 +194,7 @@ from telethon.tl.functions.channels import (  # noqa: E402
 )
 from telethon.tl.functions.messages import (  # noqa: E402
     AddChatUserRequest,
+    DeleteMessagesRequest as MessageDeleteMessagesRequest,
     DeleteHistoryRequest,
     SetTypingRequest,
     UpdatePinnedMessageRequest,
@@ -672,6 +675,23 @@ def lastseen_dest(path=None):
     place helper-PV delivery is wanted)."""
     return "helper" if get_state("lastseen_dest", "saved",
                                   path) == "helper" else "saved"
+
+
+# Edit 56 — رنگ پنل: the photo-panel color theme. State key
+# `panel_color` in selfbot_state, one of PANEL_COLORS, default
+# purple (the original artwork). The helper پنل page and the
+# mini app (mini action `panel_color`, payload {"color": key})
+# both write this one key; compose reads it per summon.
+PANEL_COLORS = ("blue", "yellow", "purple", "red", "white")
+PANEL_COLOR_EMOJI = {"blue": "🔵", "yellow": "🟡", "purple": "🟣",
+                     "red": "🔴", "white": "⚪️"}
+
+
+def panel_color(path=None):
+    """The selected رنگ پنل theme key (default 'purple')."""
+    value = str(get_state("panel_color", "purple", path)
+                or "purple").strip().lower()
+    return value if value in PANEL_COLORS else "purple"
 
 
 def panel_currencies(path=None):
@@ -1910,28 +1930,6 @@ def take_pending_helper_actions(user_id, path=None):
         return []
 
 
-def take_pending_anon_actions(exclude_user_id, path=None):
-    """Edit 55 — چت ناشناس actions queue into the MAIN db under
-    the REQUESTER's user_id (granted users may have no self
-    process). Ali's process executes them; results land in the
-    main db selfbot_state where anonPanelResult reads them."""
-    try:
-        _ensure_panel_tables(path or MAIN_DB_PATH)
-        with db(path or MAIN_DB_PATH) as c:
-            return [
-                dict(r)
-                for r in c.execute(
-                    "SELECT * FROM helper_actions "
-                    "WHERE status = 'pending' "
-                    "AND action LIKE 'mini_anon_%' "
-                    "AND user_id != ? ORDER BY id ASC",
-                    (int(exclude_user_id),),
-                ).fetchall()
-            ]
-    except Exception as e:
-        log("anon actions read failed:", e)
-        return []
-
 
 def mark_helper_action(action_id, status, path=None):
     """Mark one helper_actions row done/failed."""
@@ -1990,6 +1988,91 @@ def _ttt_keyboard(game, token):
     return games52.ttt_keyboard(game, token)
 
 
+def cleanup_dialog_record(dialog, owner_id, protected_ids=()):
+    """One Telethon dialog -> the plain dict cleanup52 classifies.
+
+    Edit 56 accuracy fixes (the census math in cleanup52 was
+    already exact; the FEEDING was not):
+    * peer_id is the MARKED dialog id (user +, basic group -id,
+      channel/supergroup -100id). The old code stored the raw
+      entity.id for everything, so a channel and a user with the
+      same numeric id collided (verify duplicate-peer failures)
+      and cleanup_run's get_entity(positive) resolved channels
+      as USERS — leaving the wrong chat or failing.
+    * ChannelForbidden / ChatForbidden (kicked/left chats still
+      in the dialog list) classify as channel/group, not PV.
+    * Dialog.is_group is checked before is_channel (Telethon
+      reports is_channel=True for supergroups too — the same
+      trap that broke ریسنت گروه in Edit 54); broadcast/megagroup
+      flags are passed through for cleanup52's precedence.
+    * Title is dialog.title (first+last for users), username
+      falls back to the collectible usernames list.
+    Returns None for a dialog with no entity/id."""
+    entity = getattr(dialog, "entity", None)
+    if entity is None:
+        return None
+    eid = int(getattr(entity, "id", 0) or 0)
+    if not eid:
+        return None
+    kind = type(entity).__name__
+    is_bot = bool(getattr(entity, "bot", False))
+    megagroup = bool(getattr(entity, "megagroup", False))
+    broadcast = bool(getattr(entity, "broadcast", False))
+    if getattr(dialog, "is_group", False) or kind in (
+            "Chat", "ChatForbidden") or megagroup:
+        dkind = "group"
+    elif kind in ("Channel", "ChannelForbidden") or broadcast \
+            or getattr(dialog, "is_channel", False):
+        dkind = "channel"
+    elif is_bot:
+        dkind = "bot"
+    else:
+        dkind = "user"
+    peer_id = int(getattr(dialog, "id", 0) or 0)
+    if not peer_id:
+        if kind in ("Channel", "ChannelForbidden"):
+            peer_id = -1000000000000 - eid
+        elif dkind == "group":
+            peer_id = -eid
+        else:
+            peer_id = eid
+    username = getattr(entity, "username", "") or ""
+    if not username:
+        for extra in getattr(entity, "usernames", None) or []:
+            username = getattr(extra, "username", "") or ""
+            if username:
+                break
+    top = getattr(dialog, "message", None)
+    date = getattr(dialog, "date", None) or getattr(top, "date", None)
+    return {
+        "id": peer_id,
+        "peer_id": peer_id,
+        "entity_id": eid,
+        "kind": dkind,
+        "megagroup": megagroup,
+        "broadcast": broadcast,
+        "title": getattr(dialog, "title", "") or
+                 getattr(dialog, "name", "") or
+                 getattr(entity, "title", "") or
+                 " ".join(x for x in (
+                     getattr(entity, "first_name", "") or "",
+                     getattr(entity, "last_name", "") or "") if x),
+        "username": username,
+        "messages_count": int(getattr(top, "id", 0) or 0) or None,
+        "last_message_ts": int(date.timestamp())
+                           if date is not None and hasattr(
+                               date, "timestamp") else None,
+        "is_self": eid == int(owner_id or 0),
+        "is_owner_or_admin": bool(
+            getattr(entity, "creator", False)
+            or getattr(entity, "admin_rights", None)),
+        "is_helper_or_teror": eid in set(protected_ids or ()),
+        "is_contact": bool(getattr(entity, "contact", False)),
+        "is_deleted_account": bool(getattr(entity, "deleted", False)),
+        "is_bot": is_bot,
+    }
+
+
 def _cleanup_result_page(scan):
     """پاکسازی اکانت results (Edit 53 census): exact counts in
     Ali's order — display counts are the full census (protected
@@ -2005,10 +2088,14 @@ def _cleanup_result_page(scan):
     lines = ["<b>🧹 پاکسازی اکانت — نتیجه شناسایی:</b>", ""]
     keyboard = []
     for key, label in cleanup52.CATEGORIES:
-        count = int(counts.get(key)
-                    or len(categories.get(key) or []))
-        del_count = int(deletable.get(key)
-                        or len(categories.get(key) or []))
+        # Edit 56 — a real 0 renders as 0 (the old
+        # `or len(...)` fallback promised protected
+        # chats on the cleanup button).
+        count = int(counts[key]) if key in counts \
+            else len(categories.get(key) or [])
+        del_count = int(deletable[key]) \
+            if key in deletable else len(
+                categories.get(key) or [])
         lines.append("• %s: <b>%d</b>" % (label, count))
         keyboard.append([{
             "text": cleanup52.cleanup_button_label(key, del_count),
@@ -2162,6 +2249,146 @@ def _split_panel_text(text, limit=4096):
 PANEL_ASSETS_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "assets")
 PANEL_BG_PATH = os.path.join(PANEL_ASSETS_DIR, "panel_bg.png")
+
+# Edit 56 — رنگ پنل themes. Every variant keeps the SAME dark
+# artwork (like the mini app's terror-bg-{blue,yellow,red}.jpg:
+# dark scene, colored glow) — panel_bg_<color>.png is panel_bg.png
+# hue-rotated programmatically (see recolor_panel_bg), so the
+# TERROR logo / eclipse / angel are untouched, only their color
+# moves (saved as panel_bg_<color>.jpg, JPEG like the
+# original panel_bg.png actually is). White = silver/desaturated glow on the same dark scene
+# (a literally white background would wash the artwork out and
+# need a full light redesign; silver-on-dark keeps contrast for
+# the white name/price text — verified in the Edit 56 previews).
+# Purple values are byte-identical to the pre-Edit-56 hard-coded
+# colors, so the default panel does not change at all.
+PANEL_THEMES = {
+    "purple": {
+        "glow": (168, 0, 255, 190), "glow2": (210, 80, 255, 220),
+        "ring": ((150, 0, 255, 160), (196, 90, 255, 255),
+                 (235, 190, 255, 255)),
+        "placeholder": (96, 44, 180, 255),
+        "box_fill": (12, 6, 24, 165), "box_fill_soft": (12, 6, 24, 150),
+        "card_fill": (14, 7, 28, 175),
+        "box_soft": (150, 0, 255), "box_core": (205, 110, 255, 255),
+        "label": (232, 190, 255), "label_soft": (220, 200, 245),
+        "clock_stroke": (120, 0, 210, 255),
+        "date_stroke": (90, 0, 160, 255),
+        "name_stroke": (5, 2, 12, 255), "id_fill": (165, 168, 178),
+        "code_fill": (170, 165, 185),
+    },
+    "blue": {
+        "glow": (0, 90, 255, 190), "glow2": (60, 160, 255, 220),
+        "ring": ((0, 110, 255, 160), (70, 170, 255, 255),
+                 (190, 230, 255, 255)),
+        "placeholder": (30, 80, 190, 255),
+        "box_fill": (6, 14, 32, 165), "box_fill_soft": (6, 14, 32, 150),
+        "card_fill": (7, 16, 36, 175),
+        "box_soft": (0, 110, 255), "box_core": (90, 180, 255, 255),
+        "label": (190, 225, 255), "label_soft": (200, 222, 250),
+        "clock_stroke": (0, 70, 200, 255),
+        "date_stroke": (0, 50, 150, 255),
+        "name_stroke": (2, 6, 18, 255), "id_fill": (165, 180, 200),
+        "code_fill": (165, 185, 210),
+    },
+    "yellow": {
+        "glow": (255, 190, 0, 190), "glow2": (255, 220, 80, 220),
+        "ring": ((255, 180, 0, 160), (255, 210, 60, 255),
+                 (255, 245, 190, 255)),
+        "placeholder": (190, 140, 20, 255),
+        "box_fill": (30, 24, 4, 175), "box_fill_soft": (30, 24, 4, 160),
+        "card_fill": (34, 27, 5, 185),
+        "box_soft": (255, 180, 0), "box_core": (255, 215, 80, 255),
+        "label": (255, 240, 190), "label_soft": (250, 232, 195),
+        "clock_stroke": (150, 105, 0, 255),
+        "date_stroke": (110, 78, 0, 255),
+        "name_stroke": (18, 14, 2, 255), "id_fill": (205, 195, 165),
+        "code_fill": (210, 198, 165),
+    },
+    "red": {
+        "glow": (255, 0, 40, 190), "glow2": (255, 70, 90, 220),
+        "ring": ((255, 0, 50, 160), (255, 80, 105, 255),
+                 (255, 200, 210, 255)),
+        "placeholder": (185, 35, 55, 255),
+        "box_fill": (32, 6, 12, 165), "box_fill_soft": (32, 6, 12, 150),
+        "card_fill": (36, 7, 14, 175),
+        "box_soft": (255, 0, 50), "box_core": (255, 110, 130, 255),
+        "label": (255, 205, 215), "label_soft": (250, 205, 212),
+        "clock_stroke": (180, 0, 35, 255),
+        "date_stroke": (130, 0, 28, 255),
+        "name_stroke": (18, 3, 6, 255), "id_fill": (200, 170, 175),
+        "code_fill": (205, 175, 182),
+    },
+    "white": {
+        "glow": (195, 202, 218, 190), "glow2": (238, 243, 252, 220),
+        "ring": ((165, 175, 195, 160), (222, 230, 244, 255),
+                 (255, 255, 255, 255)),
+        "placeholder": (95, 102, 118, 255),
+        "box_fill": (16, 18, 26, 175), "box_fill_soft": (16, 18, 26, 160),
+        "card_fill": (18, 20, 30, 185),
+        "box_soft": (190, 198, 215), "box_core": (238, 243, 252, 255),
+        "label": (242, 246, 252), "label_soft": (228, 233, 242),
+        "clock_stroke": (70, 78, 95, 255),
+        "date_stroke": (55, 62, 78, 255),
+        "name_stroke": (8, 9, 13, 255), "id_fill": (185, 190, 200),
+        "code_fill": (190, 196, 208),
+    },
+}
+# Target hue (degrees) each variant rotates the purple artwork
+# (~275°) to. White has no hue: desaturate + lift instead.
+_PANEL_HUE_TARGET = {"blue": 215, "yellow": 48, "purple": 275,
+                     "red": 350, "white": None}
+
+
+def panel_bg_path(color):
+    """assets/panel_bg_<color>.png (purple = the original file
+    when the variant is absent)."""
+    color = color if color in PANEL_THEMES else "purple"
+    for ext in (".jpg", ".png"):
+        path = os.path.join(PANEL_ASSETS_DIR,
+                            "panel_bg_%s%s" % (color, ext))
+        if os.path.exists(path):
+            return path
+    return PANEL_BG_PATH
+
+
+def recolor_panel_bg(img, color):
+    """Hue-rotate the panel artwork to `color`, keeping every
+    shape/shadow (HSV: hue shifts, saturation/value preserved;
+    yellow/red/blue get a small saturation lift so the glow
+    reads as vivid as the purple). White desaturates to silver
+    and lifts bright pixels. Returns a new RGB image."""
+    from PIL import Image
+    color = color if color in PANEL_THEMES else "purple"
+    if color == "purple":
+        return img.convert("RGB")
+    hsv = img.convert("RGB").convert("HSV")
+    h, s, v = hsv.split()
+    target = _PANEL_HUE_TARGET[color]
+    # 256-entry LUTs, never per-pixel lambdas (1672x941).
+    if target is None:  # white / silver
+        s = s.point([int(x * 0.10) for x in range(256)])
+        v = v.point([min(255, int(x * 1.12) + 6) if x > 40 else x
+                     for x in range(256)])
+    else:
+        shift = int(round((target - 275) * 255 / 360.0)) % 256
+        h = h.point([(x + shift) % 256 for x in range(256)])
+        s = s.point([min(255, int(x * 1.08)) for x in range(256)])
+    return Image.merge("HSV", (h, s, v)).convert("RGB")
+
+
+def load_panel_bg(color):
+    """The background image for `color`: the bundled variant
+    file when present, else panel_bg.png recolored in memory
+    (so a missing asset can never break the panel)."""
+    from PIL import Image
+    color = color if color in PANEL_THEMES else "purple"
+    path = panel_bg_path(color)
+    img = Image.open(path).convert("RGB")
+    if color != "purple" and os.path.abspath(path) == \
+            os.path.abspath(PANEL_BG_PATH):
+        img = recolor_panel_bg(img, color)
+    return img
 # Vazirmatn (the mini app's font), arabic+latin subsets merged into
 # one TTF so Persian AND Latin names both render. Persian shaping
 # needs libraqm, which the official Pillow wheels bundle.
@@ -2468,7 +2695,8 @@ def subscription_box_value(uid, row, now=None):
 
 def compose_panel_image(photo_path, name, out_path, ts=None,
                         sub_value=None, user_id=None, self_on=True,
-                        bio=None, currencies=None, specs=None):
+                        bio=None, currencies=None, specs=None,
+                        panel_color="purple"):
     """Compose the Edit 46 panel photo (1672x941 JPEG) from
     panel_bg.png: profile circle + green online dot in the middle,
     name + «id: N» + «آنلاین»/«آفلاین» under it, Tehran time +
@@ -2488,7 +2716,11 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         if not features.check("raqm"):
             log("panel photo: libraqm missing, text fallback")
             return None
-        bg = Image.open(PANEL_BG_PATH).convert("RGB")
+        # Edit 56 — رنگ پنل theme: variant background + matching
+        # neon/box/accent colors (purple = the original values).
+        theme = PANEL_THEMES.get(panel_color) \
+            or PANEL_THEMES["purple"]
+        bg = load_panel_bg(panel_color)
         width, height = bg.size
         # Edit 53 — emoji in the name render in COLOR from the
         # Twemoji atlas (same tokenizer as the bio); «سلف اتکر»
@@ -2511,11 +2743,11 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         gd.ellipse(
             [cx - diameter // 2 - 26, cy - diameter // 2 - 26,
              cx + diameter // 2 + 26, cy + diameter // 2 + 26],
-            fill=(168, 0, 255, 190))
+            fill=theme["glow"])
         gd.ellipse(
             [cx - diameter // 2 - 12, cy - diameter // 2 - 12,
              cx + diameter // 2 + 12, cy + diameter // 2 + 12],
-            fill=(210, 80, 255, 220))
+            fill=theme["glow2"])
         img = Image.alpha_composite(
             img, glow.filter(ImageFilter.GaussianBlur(22)))
         draw = ImageDraw.Draw(img, "RGBA")
@@ -2544,7 +2776,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             draw.ellipse(
                 [cx - diameter // 2, cy - diameter // 2,
                  cx + diameter // 2, cy + diameter // 2],
-                fill=(96, 44, 180, 255))
+                fill=theme["placeholder"])
             letter = (name or "").strip()[:1] or "?"
             if name_tokens and name_tokens[0][1] == "emoji":
                 # Edit 53 — emoji-only name: the emoji itself is
@@ -2578,9 +2810,9 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                     direction="rtl", language="fa")
         # Vivid purple neon ring (Edit 48): a wide soft outer line
         # under a bright core line.
-        for _off, _col, _w in ((10, (150, 0, 255, 160), 9),
-                               (7, (196, 90, 255, 255), 5),
-                               (5, (235, 190, 255, 255), 2)):
+        for _off, _col, _w in ((10, theme["ring"][0], 9),
+                               (7, theme["ring"][1], 5),
+                               (5, theme["ring"][2], 2)):
             draw.ellipse(
                 [cx - diameter // 2 - _off, cy - diameter // 2 - _off,
                  cx + diameter // 2 + _off, cy + diameter // 2 + _off],
@@ -2687,7 +2919,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 anchor="rm" if rtl else "lm",
                 direction="rtl" if rtl else "ltr",
                 language="fa" if rtl else "en",
-                stroke_width=2, stroke_fill=(5, 2, 12, 255))
+                stroke_width=2, stroke_fill=theme["name_stroke"])
             return w
 
         total_w = _runs_width(name_size)
@@ -2718,9 +2950,9 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             draw.text(
                 (cx, name_y + 46), "id: %d" % int(user_id),
                 font=ImageFont.truetype(PANEL_FONT_700, 27),
-                fill=(165, 168, 178), anchor="mm",
+                fill=theme["id_fill"], anchor="mm",
                 direction="ltr", language="en",
-                stroke_width=1, stroke_fill=(5, 2, 12, 255))
+                stroke_width=1, stroke_fill=theme["name_stroke"])
             status_y = name_y + 96
         draw.text(
             (cx, status_y), "آنلاین" if self_on else "آفلاین",
@@ -2791,17 +3023,17 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
-                radius=18, outline=(150, 0, 255, 140), width=5)
+                radius=18, outline=theme["box_soft"] + (140,), width=5)
             draw.rounded_rectangle(
                 [box_x, box_y, box_x + box_w, box_y + box_h],
-                radius=16, fill=(12, 6, 24, 150),
-                outline=(205, 110, 255, 255), width=3)
+                radius=16, fill=theme["box_fill_soft"],
+                outline=theme["box_core"], width=3)
             text_y = box_y + box_h // 2
             right_x = box_x + box_w - pad_x
             draw.text(
                 (right_x, text_y), label,
                 font=ImageFont.truetype(PANEL_FONT_700, bio_size),
-                fill=(232, 190, 255), anchor="rm",
+                fill=theme["label"], anchor="rm",
                 direction="rtl", language="fa")
             # Segments by direction, laid out right-to-left from
             # the label (the box is an RTL paragraph): Persian
@@ -2884,13 +3116,13 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             font=ImageFont.truetype(PANEL_FONT_900, 72),
             fill=(255, 255, 255), anchor="ra",
             direction="rtl", language="fa",
-            stroke_width=3, stroke_fill=(120, 0, 210, 255))
+            stroke_width=3, stroke_fill=theme["clock_stroke"])
         draw.text(
             (rx, 132), tehran_weekday_date_fa(ts),
             font=ImageFont.truetype(PANEL_FONT_700, 44),
-            fill=(232, 190, 255), anchor="ra",
+            fill=theme["label"], anchor="ra",
             direction="rtl", language="fa",
-            stroke_width=3, stroke_fill=(90, 0, 160, 255))
+            stroke_width=3, stroke_fill=theme["date_stroke"])
         # Edit 47 — the subscription box in the empty top-LEFT
         # corner, mirroring the mini app's «مدت زمان اشتراک» box:
         # the value bold on top, the label under it, in a
@@ -2921,18 +3153,18 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             # Vivid neon edge: soft outer line + bright core.
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3, box_y + box_h + 3],
-                radius=22, outline=(150, 0, 255, 150), width=5)
+                radius=22, outline=theme["box_soft"] + (150,), width=5)
             draw.rounded_rectangle(
                 [box_x, box_y, box_x + box_w, box_y + box_h],
-                radius=20, fill=(12, 6, 24, 165),
-                outline=(205, 110, 255, 255), width=3)
+                radius=20, fill=theme["box_fill"],
+                outline=theme["box_core"], width=3)
             draw.text(
                 (box_x + box_w - pad_x, box_y + pad_y), sub_value,
                 font=value_font, fill=(255, 255, 255), anchor="ra",
                 direction="rtl", language="fa")
             draw.text(
                 (box_x + box_w - pad_x, box_y + pad_y + 46), label,
-                font=label_font, fill=(232, 190, 255), anchor="ra",
+                font=label_font, fill=theme["label"], anchor="ra",
                 direction="rtl", language="fa")
         # Edit 53 — قیمت ارز box: Chand-widget mini-cards in
         # purple neon, centered in the left column. Its TOP EDGE
@@ -2965,11 +3197,11 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 draw.rounded_rectangle(
                     [gx - 3, gy - 3, gx + card_w + 3,
                      gy + card_h + 3],
-                    radius=24, outline=(150, 0, 255, 130), width=5)
+                    radius=24, outline=theme["box_soft"] + (130,), width=5)
                 draw.rounded_rectangle(
                     [gx, gy, gx + card_w, gy + card_h],
-                    radius=22, fill=(14, 7, 28, 175),
-                    outline=(205, 110, 255, 255), width=3)
+                    radius=22, fill=theme["card_fill"],
+                    outline=theme["box_core"], width=3)
                 # Icon circle top-left.
                 ix, iy, ir = gx + 34, gy + 34, 22
                 key = card.get("key") or ""
@@ -2991,7 +3223,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                         img.paste(glyph, (ix - ir, iy - ir), mask)
                         draw = ImageDraw.Draw(img, "RGBA")
                     draw.ellipse([ix - ir, iy - ir, ix + ir, iy + ir],
-                                 outline=(235, 190, 255, 255),
+                                 outline=theme["ring"][2],
                                  width=2)
                 elif key == "usdt":
                     draw.ellipse([ix - ir, iy - ir, ix + ir, iy + ir],
@@ -3033,7 +3265,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                     (gx + card_w - 16, gy + 40),
                     card.get("code") or "",
                     font=ImageFont.truetype(PANEL_FONT_700, 17),
-                    fill=(170, 165, 185), anchor="ra",
+                    fill=theme["code_fill"], anchor="ra",
                     direction="ltr", language="en")
                 # Change (green down / red up) + big price.
                 change = card.get("change")
@@ -3085,22 +3317,22 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
-                radius=24, outline=(150, 0, 255, 140), width=5)
+                radius=24, outline=theme["box_soft"] + (140,), width=5)
             draw.rounded_rectangle(
                 [box_x, box_y, box_x + box_w, box_y + box_h],
-                radius=22, fill=(12, 6, 24, 170),
-                outline=(205, 110, 255, 255), width=3)
+                radius=22, fill=theme["box_fill"][:3] + (170,),
+                outline=theme["box_core"], width=3)
             draw.text(
                 (box_x + box_w // 2, box_y + 30), "مشخصات",
                 font=ImageFont.truetype(PANEL_FONT_900, 30),
-                fill=(232, 190, 255), anchor="mm",
+                fill=theme["label"], anchor="mm",
                 direction="rtl", language="fa")
             for i, (label, value) in enumerate(rows):
                 ry = box_y + 58 + i * row_h + row_h // 2
                 draw.text(
                     (box_x + box_w - 24, ry), str(label),
                     font=ImageFont.truetype(PANEL_FONT_700, 25),
-                    fill=(220, 200, 245), anchor="rm",
+                    fill=theme["label_soft"], anchor="rm",
                     direction="rtl", language="fa")
                 draw.text(
                     (box_x + 24, ry), str(value),
@@ -4296,17 +4528,6 @@ def ensure_selfbot_schema(path=None):
         ensure_recent_table(path)
         ensure_self_lists(path)
         ensure_helper_table(path)
-        # Edit 54 — گوگل درایو OAuth refresh token (server-side
-        # only, keyed by uid; encrypted at rest when
-        # GDRIVE_ENCRYPTION_KEY is set — see gdrive_store_token).
-        # DDL byte-identical in functions.php ensureSelfbotSchema,
-        # selfBackupTableDDL and setup_database.php.
-        c.execute(
-            "CREATE TABLE IF NOT EXISTS gdrive_tokens"
-            "(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', "
-            "email TEXT DEFAULT '', folder_id TEXT DEFAULT '', "
-            "updated_at INTEGER DEFAULT 0)"
-        )
         # Edit 42 — the helper panel state + actions (the DDL is
         # identical in functions.php ensureSelfbotSchema and
         # setup_database.php; they live in the SELF's own DB).
@@ -4613,6 +4834,25 @@ def video_link_bar(pct):
     return "█" * filled + "░" * (10 - filled)
 
 
+# Edit 56 — currency flicker root cause: the tgju feed itself
+# moves every few seconds (tether row ts updates per second,
+# live-verified 2026-12-16), and THREE paths kept re-fetching it
+# live and overwriting the shared cache: نرخ ارز text (live=True
+# on every tap, Edit 54), the panel background refresh (live
+# fetch after EVERY summon), and any stale-cache panel render.
+# So consecutive پنل summons seconds apart showed different
+# prices, and a text tap changed the next panel. Fix: ONE
+# snapshot, single source (tgju), refreshed at most once per
+# CURRENCY_SNAPSHOT_TTL; every render inside the window — panel
+# cards, نرخ ارز text, mini app — shows the identical last
+# price. Refresh is lock-guarded with a double-checked re-read
+# so concurrent summons cannot race two snapshots into the
+# cache, and the cache write is change-only for the DATA (an
+# unchanged feed only touches the timestamp, values identical).
+CURRENCY_SNAPSHOT_TTL = 600
+_currency_lock = threading.Lock()
+
+
 def _currency_cache_read():
     try:
         cached = json.loads(get_state("currency_cache", "") or "{}")
@@ -4623,18 +4863,25 @@ def _currency_cache_read():
     return {}, 0
 
 
+def currency_snapshot(now=None):
+    """(data, ts, fresh): the current stable snapshot WITHOUT
+    fetching — the photo panel renders exactly this."""
+    now = int(time.time()) if now is None else int(now)
+    data, ts = _currency_cache_read()
+    return data, ts, bool(data and now - ts < CURRENCY_SNAPSHOT_TTL)
+
+
 def fetch_currency_data(now=None, urlopen=None, live=False,
                         timeout=6):
     """Structured currency prices (تومان) from tgju's public
     ajax feed: {key: {'price','change','dir'}}.
 
-    Edit 54 — نرخ ارز must be REAL-TIME: with live=True the feed
-    is fetched on EVERY call (short timeout); the 10-minute
-    cache is ONLY a failure fallback (its timestamp is returned
-    by fetch_currency_data_meta so the caller can say honestly
-    how old the numbers are). live=False (the photo panel)
-    keeps the cache-first behaviour so پنل never blocks on the
-    feed. {} on failure with no cache — never invented."""
+    Edit 56 — stable snapshot semantics for EVERY caller (the
+    `live` argument is kept for call-site compatibility and no
+    longer forces a fetch): inside the TTL window the cached
+    snapshot is returned as-is, so the price cannot flicker
+    between renders; past it, one locked fetch replaces the
+    snapshot. {} on failure with no cache — never invented."""
     data, _ts, _stale = fetch_currency_data_meta(
         now=now, urlopen=urlopen, live=live, timeout=timeout)
     return data
@@ -4642,41 +4889,53 @@ def fetch_currency_data(now=None, urlopen=None, live=False,
 
 def fetch_currency_data_meta(now=None, urlopen=None, live=False,
                              timeout=6):
-    """(data, fetched_ts, stale): stale=True when the numbers
-    come from the cache because the live fetch failed (or
-    live=False and the cache was fresh enough)."""
+    """(data, snapshot_ts, stale): stale=True only when the
+    snapshot is past its TTL and the refresh fetch failed (the
+    last price is still shown, with its honest timestamp)."""
     now = int(time.time()) if now is None else int(now)
     cached, cached_ts = _currency_cache_read()
-    if not live and cached and now - cached_ts < 600:
+    if cached and now - cached_ts < CURRENCY_SNAPSHOT_TTL:
         return cached, cached_ts, False
-    opener = urlopen or urllib.request.urlopen
-    try:
-        req = urllib.request.Request(
-            "https://call1.tgju.org/ajax.json",
-            headers={"User-Agent": "Mozilla/5.0"})
-        with opener(req, timeout=timeout) as resp:
-            payload = json.loads(
-                resp.read().decode("utf-8", "replace"))
-        parsed = parse_currency_feed(payload.get("current") or {})
-        if not parsed:
-            raise ValueError("no prices in feed")
-        set_state("currency_cache",
-                  json.dumps({"ts": now, "data": parsed},
-                             ensure_ascii=False))
-        return parsed, now, False
-    except Exception as e:
-        log("currency fetch failed:", e)
-        if cached:
-            return cached, cached_ts, True
-        return {}, 0, True
+    with _currency_lock:
+        # Double-check under the lock: another thread may have
+        # refreshed while we waited — its snapshot wins, no
+        # second fetch, no alternating values.
+        cached, cached_ts = _currency_cache_read()
+        if cached and now - cached_ts < CURRENCY_SNAPSHOT_TTL:
+            return cached, cached_ts, False
+        opener = urlopen or urllib.request.urlopen
+        try:
+            req = urllib.request.Request(
+                "https://call1.tgju.org/ajax.json",
+                headers={"User-Agent": "Mozilla/5.0"})
+            with opener(req, timeout=timeout) as resp:
+                payload = json.loads(
+                    resp.read().decode("utf-8", "replace"))
+            parsed = parse_currency_feed(
+                payload.get("current") or {})
+            if not parsed:
+                raise ValueError("no prices in feed")
+            # Change-only data write: identical prices keep the
+            # exact same data dict (only ts moves), so composed-
+            # photo cache keys and renders stay byte-stable.
+            data = cached if parsed == cached else parsed
+            set_state("currency_cache",
+                      json.dumps({"ts": now, "data": data},
+                                 ensure_ascii=False))
+            return data, now, False
+        except Exception as e:
+            log("currency fetch failed:", e)
+            if cached:
+                return cached, cached_ts, True
+            return {}, 0, True
 
 
 def fetch_currency_text(now=None, urlopen=None):
-    """نرخ ارز: دلار/یورو/تتر/طلای ۱۸/سکه in تومان, fetched
-    LIVE on every request (Edit 54 — no 10-minute stale cache).
-    When the live fetch fails the last cached numbers are shown
-    WITH their honest timestamp; with no cache at all it says
-    so instead of inventing."""
+    """نرخ ارز: دلار/یورو/تتر/طلای ۱۸/سکه in تومان from the ONE
+    stable snapshot (Edit 56 — same numbers the photo panel
+    shows, refreshed at most every 10 minutes; the timestamp
+    line is the snapshot time, never a fake 'now'). With no
+    snapshot at all it says so instead of inventing."""
     now = int(time.time()) if now is None else int(now)
     data, fetched_ts, stale = fetch_currency_data_meta(
         now=now, urlopen=urlopen, live=True)
@@ -4698,10 +4957,9 @@ def fetch_currency_text(now=None, urlopen=None):
                 "الان نتونستم نرخ‌ها رو بگیرم — چند دقیقه دیگه دوباره تلاش کن.")
     lines.append("")
     if stale and fetched_ts:
-        lines.append("⚠️ نرخ زنده نیومد — آخرین نرخ ذخیره‌شده:")
+        lines.append("⚠️ نرخ جدید نیومد — آخرین نرخ ذخیره‌شده:")
+    if fetched_ts:
         lines.append("🕐 " + tehran_stamp(fetched_ts))
-    else:
-        lines.append("🕐 " + tehran_stamp(now))
     return "\n".join(lines)
 
 
@@ -4886,440 +5144,11 @@ def download_media_link(url, out_path):
     return False
 
 
-# ---- Edit 54: گوگل درایو (OAuth2, drive.file scope) ----
-# No Google password is ever asked: the user consents on
-# Google's own page; the server keeps ONLY a refresh token
-# (gdrive_tokens table, keyed by uid, encrypted at rest when
-# GDRIVE_ENCRYPTION_KEY is set). Env (Railway variables, never
-# in code/chat): GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET.
-# The callback lives in router.php (/oauth/google/callback);
-# the auth URL is built here and handed to the mini app /
-# typed command. تبدیل به لینک uploads to Drive when connected.
-GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-GDRIVE_FOLDER_NAME = "Teror"
-GDRIVE_SETUP_TEXT = (
-    "<b>☁️ گوگل درایو هنوز تنظیم نشده</b>\n\n"
-    "برای فعال‌سازیش این کارا رو توی Railway و Google Cloud بکن:\n"
-    "۱. توی console.cloud.google.com یه پروژه بساز و Google Drive API رو فعال کن.\n"
-    "۲. OAuth consent screen رو External بذار و Publish کن (In production) — وگرنه رفرش‌توکن‌ها بعد از ۷ روز می‌میرن.\n"
-    "۳. یه OAuth client از نوع Web application بساز؛ Authorized redirect URI رو دقیقاً این بذار:\n"
-    "<code>%s/oauth/google/callback</code>\n"
-    "۴. توی Railway این دو متغیر رو ست کن: <code>GOOGLE_CLIENT_ID</code> و <code>GOOGLE_CLIENT_SECRET</code>\n"
-    "۵. بعد دوباره «اتصال گوگل درایو» رو بزن."
-)
-
-
-def gdrive_env():
-    return (os.environ.get("GOOGLE_CLIENT_ID", "") or "",
-            os.environ.get("GOOGLE_CLIENT_SECRET", "") or "")
-
-
-def gdrive_redirect_uri():
-    domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
-              or "").strip().rstrip("/")
-    if domain and not domain.startswith("http"):
-        domain = "https://" + domain
-    return (domain + "/oauth/google/callback") if domain else ""
-
-
-def _gdrive_signing_key():
-    # State nonces are HMAC-signed with the client secret (or a
-    # dedicated key when set) — the callback (router.php) uses
-    # the SAME derivation. Never logged.
-    raw = (os.environ.get("GDRIVE_STATE_KEY", "")
-           or os.environ.get("GOOGLE_CLIENT_SECRET", "") or "")
-    return hashlib.sha256(("teror-gdrive-state:" + raw)
-                          .encode("utf-8")).digest()
-
-
-def gdrive_make_state(uid, now=None):
-    """Signed, expiring OAuth state bound to uid:
-    '<uid>.<exp>.<nonce>.<hmac-hex>'."""
-    now = int(time.time()) if now is None else int(now)
-    nonce = secrets.token_hex(8)
-    body = "%d.%d.%s" % (int(uid), now + 900, nonce)
-    sig = hmac.new(_gdrive_signing_key(), body.encode("utf-8"),
-                   hashlib.sha256).hexdigest()
-    return body + "." + sig
-
-
-def gdrive_verify_state(state, now=None):
-    """The uid a state token was minted for, or 0 when the
-    signature/expiry does not check out."""
-    now = int(time.time()) if now is None else int(now)
-    try:
-        uid_s, exp_s, _nonce, sig = str(state or "").split(".")
-        body = "%s.%s.%s" % (uid_s, exp_s, _nonce)
-        want = hmac.new(_gdrive_signing_key(),
-                        body.encode("utf-8"),
-                        hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(want, sig):
-            return 0
-        if int(exp_s) < now:
-            return 0
-        return int(uid_s)
-    except Exception:
-        return 0
-
-
-def gdrive_auth_url(uid):
-    """The Google consent URL, or '' when the env vars / public
-    domain are missing (caller shows GDRIVE_SETUP_TEXT)."""
-    client_id, _secret = gdrive_env()
-    redirect = gdrive_redirect_uri()
-    if not client_id or not redirect:
-        return ""
-    params = {
-        "client_id": client_id,
-        "redirect_uri": redirect,
-        "response_type": "code",
-        "scope": GDRIVE_SCOPE,
-        "access_type": "offline",
-        "prompt": "consent",
-        "state": gdrive_make_state(uid),
-    }
-    return ("https://accounts.google.com/o/oauth2/v2/auth?"
-            + urllib.parse.urlencode(params))
-
-
-def _gdrive_cipher_key():
-    raw = os.environ.get("GDRIVE_ENCRYPTION_KEY", "") or ""
-    if not raw:
-        return None
-    return hashlib.sha256(("teror-gdrive-token:" + raw)
-                          .encode("utf-8")).digest()
-
-
-def gdrive_encrypt_token(plain):
-    """Encrypt a refresh token for storage. With
-    GDRIVE_ENCRYPTION_KEY set: AES-256-CTR + HMAC-SHA256
-    (encrypt-then-MAC, random IV) via pyaes (Telethon's dep);
-    the PHP callback writes the identical format with openssl.
-    Without the key the token is stored as-is (prefix 'plain:')
-    — it still never leaves the server / logs, but setting the
-    key is strongly recommended (reported to Ali)."""
-    plain = str(plain or "")
-    key = _gdrive_cipher_key()
-    if key is None or not plain:
-        return "plain:" + plain
-    try:
-        import pyaes
-    except ImportError:
-        log("gdrive: pyaes missing, token stored unencrypted")
-        return "plain:" + plain
-    iv = os.urandom(16)
-    counter = pyaes.Counter(
-        initial_value=int.from_bytes(iv, "big"))
-    ct = pyaes.AESModeOfOperationCTR(
-        key, counter=counter).encrypt(plain.encode("utf-8"))
-    mac = hmac.new(key, iv + ct, hashlib.sha256).digest()
-    return "v1:%s:%s:%s" % (
-        base64.b64encode(iv).decode(),
-        base64.b64encode(ct).decode(),
-        base64.b64encode(mac).decode())
-
-
-def gdrive_decrypt_token(stored):
-    stored = str(stored or "")
-    if stored.startswith("plain:"):
-        return stored[len("plain:"):]
-    if not stored.startswith("v1:"):
-        return stored  # legacy/raw value
-    key = _gdrive_cipher_key()
-    if key is None:
-        log("gdrive: token encrypted but GDRIVE_ENCRYPTION_KEY "
-            "is not set — cannot use it")
-        return ""
-    try:
-        _v, iv_b64, ct_b64, mac_b64 = stored.split(":")
-        iv = base64.b64decode(iv_b64)
-        ct = base64.b64decode(ct_b64)
-        mac = base64.b64decode(mac_b64)
-        want = hmac.new(key, iv + ct, hashlib.sha256).digest()
-        if not hmac.compare_digest(want, mac):
-            log("gdrive: token MAC mismatch — refusing")
-            return ""
-        import pyaes
-        counter = pyaes.Counter(
-            initial_value=int.from_bytes(iv, "big"))
-        return pyaes.AESModeOfOperationCTR(
-            key, counter=counter).decrypt(ct).decode("utf-8")
-    except Exception as e:
-        log("gdrive: token decrypt failed:", e.__class__.__name__)
-        return ""
-
-
-def ensure_gdrive_table(path=None):
-    with db(path) as c:
-        c.execute(
-            "CREATE TABLE IF NOT EXISTS gdrive_tokens"
-            "(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', "
-            "email TEXT DEFAULT '', folder_id TEXT DEFAULT '', "
-            "updated_at INTEGER DEFAULT 0)"
-        )
-
-
-def gdrive_store_token(uid, refresh_token, email="",
-                       folder_id="", path=None):
-    ensure_gdrive_table(path)
-    with db(path) as c:
-        c.execute(
-            "INSERT INTO gdrive_tokens (user_id, refresh_token, "
-            "email, folder_id, updated_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET "
-            "refresh_token = excluded.refresh_token, "
-            "email = excluded.email, "
-            "folder_id = excluded.folder_id, "
-            "updated_at = excluded.updated_at",
-            (int(uid), gdrive_encrypt_token(refresh_token),
-             email or "", folder_id or "", int(time.time())),
-        )
-    set_state("gdrive_connected", "1", path=path)
-    set_state("gdrive_email", email or "", path=path)
-
-
-def gdrive_row(uid, path=None):
-    try:
-        ensure_gdrive_table(path)
-        with db(path) as c:
-            r = c.execute(
-                "SELECT * FROM gdrive_tokens WHERE user_id = ?",
-                (int(uid),)).fetchone()
-            return dict(r) if r else None
-    except Exception:
-        return None
-
-
-def gdrive_connected(uid, path=None):
-    row = gdrive_row(uid, path)
-    return bool(row and gdrive_decrypt_token(
-        row.get("refresh_token") or ""))
-
-
-def gdrive_clear(uid, path=None):
-    try:
-        ensure_gdrive_table(path)
-        with db(path) as c:
-            c.execute("DELETE FROM gdrive_tokens WHERE user_id = ?",
-                      (int(uid),))
-    except Exception:
-        pass
-    set_state("gdrive_connected", "0", path=path)
-    set_state("gdrive_email", "", path=path)
-
-
-def _http_json(url, data=None, headers=None, method=None,
-               timeout=30, urlopen=None):
-    """Small JSON HTTP helper (form data when data is a dict of
-    scalars, JSON when headers say so). Returns (status, dict).
-    Injectable urlopen for tests; never logs bodies (tokens)."""
-    opener = urlopen or urllib.request.urlopen
-    body = None
-    hdrs = dict(headers or {})
-    if data is not None:
-        if hdrs.get("Content-Type", "").startswith(
-                "application/json"):
-            body = json.dumps(data).encode("utf-8")
-        else:
-            body = urllib.parse.urlencode(data).encode("utf-8")
-            hdrs.setdefault(
-                "Content-Type",
-                "application/x-www-form-urlencoded")
-    req = urllib.request.Request(
-        url, data=body, headers=hdrs,
-        method=method or ("POST" if body is not None else "GET"))
-    try:
-        with opener(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return int(getattr(resp, "status", 200) or 200), \
-                (json.loads(raw) if raw.strip() else {})
-    except urllib.error.HTTPError as e:
-        try:
-            raw = e.read().decode("utf-8", "replace")
-            return int(e.code), (json.loads(raw)
-                                 if raw.strip() else {})
-        except Exception:
-            return int(e.code), {}
-
-
-def gdrive_access_token(uid, path=None, urlopen=None):
-    """Refresh-token -> access token. '' on any failure (the
-    refresh token itself is never logged)."""
-    row = gdrive_row(uid, path)
-    if not row:
-        return ""
-    refresh = gdrive_decrypt_token(row.get("refresh_token") or "")
-    client_id, client_secret = gdrive_env()
-    if not refresh or not client_id or not client_secret:
-        return ""
-    status, payload = _http_json(
-        "https://oauth2.googleapis.com/token",
-        data={"client_id": client_id,
-              "client_secret": client_secret,
-              "refresh_token": refresh,
-              "grant_type": "refresh_token"},
-        urlopen=urlopen)
-    if status != 200:
-        log("gdrive: token refresh failed (http %d)" % status)
-        return ""
-    return str(payload.get("access_token") or "")
-
-
-def gdrive_ensure_folder(uid, access_token, path=None,
-                         urlopen=None):
-    """The «Teror» folder id (created once, then remembered)."""
-    row = gdrive_row(uid, path) or {}
-    if row.get("folder_id"):
-        return str(row["folder_id"])
-    headers = {"Authorization": "Bearer " + access_token,
-               "Content-Type": "application/json"}
-    q = ("name='%s' and mimeType='application/vnd.google-apps"
-         ".folder' and trashed=false" % GDRIVE_FOLDER_NAME)
-    status, payload = _http_json(
-        "https://www.googleapis.com/drive/v3/files?"
-        + urllib.parse.urlencode({"q": q, "fields": "files(id)"}),
-        headers=headers, urlopen=urlopen)
-    files = payload.get("files") or []
-    folder_id = str(files[0].get("id") or "") if files else ""
-    if not folder_id:
-        status, payload = _http_json(
-            "https://www.googleapis.com/drive/v3/files",
-            data={"name": GDRIVE_FOLDER_NAME,
-                  "mimeType":
-                      "application/vnd.google-apps.folder"},
-            headers=headers, urlopen=urlopen)
-        folder_id = str(payload.get("id") or "")
-    if folder_id:
-        try:
-            with db(path) as c:
-                c.execute(
-                    "UPDATE gdrive_tokens SET folder_id = ? "
-                    "WHERE user_id = ?",
-                    (folder_id, int(uid)))
-        except Exception:
-            pass
-    return folder_id
-
-
-def gdrive_upload(uid, file_path, filename=None, path=None,
-                  urlopen=None, progress=None):
-    """Resumable chunked upload to the user's Drive «Teror»
-    folder + anyone-reader permission. Returns
-    (web_content_link, web_view_link) or ('', '').
-    progress(pct) fires per chunk when given."""
-    access = gdrive_access_token(uid, path=path, urlopen=urlopen)
-    if not access:
-        return "", ""
-    folder_id = gdrive_ensure_folder(uid, access, path=path,
-                                     urlopen=urlopen)
-    name = filename or os.path.basename(file_path)
-    size = os.path.getsize(file_path)
-    mime = mimetypes.guess_type(name)[0] \
-        or "application/octet-stream"
-    meta = {"name": name}
-    if folder_id:
-        meta["parents"] = [folder_id]
-    opener = urlopen or urllib.request.urlopen
-    # 1) Open the resumable session.
-    req = urllib.request.Request(
-        "https://www.googleapis.com/upload/drive/v3/files"
-        "?uploadType=resumable",
-        data=json.dumps(meta).encode("utf-8"),
-        headers={
-            "Authorization": "Bearer " + access,
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Type": mime,
-            "X-Upload-Content-Length": str(size),
-        }, method="POST")
-    try:
-        with opener(req, timeout=60) as resp:
-            session_url = resp.headers.get("Location") or ""
-    except Exception as e:
-        log("gdrive: upload session failed:",
-            e.__class__.__name__)
-        return "", ""
-    if not session_url:
-        return "", ""
-    # 2) PUT in 8 MiB chunks (multiple of 256 KiB, per Google).
-    chunk_size = 8 * 1024 * 1024
-    sent = 0
-    file_id = ""
-    with open(file_path, "rb") as fh:
-        while sent < size or size == 0:
-            chunk = fh.read(chunk_size) if size else b""
-            end = sent + len(chunk)
-            headers = {
-                "Content-Length": str(len(chunk)),
-                "Content-Range": "bytes %d-%d/%d" % (
-                    sent, max(sent, end - 1), size),
-            }
-            req = urllib.request.Request(
-                session_url, data=chunk, headers=headers,
-                method="PUT")
-            try:
-                with opener(req, timeout=300) as resp:
-                    status = int(getattr(resp, "status", 200)
-                                 or 200)
-                    raw = resp.read().decode("utf-8", "replace")
-            except urllib.error.HTTPError as e:
-                status = int(e.code)
-                raw = ""
-                try:
-                    raw = e.read().decode("utf-8", "replace")
-                except Exception:
-                    pass
-            except Exception as e:
-                log("gdrive: chunk upload failed:",
-                    e.__class__.__name__)
-                return "", ""
-            sent = end
-            if progress is not None:
-                try:
-                    progress(int(sent * 100 / size) if size
-                             else 100)
-                except Exception:
-                    pass
-            if status in (200, 201):
-                try:
-                    file_id = str(json.loads(raw).get("id") or "")
-                except Exception:
-                    file_id = ""
-                break
-            if status != 308:
-                log("gdrive: chunk upload http %d" % status)
-                return "", ""
-            if size == 0:
-                break
-    if not file_id:
-        return "", ""
-    headers = {"Authorization": "Bearer " + access,
-               "Content-Type": "application/json"}
-    # 3) Anyone with the link can read (the تبدیل به لینک point).
-    _http_json(
-        "https://www.googleapis.com/drive/v3/files/%s/permissions"
-        % file_id,
-        data={"role": "reader", "type": "anyone"},
-        headers=headers, urlopen=urlopen)
-    _status, payload = _http_json(
-        "https://www.googleapis.com/drive/v3/files/%s?fields="
-        "webContentLink,webViewLink" % file_id,
-        headers=headers, urlopen=urlopen)
-    return (str(payload.get("webContentLink") or ""),
-            str(payload.get("webViewLink") or ""))
-
-
-def gdrive_revoke(uid, path=None, urlopen=None):
-    """قطع اتصال: revoke at Google (best effort) + clear local."""
-    row = gdrive_row(uid, path)
-    refresh = gdrive_decrypt_token(
-        (row or {}).get("refresh_token") or "")
-    if refresh:
-        try:
-            _http_json("https://oauth2.googleapis.com/revoke",
-                       data={"token": refresh}, urlopen=urlopen)
-        except Exception:
-            pass
-    gdrive_clear(uid, path=path)
+# Edit 56 — گوگل درایو removed entirely (coordinator decision:
+# OAuth cannot complete cleanly inside the Telegram webview).
+# تبدیل به لینک is local-link only again; no Drive option is
+# visible anywhere self-side. The legacy gdrive_tokens table
+# is still wiped by reset_all_user_data if it exists.
 
 
 # ---- Edit 54: YouTube audio (the silent-video fix) ----
@@ -5707,7 +5536,6 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>متفرقه =</b> <code>نرخ ارز</code> <b>/</b> <code>پروکسی</code> <b>/</b> <code>دوز</code>\n"
     + "<b>شناسایی جوین اجباری =</b> <code>شناسایی جوین اجباری</code>\n"
     + "<b>ریسنت گروه/چنل =</b> <code>ریسنت گروه روشن</code> <b>/</b> <code>ریسنت چنل روشن</code>\n"
-    + "<b>گوگل درایو =</b> <code>گوگل درایو</code> <b>/</b> <code>گوگل درایو قطع اتصال</code>\n"
     + "<b>روش اسپم =</b> <code>اسپم با اکانت</code> <b>/</b> <code>اسپم با هلپر</code>\n"
     + "<b>دیلیت اکانت =</b> <code>دیلیت اکانت</code>"
 )
@@ -5791,7 +5619,7 @@ GUIDE_TEXT_2 = (
     "<b>۲۰. ست هلپر</b>\n"
     "<code>ست هلپر [توکن]</code> — توکن هلپر رو از BotFather بگیر و ست کن؛ پنل با دستور <code>پنل</code> همون‌جا احضار می‌شه (اینلاین با /setinline، /start لازم نیست)؛ <code>ست هلپر حذف</code> حذفش می‌کنه.\n\n"
     "<b>۲۱. تبدیل به لینک</b>\n"
-    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ با درصد پیشرفت تبدیل به لینک می‌شه؛ اگه گوگل درایو وصل باشه توی پوشه Teror درایوت آپلود می‌شه، اگه نه لینک موقت سرور (۶ ساعت). <code>گوگل درایو</code> اتصال/وضعیت، <code>گوگل درایو قطع اتصال</code> قطعش می‌کنه.\n\n"
+    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ با درصد پیشرفت تبدیل به لینک موقت سرور می‌شه (۶ ساعت).\n\n"
     "<b>متفرقه</b>\n"
     "<code>نمایش آنلاین بودن روشن</code> / <code>نمایش آفلاین بودن روشن</code> / <code>نمایش درحال تایپ روشن</code> / <code>نمایش درحال ارسال ویدیو روشن</code> / <code>نمایش درحال بازی روشن</code> — وضعیتت رو اون‌جوری نشون می‌ده (خاموشش هم با «خاموش»).\n"
     "<code>نرخ ارز</code> — نرخ زنده دلار، یورو، تتر، طلا و سکه (تومان). <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق و مدت گزارش می‌ده؛ مقصد با <code>چک لست سین @یوزرنیم سیو مسیج</code> یا <code>هلپر بات</code>. <code>شمارش پیام روشن</code> — تا وقتی خاموشش نکنی می‌شمره (حتی بعد از ری‌استارت). نمایش آنلاین/آفلاین استثناهای حریم خصوصیت رو پاک نمی‌کنه.\n\n"
@@ -5805,8 +5633,8 @@ GUIDE_TEXT_2 = (
     "<code>دوز</code> — بازی دوز با هلپر. فوتبال/دارت/بسکتبال/بولینگ از بخش «بازی» پنل.\n\n"
     "<b>چت</b>\n"
     "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>ادیت پیام روشن</code> (پیش‌فرض) یعنی ارسال و ادیت سریع؛ <code>ادیت پیام خاموش</code> یعنی حذف و ارسال دوباره با فرمت. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه.\n\n"
-    "<b>فور</b>\n"
-    "<code>.فور ۱۰۰</code> — روی هر مدیایی (عکس/فیلم/ویس/گیف) ریپلای کن؛ همون مدیا به همون تعداد (۵ تا ۱۰۰۰) توی همون گروه فور می‌شه. <code>.فور ۱۰۰ @یوزرنیم</code> یا لینک چت — مدیا با همون کپشن و علائم دقیقاً کپی و به اون چت فرستاده می‌شه. چت ناشناس هم از مینی‌اپ (زیر مدیران) هست.\n\n"
+    "<b>فور (دستور اتکر اصلی)</b>\n"
+    "<code>.فور ۱۰۰</code> — دستور ربات اتکر اصلیه، نه سلف: روی هر مدیایی (عکس/فیلم/ویس/گیف) ریپلای کن؛ اتکر همون مدیا رو به همون تعداد (۵ تا ۱۰۰۰) توی همون گروه فور می‌کنه. <code>.فور ۱۰۰ @یوزرنیم</code> یا لینک چت — مدیا با همون کپشن و علائم دقیقاً کپی و به اون چت فرستاده می‌شه. چت ناشناس هم سمت ربات اصلیه و از مینی‌اپ (زیر مدیران) کار می‌کنه؛ سلف توی هیچ‌کدوم دخالت نمی‌کنه.\n\n"
     "<b>دیلیت اکانت</b>\n"
     "<code>دیلیت اکانت</code> — حذف کامل اکانت تلگرام با دو مرحله تأیید توی پنل/مینی‌اپ (با رمز دومرحله‌ای از my.telegram.org/delete). پنل بعد از ۵ دقیقه بی‌استفاده خودش بسته می‌شه."
 )# The full guide (both sends together); each part is sent on its
@@ -5893,6 +5721,11 @@ class _AutoclickerTransport:
         return list(msgs or [])
 
     async def join_channel(self, channel):
+        # Edit 56 — return the FULL join result (entity/id/
+        # username/title): the engine stores it at join time so
+        # the success-report leave can leave private invite
+        # channels by entity.  Edit 55 stripped it to title
+        # only, and leave by "+hash" always failed.
         result = await self.bot._join_channel(channel)
         if isinstance(result, dict):
             ent = result.get("entity")
@@ -5903,8 +5736,47 @@ class _AutoclickerTransport:
                     self._joined_entities[uname] = ent
                 self._joined_entities[str(
                     getattr(ent, "id", ""))] = ent
-            return {"title": result.get("title") or ""}
+            return {
+                "entity": ent,
+                "id": getattr(ent, "id", None)
+                      or result.get("id"),
+                "username": getattr(ent, "username", None)
+                            or result.get("username"),
+                "title": result.get("title")
+                         or str(getattr(ent, "title", "")
+                                or ""),
+            }
         return result
+
+    async def resolve_channel(self, channel):
+        """Edit 56 — resolve a channel reference to
+        {entity,id,username,title} without joining.  Private
+        invite: CheckChatInviteRequest -> ChatInviteAlready
+        .chat (already-participant path).  Public: get_entity."""
+        chan = str(channel or "")
+        ent = self._joined_entities.get(chan)
+        if ent is None and (chan.startswith("+")
+                            or "joinchat/" in chan):
+            from telethon.tl.functions.messages import (
+                CheckChatInviteRequest)
+            hash_ = chan.rsplit("/", 1)[-1].lstrip("+")
+            invite = await self.bot.client(
+                CheckChatInviteRequest(hash_))
+            ent = getattr(invite, "chat", None)
+            if ent is None:
+                raise RuntimeError(
+                    "invite channel not joined yet")
+        if ent is None:
+            ent = await self.bot.client.get_entity(
+                int(chan) if chan.lstrip("-").isdigit()
+                else chan.lstrip("@"))
+        self._joined_entities[chan] = ent
+        return {
+            "entity": ent,
+            "id": getattr(ent, "id", None),
+            "username": getattr(ent, "username", None),
+            "title": str(getattr(ent, "title", "") or ""),
+        }
 
     async def channel_title(self, channel):
         ent = self._joined_entities.get(str(channel))
@@ -5948,20 +5820,26 @@ class _AutoclickerTransport:
         return out
 
     async def leave_channel(self, channel):
-        chan = str(channel or "")
-        ent = self._joined_entities.get(chan)
-        if ent is None and (chan.startswith("+")
-                            or "joinchat/" in chan):
-            # Invite joined in a previous run: resolve via the
-            # dialog list by matching nothing — cannot leave by
-            # hash alone; raise so the engine asks instead of
-            # silently pretending.
-            raise RuntimeError(
-                "invite channel entity unknown; leave manually")
+        # Edit 56 — ref may be the stored entity object, a
+        # numeric id, a public username, or (last resort) a
+        # "+hash" invite string resolved via CheckChatInvite.
+        ent = channel if hasattr(channel, "id") else None
         if ent is None:
-            ent = await self.bot.client.get_entity(
-                int(chan) if chan.lstrip("-").isdigit()
-                else chan.lstrip("@"))
+            chan = str(channel or "")
+            ent = self._joined_entities.get(chan)
+            if ent is None and (chan.startswith("+")
+                                or "joinchat/" in chan):
+                resolved = await self.resolve_channel(chan)
+                ent = resolved.get("entity")
+            if ent is None:
+                ent = await self.bot.client.get_entity(
+                    int(chan) if chan.lstrip("-").isdigit()
+                    else chan.lstrip("@"))
+        # Basic group (Chat, not Channel): LeaveChannelRequest
+        # does not apply — delete_dialog leaves it.
+        if type(ent).__name__ == "Chat":
+            await self.bot.client.delete_dialog(ent)
+            return
         await self.bot.client(LeaveChannelRequest(ent))
 
     async def click(self, msg, button_text):
@@ -6010,6 +5888,77 @@ class _AutoclickerTransport:
                 pass
 
 
+
+
+
+# Edit 56 — تبدیل به گیف quality. The old chain forced fps=12,
+# scale=320 wide, palette 128 colors: every video came out
+# choppy, tiny and banded. Now: source fps preserved (capped at
+# 30 — above that GIF size explodes for no visible gain),
+# resolution preserved (scaled only when wider than 720, to
+# 720 wide), full 256-color palette with diff stats + sierra
+# dithering, palettegen/paletteuse two-pass via split.
+GIF_MAX_FPS = 30
+GIF_MAX_WIDTH = 720
+
+
+def gif_filter_chain(width=None, fps=None):
+    """The ffmpeg -vf chain for تبدیل به گیف. width/fps are the
+    SOURCE values (None = unknown: cap filters still apply —
+    fps=30 never upsamples a slower source, and the scale
+    expression only shrinks wider-than-720 frames)."""
+    steps = []
+    if fps is None or fps > GIF_MAX_FPS:
+        steps.append("fps=%d" % GIF_MAX_FPS)
+    if width is None:
+        steps.append(
+            "scale='min(%d,iw)':-1:flags=lanczos" % GIF_MAX_WIDTH)
+    elif width > GIF_MAX_WIDTH:
+        steps.append("scale=%d:-1:flags=lanczos" % GIF_MAX_WIDTH)
+    steps.append("split[s0][s1]")
+    return (",".join(steps)
+            + ";[s0]palettegen=max_colors=256:stats_mode=diff[p]"
+            + ";[s1][p]paletteuse=dither=sierra2_4a"
+              ":diff_mode=rectangle")
+
+
+def probe_video(path):
+    """(width, height, fps) of a video via ffprobe, (None,)*3
+    on any failure — gif_filter_chain still caps safely."""
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height,avg_frame_rate",
+             "-of", "json", path],
+            capture_output=True, timeout=30)
+        stream = (json.loads(res.stdout.decode("utf-8", "replace"))
+                  .get("streams") or [{}])[0]
+        width = int(stream.get("width") or 0) or None
+        height = int(stream.get("height") or 0) or None
+        num, _, den = str(stream.get("avg_frame_rate")
+                          or "").partition("/")
+        fps = float(num) / float(den or 1) if num else None
+        return width, height, fps or None
+    except Exception:
+        return None, None, None
+
+
+def convert_video_to_gif(src, out):
+    """Blocking ffmpeg conversion (run in a thread). Returns
+    (width, height, fps) of the SOURCE for logging/tests.
+    Raises RuntimeError on ffmpeg failure."""
+    width, height, fps = probe_video(src)
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-i", src, "-vf",
+         gif_filter_chain(width, fps), "-loop", "0", out],
+        capture_output=True, timeout=300)
+    if res.returncode != 0 or not os.path.exists(out) \
+            or os.path.getsize(out) == 0:
+        raise RuntimeError("ffmpeg failed")
+    log("make_gif: source %sx%s@%sfps -> %s (%d bytes)"
+        % (width, height, fps, os.path.basename(out),
+           os.path.getsize(out)))
+    return width, height, fps
 
 
 class SelfBot:
@@ -6327,24 +6276,29 @@ class SelfBot:
         return name or "سلف اتکر"
 
     def _panel_state_hash(self, name, bio, currencies, specs,
-                          sub_value):
+                          sub_value, color="purple"):
         """Edit 54 — cache key for the composed panel photo:
-        minute bucket (the drawn clock) + everything drawn."""
+        minute bucket (the drawn clock) + everything drawn.
+        Edit 56 — currencies come from the stable snapshot, so
+        this key cannot alternate between two prices inside the
+        snapshot window; رنگ پنل color is part of the key."""
         raw = json.dumps({
             "minute": int(time.time() // 60),
             "name": name, "bio": bio or "",
             "currencies": currencies, "specs": specs,
             "sub": sub_value, "self_on": self_is_on(),
-            "uid": self.owner_id,
+            "uid": self.owner_id, "panel_color": color,
         }, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     async def _panel_bg_refresh(self):
-        """Background refresh for the NEXT summon: live currency,
-        ping, profile photo. Never blocks a summon."""
+        """Background refresh for the NEXT summon: currency
+        snapshot (Edit 56: refreshes ONLY past its 10-minute
+        TTL, so it can no longer change the price between
+        consecutive summons), ping, profile photo. Never blocks
+        a summon."""
         try:
-            await asyncio.to_thread(
-                fetch_currency_data, live=True, timeout=6)
+            await asyncio.to_thread(fetch_currency_data, timeout=6)
         except Exception:
             pass
         try:
@@ -6437,12 +6391,25 @@ class SelfBot:
             name = self._panel_display_name()
             sub_value = subscription_box_value(
                 self.owner_id, get_account_row(self.owner_id))
-            # Currency: last-known ONLY (never await the feed);
-            # a background task refreshes it for next time.
+            # Currency (Edit 56): the ONE stable snapshot — the
+            # same values نرخ ارز text shows, identical on every
+            # summon inside the 10-minute window. Only a MISSING
+            # snapshot is fetched inline (bounded), so the box
+            # does not flicker in/out between first summons; a
+            # stale snapshot renders as-is and the background
+            # refresh replaces it for later.
             currencies = None
             selected = panel_currencies()
             if selected:
-                data, _ts = _currency_cache_read()
+                data, _ts, _fresh = currency_snapshot()
+                if not data:
+                    try:
+                        data = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                fetch_currency_data, timeout=4),
+                            timeout=5)
+                    except Exception:
+                        data = {}
                 if data:
                     currencies = []
                     for key, fa, en, code, _f in CURRENCIES:
@@ -6476,8 +6443,9 @@ class SelfBot:
                 asyncio.create_task(self._panel_bg_refresh())
             except Exception:
                 pass
+            color = panel_color()
             state_hash = self._panel_state_hash(
-                name, bio, currencies, specs, sub_value)
+                name, bio, currencies, specs, sub_value, color)
             cached = self._panel_photo_cache.get(state_hash)
             if cached and cached[0] \
                     and time.time() - cached[1] < 120:
@@ -6493,7 +6461,8 @@ class SelfBot:
                     profile_path, name, composed_path,
                     sub_value=sub_value, user_id=self.owner_id,
                     self_on=self_is_on(), bio=bio,
-                    currencies=currencies, specs=specs):
+                    currencies=currencies, specs=specs,
+                    panel_color=color):
                 return False
             set_panel_state(self.owner_id, panel_photo_file_id="",
                             panel_photo_pending=int(time.time()))
@@ -6970,44 +6939,6 @@ class SelfBot:
             "after retry" % (msg_id, chat_id))
         return False
 
-    async def _gdrive_action(self, op):
-        """گوگل درایو connect/disconnect/status/toggle.
-        Returns (text, data). Connect hands back the Google
-        consent URL (mini app opens data.auth_url; typed command
-        shows it as a link) — no password ever touches the bot."""
-        if op == "disconnect":
-            await asyncio.to_thread(
-                gdrive_revoke, self.owner_id)
-            return ("☁️ اتصال گوگل درایو قطع شد.", {
-                "connected": False, "email": ""})
-        if op == "status" or (op == "toggle"
-                              and gdrive_connected(
-                                  self.owner_id)):
-            row = gdrive_row(self.owner_id) or {}
-            connected = gdrive_connected(self.owner_id)
-            email = str(row.get("email") or get_state(
-                "gdrive_email", "") or "")
-            if connected:
-                return ("☁️ گوگل درایو وصله%s — تبدیل به لینک "
-                        "توی پوشه Teror درایوت آپلود می‌شه."
-                        % ((" (%s)" % email) if email else ""), {
-                            "connected": True, "email": email})
-            return ("☁️ گوگل درایو وصل نیست.", {
-                "connected": False, "email": ""})
-        # connect (or toggle while disconnected)
-        url = gdrive_auth_url(self.owner_id)
-        if not url:
-            domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
-                      or "").strip().rstrip("/")
-            if domain and not domain.startswith("http"):
-                domain = "https://" + domain
-            return (GDRIVE_SETUP_TEXT
-                    % (domain or "https://<railway-domain>"), {
-                        "connected": False, "auth_url": ""})
-        return ("☁️ برای اتصال گوگل درایو روی لینک بزن و توی "
-                "صفحه گوگل تأیید کن (پسوردت رو به بات نمی‌دی):\n"
-                + url, {"connected": False, "auth_url": url})
-
     async def _delete_account_core(self, confirmed):
         """دیلیت اکانت after the double confirm. SAFEST design
         (documented): with 2FA set we REFUSE in-bot deletion and
@@ -7053,11 +6984,6 @@ class SelfBot:
                         "my.telegram.org/delete تلاش کن." % name)
         # Success: wipe everything + subscription, stop respawn.
         self._account_deleted = True
-        try:
-            await asyncio.to_thread(
-                gdrive_revoke, self.owner_id)
-        except Exception:
-            pass
         try:
             reset_all_user_data(self.owner_id)
         except Exception as e:
@@ -7215,14 +7141,21 @@ class SelfBot:
                 _pv_user_set_save("pv_banned", set())
                 set_state("pv_banned_exp", "{}")
                 done("لیست بن پیوی پاک شد")
-            elif name in ("gdrive_connect", "gdrive_disconnect",
-                          "gdrive_status"):
-                op = name[len("gdrive_"):]
-                text, data = await self._gdrive_action(op)
-                done(plain(text), data)
             elif name == "delete_account":
                 done(plain(await self._delete_account_core(
                     bool(payload.get("confirmed")))))
+            elif name == "panel_color":
+                # Edit 56 — رنگ پنل mini-app mirror: payload
+                # {"color": "blue|yellow|purple|red|white"} ->
+                # state key panel_color (same key the helper پنل
+                # page writes); result data {"panel_color": key}.
+                color = str(payload.get("color") or "").strip().lower()
+                if color not in PANEL_COLORS:
+                    color = panel_color()
+                set_state("panel_color", color)
+                done("رنگ پنل: %s %s" % (
+                    PANEL_COLOR_EMOJI[color], color),
+                    {"panel_color": color})
             elif name == "spam_method":
                 method = str(payload.get("method")
                              or spam_method())
@@ -7381,221 +7314,22 @@ class SelfBot:
                     await self.autoclicker_start(evt, link=link)
                     done("🤖 شناسایی جوین اجباری شروع شد — "
                          "چک‌لیستش توی چت میاد")
-            elif name == "anon_groups":
-                done("", {"groups": await self._anon_groups()})
-            elif name == "anon_history":
-                data = await self._anon_history(payload)
-                done(data.pop("error", ""), data)
-            elif name == "anon_send":
-                data = await self._anon_send(payload)
-                done(data.get("error", ""), data)
+            elif name in ("anon_groups", "anon_history",
+                          "anon_send"):
+                # Edit 56 — چت ناشناس is MAIN-BOT side. The self
+                # never executes it (no group read, no send);
+                # this only answers the mini-app poll so a stale
+                # queued action cannot hang the UI.
+                done("چت ناشناس از سمت ربات اصلی کار می‌کنه", {})
             else:
                 done("این گزینه از پنل هلپر یا با دستور تایپی کار می‌کنه")
         except Exception as e:
             log("mini action %s failed:" % name, e)
             done("خطا: %s" % e)
 
-    # ----- Edit 55: چت ناشناس (mini-app anonymous chat) -----
-    async def _anon_photo_uri(self, entity):
-        """Small profile photo as a data URI (cached, capped);
-        None when absent/too big — UI falls back to initials."""
-        import base64 as _b64
-        cache = getattr(self, "_anon_photo_cache", None)
-        if cache is None:
-            cache = self._anon_photo_cache = {}
-        key = int(getattr(entity, "id", 0) or 0)
-        if key in cache:
-            return cache[key]
-        uri = None
-        try:
-            raw = await asyncio.wait_for(
-                self.client.download_profile_photo(
-                    entity, file=bytes, download_big=False),
-                timeout=10)
-            if raw and len(raw) <= 60000:
-                uri = ("data:image/jpeg;base64,"
-                       + _b64.b64encode(raw).decode())
-        except Exception:
-            uri = None
-        if len(cache) > 200:
-            cache.clear()
-        cache[key] = uri
-        return uri
-
-    async def _anon_groups(self):
-        groups = []
-        try:
-            async for d in self.client.iter_dialogs(limit=300):
-                if not getattr(d, "is_group", False):
-                    continue
-                ent = d.entity
-                groups.append({
-                    "id": int(d.id),
-                    "title": str(getattr(d, "name", "") or "گروه"),
-                    "members": int(getattr(
-                        ent, "participants_count", 0) or 0),
-                    "photo": await self._anon_photo_uri(ent),
-                })
-                if len(groups) >= 100:
-                    break
-        except Exception as e:
-            log("anon groups failed:", e)
-        return groups
-
-    async def _anon_history(self, payload):
-        try:
-            group_id = int(payload.get("group_id") or 0)
-            after_id = int(payload.get("after_id") or 0)
-        except (TypeError, ValueError):
-            return {"error": "گروه مشخص نیست", "messages": [],
-                    "last_id": 0}
-        entity = await self._resolve_chat_entity(group_id)
-        try:
-            if after_id:
-                msgs = await self.client.get_messages(
-                    entity, limit=100, min_id=after_id)
-            else:
-                msgs = await self.client.get_messages(
-                    entity, limit=150)
-        except Exception as e:
-            log("anon history failed:", e)
-            return {"error": "پیام‌های گروه گرفته نشد",
-                    "messages": [], "last_id": after_id}
-        out = []
-        senders = {}
-        for m in reversed(list(msgs or [])):
-            if m is None:
-                continue
-            sid = int(getattr(m, "sender_id", 0) or 0)
-            if sid and sid not in senders:
-                try:
-                    senders[sid] = await m.get_sender()
-                except Exception:
-                    senders[sid] = None
-            sender = senders.get(sid)
-            name = ""
-            if sender is not None:
-                name = " ".join(x for x in (
-                    getattr(sender, "first_name", "") or "",
-                    getattr(sender, "last_name", "") or "")
-                    if x) or (getattr(sender, "title", "")
-                              or "")
-            text = getattr(m, "message", "") or ""
-            if not text and getattr(m, "media", None):
-                text = "📎 مدیا"
-            reply_to = getattr(
-                getattr(m, "reply_to", None),
-                "reply_to_msg_id", None)
-            out.append({
-                "id": int(m.id),
-                "sender_id": sid,
-                "sender_name": name or "کاربر",
-                "sender_photo": (await self._anon_photo_uri(
-                    sender) if sender is not None else None),
-                "text": text,
-                "time": int(m.date.timestamp())
-                if getattr(m, "date", None) else 0,
-                "reply_to_id": int(reply_to or 0),
-                "out": bool(getattr(m, "out", False)),
-            })
-        last_id = out[-1]["id"] if out else after_id
-        return {"messages": out, "last_id": last_id}
-
-    async def _anon_send(self, payload):
-        """چت ناشناس send. chat mode = main attacker bot only
-        (Bot API); spam/repeat/enemy/for reuse the self paths."""
-        try:
-            group_id = int(payload.get("group_id") or 0)
-            reply_to = int(payload.get("reply_to_id") or 0)
-            count = int(payload.get("count") or 1)
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "درخواست نامعتبر"}
-        text = str(payload.get("text") or "").strip()
-        mode = str(payload.get("mode") or "chat")
-        if not group_id:
-            return {"ok": False, "error": "گروه مشخص نیست"}
-        if mode == "chat":
-            token = os.environ.get("BOT_TOKEN", "") or ""
-            if not token:
-                return {"ok": False,
-                        "error": "توکن ربات اصلی در دسترس نیست"}
-            data = {"chat_id": group_id, "text": text}
-            if reply_to:
-                data["reply_parameters"] = {
-                    "message_id": reply_to}
-            res = await asyncio.to_thread(
-                _bot_api, token, "sendMessage", data)
-            if not res or not res.get("ok"):
-                desc = str((res or {}).get("description") or "")
-                if "not a member" in desc or "chat not found" \
-                        in desc or "kicked" in desc:
-                    return {"ok": False,
-                            "error": "ربات اصلی توی این گروه نیست "
-                                     "— اول اددش کن"}
-                return {"ok": False,
-                        "error": "ارسال نشد: %s"
-                        % (desc or "خطای نامشخص")}
-            msg = res.get("result") or {}
-            return {"ok": True, "error": "",
-                    "message": {"id": int(msg.get("message_id")
-                                          or 0),
-                                "time": int(msg.get("date")
-                                            or time.time())}}
-        if mode in ("spam", "repeat"):
-            if not text or not (1 <= count <= 1000):
-                return {"ok": False,
-                        "error": "متن و تعداد (۱ تا ۱۰۰۰) رو بده"}
-            asyncio.create_task(self._mini_spam(
-                group_id, text, count))
-            return {"ok": True, "error": "",
-                    "message": {"id": 0, "time": int(time.time())}}
-        if mode == "enemy":
-            # Enemy texts cycle into the group (saved texts).
-            texts = [t for t in get_enemy_texts() if t]
-            if not texts:
-                return {"ok": False,
-                        "error": "متن دشمن ذخیره نشده"}
-            body = "\n".join(texts)
-            asyncio.create_task(self._mini_spam(
-                group_id, body, max(1, min(count, 1000))))
-            return {"ok": True, "error": "",
-                    "message": {"id": 0, "time": int(time.time())}}
-        if mode == "for":
-            if not reply_to or not (5 <= count <= 1000):
-                return {"ok": False,
-                        "error": "برای فور روی مدیا ریپلای کن و "
-                                 "تعداد ۵ تا ۱۰۰۰ بده"}
-            try:
-                target_msg = await self.client.get_messages(
-                    group_id, ids=reply_to)
-            except Exception:
-                target_msg = None
-            if target_msg is None or not getattr(
-                    target_msg, "media", None):
-                return {"ok": False,
-                        "error": "پیام انتخاب‌شده مدیا نداره"}
-            entity = await self._resolve_chat_entity(group_id)
-
-            async def _run_for():
-                for i in range(count):
-                    if not self_is_on():
-                        break
-                    try:
-                        await self.client.forward_messages(
-                            entity, target_msg)
-                    except FloodWaitError as e:
-                        await asyncio.sleep(
-                            min(int(e.seconds) + 1, 60))
-                    except Exception as e:
-                        log("anon for failed:", e)
-                        break
-                    if (i + 1) % SPAM_BATCH == 0 \
-                            and i + 1 < count:
-                        await asyncio.sleep(SPAM_REST_SECONDS)
-            asyncio.create_task(_run_for())
-            return {"ok": True, "error": "",
-                    "message": {"id": 0, "time": int(time.time())}}
-        return {"ok": False, "error": "حالت نامعتبر"}
+    # Edit 56 — چت ناشناس executor removed from the self: it is
+    # rebuilt bot-side (main attacker bot). Nothing here reads
+    # groups or sends for anon chat anymore.
 
     async def _mini_spam(self, chat_id, text, count):
         """Mini-app اسپم: send `text` count times into the panel
@@ -7622,10 +7356,14 @@ class SelfBot:
         deletable = scan.get("deletable_counts") or {}
         rows = []
         for key, label in cleanup52.CATEGORIES:
-            count = int(counts.get(key)
-                        or len(categories.get(key) or []))
-            del_count = int(deletable.get(key)
-                            or len(categories.get(key) or []))
+            # Edit 56 — a real 0 renders as 0 (the old
+            # `or len(...)` fallback promised protected
+            # chats on the cleanup button).
+            count = int(counts[key]) if key in counts \
+                else len(categories.get(key) or [])
+            del_count = int(deletable[key]) \
+                if key in deletable else len(
+                    categories.get(key) or [])
             rows.append({"key": key, "label": label,
                          "count": count, "deletable": del_count,
                          "danger": del_count > 100})
@@ -8866,7 +8604,9 @@ class SelfBot:
             if kind == "photo":
                 from PIL import Image
                 img = Image.open(src).convert("RGB")
-                img.thumbnail((480, 480), Image.LANCZOS)
+                # Edit 56 — same 720 cap as video (was 480).
+                img.thumbnail((GIF_MAX_WIDTH, GIF_MAX_WIDTH),
+                              Image.LANCZOS)
                 img.save(out, "GIF")
             else:
                 if shutil.which("ffmpeg") is None:
@@ -8874,14 +8614,11 @@ class SelfBot:
                     if not panel:
                         await self._reply(event, err)
                     return False, err
-                res = subprocess.run(
-                    ["ffmpeg", "-y", "-i", src, "-vf",
-                     "fps=12,scale=320:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse",
-                     out],
-                    capture_output=True, timeout=120,
-                )
-                if res.returncode != 0 or not os.path.exists(out):
-                    raise RuntimeError("ffmpeg failed")
+                # Edit 56 — preserve fps/resolution (see
+                # gif_filter_chain); in a thread, not blocking
+                # the event loop like the old subprocess.run.
+                await asyncio.to_thread(convert_video_to_gif,
+                                        src, out)
             if not await self._deliver_file_inline(
                     dest, out, "gif",
                     reply_to=(msg.id if msg is not None
@@ -9000,12 +8737,16 @@ class SelfBot:
                 await event.message.delete()
             except Exception as e:
                 log("fun: could not delete the command:", e)
-            await self.send_fun_emoji(event.chat_id, payload)
+            hint = None
+            try:
+                hint = await event.get_input_chat()
+            except Exception:
+                hint = None
+            await self.send_fun_emoji(event.chat_id, payload,
+                                      entity_hint=hint)
         elif key == "delete":
             # Edit 50 — حذف <n> / حذف as a reply (owner-only).
             asyncio.create_task(self.delete_command(payload, event))
-        elif key == "gdrive":
-            asyncio.create_task(self.gdrive_command(payload, event))
         elif key == "spam_method":
             set_state("spam_method", payload)
             await self._notify(
@@ -9055,8 +8796,6 @@ class SelfBot:
             asyncio.create_task(self.chat_command(payload, event))
         elif key == "game":
             asyncio.create_task(self.game_start_ttt(event))
-        elif key == "for":
-            asyncio.create_task(self.for_command(payload, event))
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -10737,130 +10476,10 @@ class SelfBot:
         _ok, text = await self._download_message_core(link)
         await self._reply(event, text)
 
-    async def for_command(self, payload, event):
-        """Edit 55 — .فور <عدد> [لینک چت], as a reply on ANY media.
-        No link: forward that media `count` times in the same
-        group. With a chat link/@username/id: the media is saved
-        and re-sent to that chat as an EXACT copy (same caption,
-        same formatting entities/punctuation), `count` times.
-        Count must be 5..1000 — outside gets a clean error."""
-        count, link = payload
-        reply_to = getattr(
-            getattr(event.message, "reply_to", None),
-            "reply_to_msg_id", None)
-        try:
-            await event.message.delete()
-        except Exception:
-            pass
-        if not (5 <= int(count) <= 1000):
-            await self._notify(
-                event, "تعداد فور باید بین ۵ و ۱۰۰۰ باشه")
-            return
-        if not reply_to:
-            await self._notify(
-                event, "روی مدیا ریپلای کن و بزن: .فور ۱۰۰")
-            return
-        try:
-            target_msg = await self.client.get_messages(
-                event.chat_id, ids=reply_to)
-        except Exception as e:
-            log("for: fetch replied failed:", e)
-            target_msg = None
-        if target_msg is None or not getattr(
-                target_msg, "media", None):
-            await self._notify(
-                event, "این پیام مدیا نداره — روی عکس/فیلم/ویس/"
-                       "گیف ریپلای کن")
-            return
-        if link:
-            await self._for_to_chat(target_msg, int(count), link,
-                                    event)
-            return
-        entity = await self._resolve_chat_entity(event.chat_id)
-        sent = 0
-        for i in range(int(count)):
-            if not self_is_on():
-                break
-            try:
-                await self.client.forward_messages(
-                    entity, target_msg)
-                sent += 1
-            except FloodWaitError as e:
-                await asyncio.sleep(min(int(e.seconds) + 1, 60))
-            except Exception as e:
-                log("for: forward failed:", e)
-                break
-            if (i + 1) % SPAM_BATCH == 0 and i + 1 < count:
-                await asyncio.sleep(SPAM_REST_SECONDS)
-        log("for: forwarded %d/%d in %s"
-            % (sent, count, event.chat_id))
-
-    async def _for_to_chat(self, target_msg, count, link, event):
-        """Edit 55 — .فور with a chat link: download the media
-        once, then send exact copies (caption + entities) to the
-        target chat `count` times."""
-        target = link.strip()
-        if "t.me/" in target:
-            target = target.split("t.me/", 1)[1].strip("/")
-            target = target.split("/")[0].split("?")[0]
-            if target.startswith("+"):
-                await self._notify(
-                    event, "لینک دعوت خصوصی برای فور کار نمی‌کنه — "
-                           "@یوزرنیم یا آیدی عددی بده")
-                return
-            target = "@" + target
-        try:
-            entity = await self.client.get_entity(
-                int(target) if target.lstrip("-").isdigit()
-                else target)
-        except Exception as e:
-            log("for: target resolve failed:", e)
-            await self._notify(event, "چت مقصد پیدا نشد")
-            return
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        path = None
-        try:
-            path = await self.client.download_media(
-                target_msg, file=os.path.join(
-                    CACHE_DIR, "for55_%d" % int(time.time())))
-            if not path:
-                await self._notify(event, "دانلود مدیا نشد")
-                return
-            caption = getattr(target_msg, "message", "") or ""
-            entities = getattr(target_msg, "entities", None)
-            voice = bool(getattr(
-                getattr(target_msg, "file", None), "voice", False))
-            video_note = bool(getattr(
-                getattr(target_msg, "file", None),
-                "video_note", False))
-            sent = 0
-            for i in range(count):
-                if not self_is_on():
-                    break
-                try:
-                    await self.client.send_file(
-                        entity, path, caption=caption,
-                        formatting_entities=entities,
-                        voice_note=voice,
-                        video_note=video_note)
-                    sent += 1
-                except FloodWaitError as e:
-                    await asyncio.sleep(
-                        min(int(e.seconds) + 1, 60))
-                except Exception as e:
-                    log("for: exact-copy send failed:", e)
-                    break
-                if (i + 1) % SPAM_BATCH == 0 and i + 1 < count:
-                    await asyncio.sleep(SPAM_REST_SECONDS)
-            await self._notify(
-                event, "✅ فور انجام شد — %d کپی دقیق فرستاده شد"
-                % sent)
-        finally:
-            if path:
-                try:
-                    os.remove(path)
-                except Exception:
-                    pass
+    # Edit 56 — .فور executor removed from the self: it is an
+    # ATTACKER (main bot) command. parse_command returns
+    # (None, None) for it, so the self silently ignores .فور
+    # (no execute, no error, no delete).
 
     async def save_command(self, event, target=None):
         """Command 19 — سیو (Edit 36, Edit 37 adds [آیدی]): reply to
@@ -11042,10 +10661,9 @@ class SelfBot:
         """تبدیل به لینک: reply to a video/file -> a copyable
         download link + size. Edit 54: LIVE feedback in ONE
         status message edited through در حال دانلود % / در حال
-        آپلود % / done+link / clean error; when گوگل درایو is
-        connected the file uploads to Drive (resumable, anyone-
-        reader) and the Drive link comes back, else the local
-        /dl/ link. Panel path edits the panel instead."""
+        آپلود % / done+link / clean error. Edit 56 — local /dl/
+        link ONLY (گوگل درایو removed). Panel path edits the
+        panel instead."""
         msg = event.message if event is not None else None
         chat_id = int(dest_chat_id or getattr(event, "chat_id", 0)
                       or 0)
@@ -11155,12 +10773,11 @@ class SelfBot:
             err = "حجم ویدیو بیشتر از ۵۰۰ مگابایته"
             await finish(err)
             return False, err
-        drive_on = gdrive_connected(self.owner_id)
         domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
-        if not drive_on and not domain:
-            log("video_link: no Drive and no RAILWAY_PUBLIC_DOMAIN")
+        if not domain:
+            log("video_link: no RAILWAY_PUBLIC_DOMAIN")
             err = ("<b>❌ لینک ساخته نشد</b> — دامین عمومی تنظیم "
-                   "نشده و گوگل درایو هم وصل نیست.")
+                   "نشده.")
             await finish(err)
             return False, err
         raw_name = ""
@@ -11240,53 +10857,6 @@ class SelfBot:
                 pass
             return False, err
         size_text = format_file_size(os.path.getsize(path))
-        if drive_on:
-            await set_status("☁️ در حال آپلود به گوگل درایو… 0%",
-                             force=True)
-            loop = asyncio.get_event_loop()
-            last_pct = [-1]
-
-            def _up_progress(pct):
-                if pct >= last_pct[0] + 10 or pct == 100:
-                    last_pct[0] = pct
-                    asyncio.run_coroutine_threadsafe(
-                        set_status(
-                            "☁️ در حال آپلود به گوگل درایو… "
-                            "%d%%\n%s"
-                            % (pct, video_link_bar(pct))),
-                        loop)
-            try:
-                web_content, web_view = await asyncio.to_thread(
-                    gdrive_upload, self.owner_id, path,
-                    filename, None, None, _up_progress)
-            except Exception as e:
-                log("gdrive upload failed:", e)
-                web_content = web_view = ""
-            if web_content or web_view:
-                url = web_content or web_view
-                record_video_link_usage(os.path.getsize(path))
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
-                outcome = ("☁️ <b>لینک گوگل درایو:</b>\n"
-                           "<code>%s</code>\nحجم: %s"
-                           % (html.escape(url), size_text))
-                await finish(outcome)
-                return True, outcome
-            log("video_link: Drive upload failed, local fallback")
-            if not domain:
-                err = ("<b>❌ آپلود به گوگل درایو نشد</b> — دوباره "
-                       "تلاش کن یا اتصال درایو رو چک کن.")
-                await finish(err)
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
-                return False, err
-            await set_status(
-                "⚠️ آپلود درایو نشد — لینک محلی می‌سازم…",
-                force=True)
         await set_status("⏳ در حال آپلود… 100%", force=True)
         url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(
             os.path.basename(path))
@@ -11408,11 +10978,9 @@ class SelfBot:
                 # queued action can rewrite state.
                 await self._check_reset_all_requested()
                 rows = take_pending_helper_actions(self.owner_id)
-                if self.is_owner:
-                    # Edit 55 — granted چت ناشناس users' actions
-                    # (queued in main db under their id).
-                    rows = rows + take_pending_anon_actions(
-                        self.owner_id)
+                # Edit 56 — granted چت ناشناس users' actions are
+                # NOT picked up here anymore: anon chat is
+                # main-bot side, the self never executes it.
                 for row in rows:
                     try:
                         await self.execute_helper_action(row)
@@ -11550,13 +11118,6 @@ class SelfBot:
                     self.edit_panel(
                         "<b>%s</b>" % html.escape(text),
                         keyboard=panel_back_keyboard())
-            elif action == "gdrive":
-                text, _data = await self._gdrive_action(
-                    str(payload.get("op") or "toggle"))
-                self.edit_panel(text,
-                                keyboard=panel_back_keyboard())
-                set_panel_state(self.owner_id, page="misc",
-                                awaiting="")
             elif action == "lastseen_dest_choice":
                 # Destination already saved by the helper; the
                 # watch itself was started when the person was
@@ -11754,83 +11315,250 @@ class SelfBot:
         except (TypeError, ValueError):
             return None
 
-    async def send_fun_emoji(self, chat_id, emoji):
-        """Edit 49 — send one سرگرمی animated emoji (🎲 ⚽ 🎯 🎳)
-        as its own message. Edit 51 — as REAL dice media
-        (InputMediaDice via send_file), singly: a plain text emoji
-        (send_message) is static and carries no value, which is why
-        Ali saw unanimated emojis and the cheat could not read a
-        roll. Only the four known emojis are ever sent.
-        Edit 50 — CHEAT: re-roll until the BEST value lands (🎲 6,
-        🎯 bullseye 6, ⚽ goal 5, 🎳 strike 6). Each losing roll is
-        deleted at once, so only the final message stays; a brief
-        flicker of the retries is possible. Both the panel buttons
-        and the typed commands come through here. If the value
-        cannot be read back, the first send is kept as-is (no
-        blind delete-retry loop)."""
-        if emoji not in FUN_EMOJIS or not self.client:
+    @staticmethod
+    def _affected_pts(result):
+        """Total pts_count of a delete result, or None when the
+        result carries no count (fakes / unknown shapes). Edit 56
+        — THE silent no-op: Telegram answers a delete that
+        removed nothing with AffectedMessages(pts_count=0) and
+        NO exception. Every earlier fix treated 'no exception'
+        as 'deleted', so a wrong-peer/wrong-method delete looked
+        successful while the losing dice stayed in the chat."""
+        if result is None or isinstance(result, bool):
             return None
-        best = FUN_BEST.get(emoji)
-        last = None
-        # Edit 53 — every losing attempt is tracked; Edit 55 —
-        # tracked as the MESSAGE OBJECT, not a bare id. Ali: in
-        # PV the losers still stayed (both sides). Root cause:
-        # delete_messages(entity, ids) needs a resolvable peer —
-        # for a PV user the client may not have cached (no
-        # access_hash), get_entity fails / raw int peer is wrong,
-        # and the delete silently no-ops while Saved («me»)
-        # works. The sent Message carries its own peer, so
-        # msg.delete(revoke=True) always addresses the right
-        # chat. Fallbacks + a verify pass below make a silent
-        # no-op impossible to miss.
-        losers = []
-        entity = await self._resolve_chat_entity(chat_id)
+        items = result if isinstance(result, (list, tuple)) \
+            else [result]
+        total = 0
+        seen = False
+        for item in items:
+            pts = getattr(item, "pts_count", None)
+            if pts is None:
+                continue
+            try:
+                total += int(pts)
+                seen = True
+            except (TypeError, ValueError):
+                continue
+        return total if seen else None
 
-        async def _delete_one(msg):
-            mid = int(getattr(msg, "id", 0) or 0)
-            # 1) the message object itself (peer travels with it)
-            try:
-                await msg.delete(revoke=True)
-                self._note_self_deleted(chat_id, mid)
-                return True
-            except Exception as e:
-                log("fun cheat msg.delete failed:", e)
-            # 2) batch API on the resolved entity
-            try:
-                await self.client.delete_messages(
-                    entity, [mid], revoke=True)
-                self._note_self_deleted(chat_id, mid)
-                return True
-            except Exception as e:
-                log("fun cheat delete_messages failed:", e)
-            # 3) batch API on the message's own peer_id
-            peer = getattr(msg, "peer_id", None)
-            if peer is not None:
+    def _fun_input_channel(self, entity, msg, chat_id):
+        """InputChannel for a supergroup/channel delete, from
+        whatever carries id+access_hash: the resolved entity,
+        the sent message's input_chat, or its peer. None when
+        no access_hash is known (uncached peer)."""
+        for cand in (entity, getattr(msg, "input_chat", None),
+                     getattr(msg, "_input_chat", None),
+                     getattr(msg, "chat", None)):
+            if cand is None:
+                continue
+            if type(cand).__name__ == "InputChannel":
+                return cand
+            cid = getattr(cand, "channel_id", None) or getattr(
+                cand, "id", None)
+            ah = getattr(cand, "access_hash", None)
+            if cid and ah is not None:
                 try:
-                    await self.client.delete_messages(
-                        peer, [mid], revoke=True)
-                    self._note_self_deleted(chat_id, mid)
-                    return True
-                except Exception as e:
-                    log("fun cheat peer delete failed:", e)
+                    return InputChannel(int(cid), int(ah))
+                except Exception:
+                    continue
+        return None
+
+    async def _fun_verify_gone(self, entity, chat_id, mid):
+        """True = message confirmed gone, False = still there,
+        None = cannot tell (fetch failed)."""
+        for target in (entity, chat_id):
+            if target is None:
+                continue
+            try:
+                got = await self.client.get_messages(
+                    target, ids=[mid])
+            except Exception:
+                continue
+            if got is None:
+                return True
+            items = got if isinstance(got, (list, tuple)) else [got]
+            alive = [g for g in items if g is not None
+                     and type(g).__name__ != "MessageEmpty"]
+            return not alive
+        return None
+
+    async def _fun_delete_one(self, msg, entity, chat_id):
+        """Delete ONE losing roll, verified. Strategies, in
+        order, each checked by pts_count AND/OR a refetch —
+        a strategy only counts when deletion is CONFIRMED
+        (pts>0, or the message no longer fetches). Returns
+        True/False; every step is logged (diagnostics: chat
+        kind, msg id, strategy, pts, verify)."""
+        mid = int(getattr(msg, "id", 0) or 0)
+        if not mid:
+            return False
+        is_channel = int(chat_id or 0) <= -1000000000000
+        kind = "channel" if is_channel else (
+            "pv" if int(chat_id or 0) > 0 else "group")
+
+        async def _confirmed(result, label):
+            pts = self._affected_pts(result)
+            if pts:
+                log("fun cheat delete ok: chat=%s kind=%s id=%d "
+                    "via=%s pts=%d" % (chat_id, kind, mid, label, pts))
+                return True
+            gone = await self._fun_verify_gone(entity, chat_id, mid)
+            if gone:
+                log("fun cheat delete ok: chat=%s kind=%s id=%d "
+                    "via=%s pts=%s verified-gone"
+                    % (chat_id, kind, mid, label, pts))
+                return True
+            log("fun cheat delete NOT confirmed: chat=%s kind=%s "
+                "id=%d via=%s pts=%s still-there=%s"
+                % (chat_id, kind, mid, label, pts, gone is False))
             return False
 
-        async def sweep():
-            if not losers:
-                return
-            pending = list(losers)
-            losers.clear()
-            for _try in range(3):
-                still = []
-                for m in pending:
-                    if not await _delete_one(m):
-                        still.append(m)
-                pending = still
+        # 1) Raw TL request for the chat kind — no peer
+        #    resolution ambiguity at all. PV/basic group:
+        #    messages.DeleteMessages(ids, revoke) is global-id
+        #    based; supergroup/channel MUST use
+        #    channels.DeleteMessages(input_channel, ids) — the
+        #    messages.* form silently pts_count=0 there, which
+        #    is exactly what msg.delete() degenerates to when
+        #    input_chat is uncached (get_input_chat -> None ->
+        #    delete_messages(None, ...) -> messages.*).
+        try:
+            if is_channel:
+                input_channel = self._fun_input_channel(
+                    entity, msg, chat_id)
+                if input_channel is None:
+                    # Resolve through the server (dialogs/cache).
+                    try:
+                        resolved = await self.client.get_entity(
+                            int(chat_id))
+                        input_channel = self._fun_input_channel(
+                            resolved, msg, chat_id)
+                        if input_channel is not None:
+                            entity = resolved
+                    except Exception as e:
+                        log("fun cheat: channel resolve failed:", e)
+                if input_channel is not None:
+                    result = await self.client(
+                        ChannelDeleteMessagesRequest(
+                            input_channel, [mid]))
+                    if await _confirmed(result, "channels.DeleteMessages"):
+                        self._note_self_deleted(chat_id, mid)
+                        return True
+                else:
+                    log("fun cheat: no input channel for %s "
+                        "(uncached supergroup)" % chat_id)
+            else:
+                result = await self.client(
+                    MessageDeleteMessagesRequest([mid], True))
+                if await _confirmed(result, "messages.DeleteMessages"):
+                    self._note_self_deleted(chat_id, mid)
+                    return True
+        except Exception as e:
+            log("fun cheat raw delete failed:", e)
+        # 2) delete_messages on the resolved entity.
+        try:
+            result = await self.client.delete_messages(
+                entity, [mid], revoke=True)
+            if await _confirmed(result, "delete_messages(entity)"):
+                self._note_self_deleted(chat_id, mid)
+                return True
+        except Exception as e:
+            log("fun cheat delete_messages failed:", e)
+        # 3) The message object itself (peer travels with it).
+        try:
+            result = await msg.delete(revoke=True)
+            if await _confirmed(result, "msg.delete"):
+                self._note_self_deleted(chat_id, mid)
+                return True
+        except Exception as e:
+            log("fun cheat msg.delete failed:", e)
+        # 4) delete_messages on the raw chat id.
+        try:
+            result = await self.client.delete_messages(
+                int(chat_id), [mid], revoke=True)
+            if await _confirmed(result, "delete_messages(chat_id)"):
+                self._note_self_deleted(chat_id, mid)
+                return True
+        except Exception as e:
+            log("fun cheat chat_id delete failed:", e)
+        return False
+
+    async def send_fun_emoji(self, chat_id, emoji,
+                             entity_hint=None):
+        """سرگرمی cheat: re-roll a dice emoji until the BEST
+        value lands; ONLY the best message remains.
+
+        Edit 56 root-cause rewrite (losers STILL stayed after
+        the Edit 55 msg.delete fix): deletion success was
+        assumed from 'no exception', but Telegram reports a
+        no-op delete as AffectedMessages(pts_count=0) — and
+        msg.delete() itself degenerates to the wrong TL method
+        (messages.DeleteMessages) for supergroups when the
+        peer is uncached, while delete_messages(raw -100 id)
+        raises on an uncached access_hash. Saved Messages
+        always worked, PV/group silently did not. Now: every
+        attempt is tracked (message object + id + peer + value)
+        at send time, each loser is deleted via kind-correct
+        raw TL first, success requires pts_count>0 or a
+        verified-gone refetch, failures sweep with retries and
+        re-resolution, and a per-chat lock stops two cheat
+        loops (typed + panel tap) interleaving. Diagnostics
+        log every attempt/delete outcome."""
+        if emoji not in FUN_EMOJIS or not self.client:
+            return None
+        locks = getattr(self, "_fun_locks", None)
+        if locks is None:
+            locks = self._fun_locks = {}
+        lock = locks.get(int(chat_id or 0))
+        if lock is None:
+            lock = locks[int(chat_id or 0)] = asyncio.Lock()
+        async with lock:
+            return await self._send_fun_emoji_locked(
+                chat_id, emoji, entity_hint)
+
+    async def _send_fun_emoji_locked(self, chat_id, emoji,
+                                     entity_hint=None):
+        best = FUN_BEST.get(emoji)
+        entity = entity_hint or await self._resolve_chat_entity(
+            chat_id)
+        if isinstance(entity, int) and int(chat_id or 0) < 0:
+            # Supergroup/channel: a raw -100 id only sends when
+            # the access_hash is cached; resolving first gives
+            # the delete path its InputChannel too.
+            try:
+                entity = await self.client.get_entity(int(chat_id))
+            except Exception as e:
+                log("fun cheat: entity resolve failed, raw id:", e)
+        attempts = []   # every roll: {msg, id, value, deleted}
+        last = None
+
+        async def sweep(final=False):
+            pending = [a for a in attempts
+                       if a["value"] is not None
+                       and best is not None
+                       and a["value"] < best
+                       and not a["deleted"]
+                       and a["msg"] is not last]
+            rounds = 4 if final else 2
+            for round_no in range(rounds):
                 if not pending:
                     return
-                await asyncio.sleep(0.5)
-            log("fun cheat: %d losing rolls could not be deleted"
-                % len(pending))
+                still = []
+                for a in pending:
+                    if await self._fun_delete_one(
+                            a["msg"], entity, chat_id):
+                        a["deleted"] = True
+                    else:
+                        still.append(a)
+                pending = still
+                if pending and round_no + 1 < rounds:
+                    await asyncio.sleep(0.6 * (round_no + 1))
+            if pending:
+                log("fun cheat: %d losing rolls could NOT be "
+                    "deleted in chat %s (ids %s) — only-best "
+                    "invariant broken, see delete logs above"
+                    % (len(pending), chat_id,
+                       [a["id"] for a in pending]))
 
         for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
             try:
@@ -11838,30 +11566,65 @@ class SelfBot:
                     entity, InputMediaDice(emoji))
             except FloodWaitError as e:
                 log("fun emoji flood-wait:", e.seconds)
-                await sweep()
+                await sweep(final=True)
                 return last
             except Exception as e:
                 log("fun emoji send failed:", e)
-                await sweep()
+                await sweep(final=True)
                 return last
             self._mark_own(msg)
             last = msg
             value = self._fun_value(msg)
-            if value is None or best is None or value >= best:
-                await sweep()
+            if value is None:
+                # Value unreadable on the send echo: refetch
+                # once before deciding (never blind-delete).
+                try:
+                    got = await self.client.get_messages(
+                        entity, ids=[int(msg.id)])
+                    items = got if isinstance(
+                        got, (list, tuple)) else [got]
+                    for item in items:
+                        if item is not None:
+                            value = self._fun_value(item)
+                            if value is not None:
+                                break
+                except Exception as e:
+                    log("fun cheat: value refetch failed:", e)
+            record = {"msg": msg, "id": int(
+                getattr(msg, "id", 0) or 0),
+                "value": value, "deleted": False}
+            attempts.append(record)
+            log("fun cheat attempt %d: chat=%s id=%d value=%s "
+                "best=%s" % (attempt, chat_id, record["id"],
+                             value, best))
+            if value is None or best is None:
+                log("fun cheat: value unreadable, keeping the "
+                    "roll (no blind delete-retry)")
+                await sweep(final=True)
+                return msg
+            if value >= best:
+                await sweep(final=True)
+                log("fun cheat done: chat=%s attempts=%d "
+                    "kept id=%d value=%d losers=%d deleted=%d"
+                    % (chat_id, len(attempts), record["id"],
+                       value,
+                       sum(1 for a in attempts
+                           if a["value"] is not None
+                           and a["value"] < best),
+                       sum(1 for a in attempts if a["deleted"])))
                 return msg
             if attempt >= self.FUN_CHEAT_MAX_ATTEMPTS:
-                log("fun cheat: %s never rolled %d in %d tries (last %d)"
+                log("fun cheat: %s never rolled %d in %d tries "
+                    "(last %d) — keeping last, deleting rest"
                     % (emoji, best, attempt, value))
-                await sweep()
+                await sweep(final=True)
                 return msg
-            losers.append(msg)
-            if await _delete_one(msg):
-                losers.remove(msg)
-            # else: keep for the final sweep; do NOT stop —
-            # stopping is what left the flood behind.
+            # Loser: delete NOW (verified); sweep retries later
+            # if every strategy failed this round.
+            if await self._fun_delete_one(msg, entity, chat_id):
+                record["deleted"] = True
             await asyncio.sleep(self.FUN_CHEAT_DELAY)
-        await sweep()
+        await sweep(final=True)
         return last
 
     # ----- Edit 52: متفرقه (presence / currency / last-seen / counter) -----
@@ -13055,46 +12818,18 @@ class SelfBot:
                     "ts": int(time.time()), "error": str(e)}
         now = int(time.time())
         records = []
+        seen_peers = set()
         for dialog in dialogs:
-            entity = getattr(dialog, "entity", None)
-            if entity is None:
+            record = cleanup_dialog_record(
+                dialog, self.owner_id, protected_ids)
+            if record is None:
                 continue
-            eid = int(getattr(entity, "id", 0) or 0)
-            kind = type(entity).__name__
-            is_bot = bool(getattr(entity, "bot", False))
-            if kind == "Channel":
-                dkind = "group" if getattr(
-                    entity, "megagroup", False) else "channel"
-            elif kind == "Chat":
-                dkind = "group"
-            elif is_bot:
-                dkind = "bot"
-            else:
-                dkind = "user"
-            top = getattr(dialog, "message", None)
-            records.append({
-                "id": eid,
-                "kind": dkind,
-                "title": getattr(dialog, "title", "") or
-                         getattr(entity, "title", "") or
-                         getattr(entity, "first_name", "") or "",
-                "username": getattr(entity, "username", "") or "",
-                "messages_count": int(
-                    getattr(top, "id", 0) or 0) or None,
-                "last_message_ts": int(dialog.date.timestamp())
-                                   if getattr(dialog, "date", None)
-                                   else None,
-                "is_self": eid == self.owner_id,
-                "is_owner_or_admin": bool(
-                    getattr(entity, "creator", False)
-                    or getattr(entity, "admin_rights", None)),
-                "is_helper_or_teror": eid in protected_ids,
-                "is_contact": bool(
-                    getattr(entity, "contact", False)),
-                "is_deleted_account": bool(
-                    getattr(entity, "deleted", False)),
-                "is_bot": is_bot,
-            })
+            if record["peer_id"] in seen_peers:
+                # Same chat surfaced twice (archived + main):
+                # count it ONCE or the census double-counts.
+                continue
+            seen_peers.add(record["peer_id"])
+            records.append(record)
         try:
             scan = cleanup52.build_scan(records, now=now)
         except Exception as e:
@@ -13102,8 +12837,12 @@ class SelfBot:
             scan = {"categories": {}, "total": 0, "ts": now,
                     "error": str(e)}
         if scan.get("verify") and not scan["verify"].get("ok"):
+            # Edit 56 — a census that does not reconcile must
+            # never render as fact (Ali: counts must be exact).
             log("cleanup census verify failed:",
                 scan["verify"].get("errors"))
+            scan = {"categories": {}, "total": 0, "ts": now,
+                    "error": "census verify failed"}
         self._cleanup_scan = scan
         set_state("cleanup_scan", json.dumps(scan))
         if not mini:
@@ -13247,10 +12986,18 @@ class SelfBot:
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         reply_to = getattr(getattr(event.message, "reply_to", None),
                            "reply_to_msg_id", None)
-        if not link and reply_to:
+        # Edit 56 — keep the replied-to message: a multi-episode
+        # download box there opens the episode picker instead of
+        # starting its first quality link.
+        target = None
+        if reply_to:
             try:
                 target = await self.client.get_messages(
                     chat_id, ids=int(reply_to))
+            except Exception as e:
+                log("autoclicker target read failed:", e)
+        if not link and target is not None:
+            try:
                 link = _extract_bot_link(target)
                 sender = getattr(target, "sender_id", None)
                 if not link and sender:
@@ -13262,7 +13009,14 @@ class SelfBot:
         if not link:
             link = _extract_bot_link(event.message)
         bot_username, _start = _parse_bot_link(link)
-        if not bot_username:
+        has_box = False
+        if target is not None:
+            try:
+                has_box = autoclicker54.find_episode_box(
+                    [target])[0] is not None
+            except Exception:
+                has_box = False
+        if not bot_username and not has_box:
             await self._notify(
                 event, "لینک ربات پیدا نشد — روی پیامش ریپلای کن "
                        "یا لینکش رو بده")
@@ -13319,7 +13073,8 @@ class SelfBot:
             await event.message.delete()
         except Exception:
             pass
-        task = asyncio.create_task(engine.run(link))
+        task = asyncio.create_task(
+            engine.run(link, source_msg=target))
         self._autoclicker_task = task
 
         def _done(_t, _engine=engine):
@@ -13341,12 +13096,27 @@ class SelfBot:
             ImportChatInviteRequest)
         if chan.startswith("+") or "joinchat/" in chan:
             hash_ = chan.rsplit("/", 1)[-1].lstrip("+")
-            updates = await self.client(
-                ImportChatInviteRequest(hash_))
             ent = None
-            for chat in getattr(updates, "chats", []) or []:
-                ent = chat
-                break
+            try:
+                updates = await self.client(
+                    ImportChatInviteRequest(hash_))
+                for chat in getattr(updates, "chats", []) or []:
+                    ent = chat
+                    break
+            except Exception as e:
+                # Edit 56 — already participant: import raises
+                # and no entity was ever stored, which broke
+                # the later leave.  Resolve via CheckChatInvite.
+                if "already" not in str(e).lower() \
+                        and type(e).__name__ not in (
+                            "UserAlreadyParticipantError",):
+                    raise
+            if ent is None:
+                from telethon.tl.functions.messages import (
+                    CheckChatInviteRequest)
+                invite = await self.client(
+                    CheckChatInviteRequest(hash_))
+                ent = getattr(invite, "chat", None)
             return {"entity": ent,
                     "title": str(getattr(ent, "title", "")
                                  or "")}
@@ -13523,22 +13293,6 @@ class SelfBot:
         banned = pv_banned_users()
         banned.add(int(user_id))
         _pv_user_set_save("pv_banned", banned)
-
-    async def gdrive_command(self, op, event):
-        """گوگل درایو [اتصال/قطع اتصال/وضعیت] typed command."""
-        text, _data = await self._gdrive_action(op)
-        sent = await self._helper_inline_send(
-            getattr(event, "chat_id", 0) or 0, text)
-        if sent is not None:
-            self._note_self_deleted(
-                getattr(event, "chat_id", 0),
-                getattr(event.message, "id", 0))
-            try:
-                await event.message.delete()
-            except Exception:
-                pass
-            return
-        await self._reply(event, text)
 
     async def delete_account_command(self, event):
         """دیلیت اکانت typed: NEVER deletes directly — opens the

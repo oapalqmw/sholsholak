@@ -462,30 +462,52 @@ def _epoch(now):
 
 _KIND_ALIASES = {
     "channel": "channel", "broadcast": "channel",
+    # Edit 56 — forbidden entities still sit in the dialog list
+    # (kicked/left/banned): ChannelForbidden is a channel (or a
+    # supergroup when megagroup is set), ChatForbidden a basic
+    # group.  The old map missed both, so they fell through to
+    # the caller's "user" default and inflated پیوی counts.
+    "channelforbidden": "channel", "channel_forbidden": "channel",
     "group": "group", "supergroup": "group", "megagroup": "group",
     "chat": "group", "basic_group": "group", "basicgroup": "group",
+    "chatforbidden": "group", "chat_forbidden": "group",
     "bot": "bot",
     "user": "pv", "pv": "pv", "private": "pv",
+    "userempty": "pv", "user_empty": "pv",
 }
 
 
 def _dialog_type(d):
-    """channel | group | bot | pv | unknown, from kind + flags."""
+    """channel | group | bot | pv | unknown, from kind + flags.
+
+    Precedence (Edit 56 audit): an explicit channel/group kind
+    wins, EXCEPT megagroup=True always means supergroup (group)
+    and broadcast=True always means channel — those two flags are
+    the entity's own truth and beat a sloppy kind='user'/'channel'
+    from the caller.  The bot flag beats pv/unknown, never a
+    channel/group.  A raw Telethon-entity-shaped object (no kind,
+    but broadcast/megagroup/first_name attributes) classifies by
+    shape instead of landing in unknown."""
     kind = str(_get(d, "kind", "type", default="") or "").strip().lower()
     dtype = _KIND_ALIASES.get(kind)
-    # Raw Telethon entity class name passed as kind: a Channel with
-    # megagroup=True is a supergroup, not a broadcast channel.
-    if dtype == "channel" and _get(d, "megagroup", "is_megagroup"):
+    megagroup = bool(_get(d, "megagroup", "is_megagroup",
+                          "is_supergroup"))
+    broadcast = bool(_get(d, "broadcast", "is_broadcast"))
+    if megagroup and dtype in (None, "channel", "pv"):
         dtype = "group"
+    elif broadcast and dtype in (None, "pv"):
+        dtype = "channel"
     if dtype is None:
         if _get(d, "is_channel"):
             dtype = "channel"
-        elif _get(d, "is_group", "is_supergroup", "megagroup"):
+        elif _get(d, "is_group"):
             dtype = "group"
         elif _get(d, "is_self"):
             dtype = "pv"
         elif _get(d, "is_helper_or_teror"):
             dtype = "bot"
+        elif _get(d, "first_name", "last_name") is not None:
+            dtype = "pv"
     # The bot flag wins over a user kind (Telethon sometimes
     # surfaces bots that way); it never demotes a channel/group.
     if _get(d, "is_bot", "bot") and dtype in (None, "pv"):

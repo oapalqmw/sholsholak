@@ -794,10 +794,9 @@ def format_duration_fa(seconds):
 
 
 def parse_edit54_command(text):
-    """Edit 54 typed commands:
-    'گوگل درایو' / 'گوگل درایو اتصال' -> ('gdrive', 'connect');
-    'گوگل درایو قطع اتصال' -> ('gdrive', 'disconnect');
-    'گوگل درایو وضعیت' -> ('gdrive', 'status');
+    """Edit 54 typed commands (Edit 56: گوگل درایو removed —
+    OAuth cannot complete cleanly in the Telegram webview, so
+    the typed forms are gone and stay silent):
     'اسپم با اکانت' -> ('spam_method', 'account');
     'اسپم با هلپر' -> ('spam_method', 'helper');
     'دیلیت اکانت' -> ('delete_account', None) — the double
@@ -807,10 +806,6 @@ def parse_edit54_command(text):
         return (False, None)
     t = text.strip()
     table = {
-        "گوگل درایو": ("gdrive", "connect"),
-        "گوگل درایو اتصال": ("gdrive", "connect"),
-        "گوگل درایو قطع اتصال": ("gdrive", "disconnect"),
-        "گوگل درایو وضعیت": ("gdrive", "status"),
         "اسپم با اکانت": ("spam_method", "account"),
         "اسپم با هلپر": ("spam_method", "helper"),
         "دیلیت اکانت": ("delete_account", None),
@@ -994,21 +989,29 @@ def parse_currency_feed(current):
     out = {}
     if not isinstance(current, dict):
         return out
+    # Edit 56 — Decimal, not float: rial/10 must round the SAME
+    # way on every render (float + round() banker's rounding on
+    # x.5 تومان values was one flicker source between the text
+    # command, the panel cards and the composed-photo cache).
+    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+    def _dec(value):
+        try:
+            return Decimal(str(value or "").replace(",", "").strip())
+        except (InvalidOperation, ValueError):
+            return None
+
+    def _toman(rial):
+        return int((rial / 10).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP))
+
     rows = [(c[0], c[4]) for c in CURRENCIES] + [("gold", "geram18")]
     for key, feed_key in rows:
         row = current.get(feed_key) or {}
-        try:
-            price_rial = float(str(row.get("p") or "")
-                               .replace(",", "").strip())
-        except (TypeError, ValueError):
+        price_rial = _dec(row.get("p"))
+        if price_rial is None or price_rial <= 0:
             continue
-        if price_rial <= 0:
-            continue
-        try:
-            change_rial = float(str(row.get("d") or "0")
-                                .replace(",", "").strip())
-        except (TypeError, ValueError):
-            change_rial = 0.0
+        change_rial = _dec(row.get("d")) or Decimal(0)
         direction = str(row.get("dt") or "").strip().lower()
         # tgju: d is the unsigned move; the SIGN is dp (percent) —
         # live check 2026-12-14: dt='low' on every row while dp
@@ -1024,8 +1027,8 @@ def parse_currency_feed(current):
             signed = -abs(change_rial) if direction == "low" \
                 else abs(change_rial)
         out[key] = {
-            "price": int(round(price_rial / 10.0)),
-            "change": int(round(signed / 10.0)),
+            "price": _toman(price_rial),
+            "change": _toman(signed),
             "dir": direction,
         }
     return out
@@ -1394,7 +1397,7 @@ def parse_command(text):
     ok, _none = parse_video_link_command(t)
     if ok:
         return ("video_link", None)
-    # Edit 54 — گوگل درایو / اسپم با اکانت|هلپر / دیلیت اکانت.
+    # Edit 54 — اسپم با اکانت|هلپر / دیلیت اکانت.
     ok, e54 = parse_edit54_command(t)
     if ok:
         return e54
@@ -1434,33 +1437,11 @@ def parse_command(text):
     ok, game = parse_game_command(t)
     if ok:
         return ("game", game)
-    # Edit 55 — .فور <عدد> [لینک چت] as a reply on media.
-    ok, for_payload = parse_for_command(t)
-    if ok:
-        return ("for", for_payload)
+    # Edit 56 — .فور is an ATTACKER (main bot) command, NOT a
+    # self command: the self must silently ignore it (no
+    # execute, no error, no delete) so the main bot owns it.
     return (None, None)
 
-
-def parse_for_command(text):
-    """Edit 55 — «فور 100» / «.فور ۱۰۰» / «فور 100 https://t.me/x»
-    / «فور 100 @user» -> (True, (count, link_or_None)).
-    Count range 5..1000 is validated by the dispatcher (so an
-    out-of-range count gets a clean error instead of silence);
-    here only the shape is checked. Persian digits accepted."""
-    if not isinstance(text, str):
-        return (False, None)
-    t = text.strip().lstrip(".").strip().translate(_PANEL_DIGITS)
-    m = re.match(
-        r"^فور\s+(\d{1,7})(?:\s+(\S+))?$", t)
-    if not m:
-        return (False, None)
-    link = m.group(2)
-    if link is not None and not (
-            link.startswith("@")
-            or "t.me/" in link
-            or link.lstrip("-").isdigit()):
-        return (False, None)
-    return (True, (int(m.group(1)), link))
 
 
 # Edit 49 — سرگرمی (the entertainment page): typed word -> the
@@ -1488,7 +1469,7 @@ FUN_BEST = {"🎲": 6, "🎯": 6, "⚽": 5, "🎳": 6}
 MANAGER_COMMANDS = {
     "panel", "guide", "ping", "install",
     "download", "spam", "enemy",
-    "sticker", "gif", "for",
+    "sticker", "gif",
 }
 
 

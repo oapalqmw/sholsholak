@@ -720,12 +720,23 @@ def render_page(uid, page, state, extra=None, db_path=None):
         # Edit 50 — پنل page: what the PHOTO panel shows. Edit 53 —
         # قیمت ارز opens the currency picker (ticked currencies
         # render as Chand-style cards in the photo); مشخصات shows
-        # the specs box under the clock.
+        # the specs box under the clock. Edit 56 — رنگ پنل at the
+        # top (Ali's exact layout): display-only «رنگ پنل» primary,
+        # the five color circles under it as separate glass
+        # buttons (selected success/green with ✓, unselected
+        # danger/red with ✗), then the exact 16-dash separator,
+        # then مشخصات / قیمت ارز / بیوگرافی as before.
         selected = M.panel_currencies(path=db_path)
+        color = M.panel_color(path=db_path)
         text = ("<b>🖼️ پنل:</b>\n\n"
                 "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس "
                 "پنل نشون داده میشه رو انتخاب کن.")
         kb = [
+            [btn("رنگ پنل", "hn:noop", "primary")],
+            [_state_toggle(M.PANEL_COLOR_EMOJI[key],
+                           "hn:color:" + key, key == color)
+             for key in M.PANEL_COLORS],
+            [btn("----------------", "hn:noop")],
             [_state_toggle("مشخصات", "hn:panel_opt_specs",
                            M.panel_option_is_on("panel_opt_specs",
                                                 path=db_path))],
@@ -782,22 +793,15 @@ def render_page(uid, page, state, extra=None, db_path=None):
             [_state_toggle(
                 "شمارش پیام", "hms:counter",
                 M.get_state("counter_on", "0", path=db_path) == "1")],
-            [_state_toggle(
-                "گوگل درایو" + ((" ✅ " + M.get_state(
-                    "gdrive_email", "", path=db_path))
-                    if M.get_state("gdrive_connected", "0",
-                                   path=db_path) == "1" else ""),
-                "hms:gdrive",
-                M.get_state("gdrive_connected", "0",
-                            path=db_path) == "1")],
+            # Edit 56 — گوگل درایو removed (OAuth cannot complete
+            # cleanly in the Telegram webview); no row, no text.
             [btn("↩️ بازگشت", "hm:menu", "danger")],
         ]
         text = ("<b>✨ متفرقه:</b>\n\n"
                 "<code>نمایش آنلاین بودن روشن</code>\n"
                 "<code>نرخ ارز</code>\n"
                 "<code>چک لست سین @یوزرنیم</code>\n"
-                "<code>شمارش پیام روشن</code>\n"
-                "<code>گوگل درایو</code>")
+                "<code>شمارش پیام روشن</code>")
         return text, kb
     if page == "proxy":
         text = ("<b>🔐 پروکسی:</b>\n\n<code>پروکسی</code>\n\n"
@@ -2375,6 +2379,25 @@ def handle_callback(uid, token, cb, db_path=None):
             return finish_edit(show_page(
                 token, uid, "panelcurrency", db_path=db_path,
                 chat_id=chat_id, message_id=msg_id))
+        if data == "hn:noop":
+            # Edit 56 — display-only rows (رنگ پنل label +
+            # separator): tapping does nothing, silently.
+            answer_ok()
+            return True
+        if data.startswith("hn:color:"):
+            # Edit 56 — رنگ پنل pick: one state key, the photo
+            # panel re-renders in that theme on next summon.
+            color = data[len("hn:color:"):]
+            if color not in M.PANEL_COLORS:
+                answer_fail("دستور ناشناخته‌ست",
+                            "data=" + data + " unknown panel color")
+                return True
+            M.set_state("panel_color", color, path=db_path)
+            M.set_panel_state(uid, path=db_path,
+                              page="panelopts", awaiting="")
+            return finish_edit(show_page(
+                token, uid, "panelopts", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
         if data.startswith("hn:"):
             key = data[3:]
             if key == "panel_opt_currency":
@@ -2428,15 +2451,6 @@ def handle_callback(uid, token, cb, db_path=None):
                 if dest in ("saved", "helper"):
                     M.set_state("lastseen_dest", dest,
                                 path=db_path)
-            elif sub == "gdrive":
-                payload = _action_target(
-                    uid, chat_id, msg_id, is_inline,
-                    db_path=db_path, instance=instance)
-                payload["op"] = "toggle"
-                M.queue_helper_action(uid, "gdrive", payload,
-                                      path=db_path)
-                answer_ok()
-                return True
             elif sub == "currency":
                 payload = _action_target(
                     uid, chat_id, msg_id, is_inline, db_path=db_path,

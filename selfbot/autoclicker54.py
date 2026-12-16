@@ -60,11 +60,25 @@ Transport protocol (integrator implements, all async)
     async def history(bot, limit) -> list[msg]
         Recent messages with @bot, newest first (album items /
         button edits the live feed may have missed).
-    async def join_channel(channel) -> None
+    async def join_channel(channel) -> None | dict | entity
         Join @channel (or "+invitehash").  Raise on failure;
         raise FloodWaitError(seconds) / any exception carrying a
-        ``seconds`` attribute for flood waits.
-    async def leave_channel(channel) -> None
+        ``seconds`` attribute for flood waits.  RETURN what was
+        actually joined: {"title", "entity", "id", "username"}
+        (any subset) or the entity itself — Edit 56: the engine
+        stores entity/id AT JOIN TIME and leaves by that, never
+        by re-resolving a "+invitehash" (a hash cannot be left
+        by; that was Ali's «لفت دادن به مشکل خورد»).
+    async def leave_channel(ref) -> None
+        ``ref`` is the stored entity object when join returned
+        one, else the numeric channel id, else the public
+        username, else (last resort, public only) the original
+        channel string.  Accept all of those.
+    async def resolve_channel(channel) -> dict | entity  # opt.
+        Edit 56: resolve a channel WITHOUT joining, for the
+        already-participant path (join raises, so no entity was
+        stored).  For "+hash" use CheckChatInviteRequest ->
+        ChatInviteAlready.chat.  Return same shape as join.
     async def click(msg, button_text) -> None
         Tap the inline callback button with that exact text.
     async def save_media(msg) -> bool
@@ -83,8 +97,8 @@ Transport protocol (integrator implements, all async)
         Display name for the success report; join_channel may
         also RETURN a title str / {"title": ...} instead.
         leave_channel must accept whatever list_joined_channels
-        returns as ``channel`` (username OR numeric id), and
-        ideally invite-hash joins too (track the entity on join).
+        returns as ``channel`` (username OR numeric id) plus the
+        stored entity/id refs described above.
 
 Edit 55 (link handling + limits, Ali's 2026-12-16 screenshots)
 --------------------------------------------------------------
@@ -108,6 +122,35 @@ keep).  Limits: ChannelsTooMuch (500 cap) asks to leave exactly
 as many oldest/unused channels as needed, then continues;
 FloodWait/other limits diagnose -> ask -> remedy -> continue.
 >5 channels join 5s apart, <=5 join 3s apart.
+
+Edit 56 (leave fix + private display + episode boxes)
+-----------------------------------------------------
+Ali phone-tested Edit 55: tapping «اره، لفت بده» hit a problem
+and private invite channels showed as «@+hash».  Root cause:
+the engine kept only the extracted channel STRING ("+hash" /
+username) and threw away everything join_channel returned
+except a title, so leave had to re-resolve the hash — which
+Telegram cannot do (no username; the transport raised
+"invite channel entity unknown", worst on the
+already-participant path where join raised before any entity
+was stored anywhere).  Fix: join/resolve results (entity, id,
+username, title) are stored per channel at join time and
+leave_channel receives entity > id > username; per-channel
+leave results are reported and a failed/skipped leave is no
+longer counted as left.  channel_display(): public -> @name,
+private -> title if known else the https://t.me/+hash link
+as-is, NEVER @+hash, everywhere.
+
+Multi-episode download boxes (AniPlus «قسمت 04 : 480p | 720p |
+1080p | 720p x265 | 1080p x265», ANIMWORLDDL «Episode 01:
+480 | 720 | 1080»): a message with >=3 episodes carrying
+quality text-links, whether the run is invoked ON it
+(run(link, source_msg=msg)) or it arrives mid-flow, presents
+glass «انتخاب تکی» (one episode -> quality) / «انتخاب گرفتن
+قسمت» (از قسمت X تا Y -> quality) under the checklist, with
+paginated episode pickers; selected episode links are then
+fetched sequentially through the normal flow (joined channels
+kept across episodes).  <3 episodes keeps Edit 55 behaviour.
 
 Messages are duck-typed Telethon messages (``.id``, ``.text``,
 ``.entities``, ``.reply_markup.rows[].buttons[]`` with
@@ -138,6 +181,11 @@ Integration (exact hooks for main.py/helper.py)
     #   (self._autoclicker54) + its task; result dict from run()
     #   is {status, bot, start_param, saved, joined, left,
     #   problems, steps}.  No DB state is required by the engine.
+    # Edit 56 wiring: when invoked by replying to a message,
+    #   pass that message: engine.run(link, source_msg=target)
+    #   so an episode box on it opens the picker instead of
+    #   starting its first quality link.  Choice ids never
+    #   contain ":" (helper splits callback data on ":").
 """
 
 import asyncio
@@ -166,6 +214,9 @@ __all__ = [
     "progress_bar",
     "message_text",
     "message_buttons",
+    "channel_display",
+    "parse_episode_box",
+    "find_episode_box",
 ]
 
 # The 7 checklist steps, Ali's exact labels/order (screenshot).
@@ -205,6 +256,16 @@ class _LeaveRequested(Exception):
 
 class _Failed(Exception):
     pass
+
+
+class _EpisodeBox(Exception):
+    """A >=3-episode download box arrived mid-flow (Edit 56);
+    run() catches it, opens the picker and queues the picks."""
+
+    def __init__(self, msg, episodes):
+        super().__init__("episode box")
+        self.msg = msg
+        self.episodes = episodes
 
 
 class RealClock:
@@ -423,6 +484,181 @@ def extract_channels(msgs, bot=""):
                 continue
             add(name)
     return channels
+
+
+def _invite_hash(channel):
+    """Invite hash for '+hash' / 'joinchat/hash' / t.me links,
+    else '' (public username or numeric id)."""
+    text = str(channel or "").strip()
+    match = _INVITE_RE.search(text)
+    if match:
+        return match.group(1).lstrip("+")
+    if text.startswith("+") and len(text) > 1:
+        return text[1:]
+    if "joinchat/" in text:
+        return text.rsplit("joinchat/", 1)[-1].strip("/+")
+    return ""
+
+
+def channel_display(channel, title=""):
+    """How a channel is shown to Ali (Edit 56): title if known;
+    public username -> @name; private invite -> the link as-is
+    (https://t.me/+hash), NEVER @+hash; numeric id -> the id."""
+    title = str(title or "").strip()
+    if title:
+        return title
+    text = str(channel or "").strip()
+    hash_ = _invite_hash(text)
+    if hash_:
+        return "https://t.me/+" + hash_
+    name = text.lstrip("@")
+    name = re.sub(r"^(?:https?://)?(?:t\.me|telegram\.me)/", "",
+                  name, flags=re.IGNORECASE)
+    if not name:
+        return "چنل"
+    if name.lstrip("-").isdigit():
+        return "چنل " + name
+    return "@" + name
+
+
+# ---------------------------------------------------------------------------
+# Edit 56: multi-episode download boxes
+# ---------------------------------------------------------------------------
+# AniPlus:  «لینک های دانلود 📩 :» then lines
+#   «قسمت 04 : 480p | 720p | 1080p | 720p x265 | 1080p x265»
+# ANIMWORLDDL: «Download Box / Season One» then
+#   «Episode 01: 480 | 720 | 1080»
+# Each quality is a text-link entity to a bot deep link.
+
+_EPISODE_MARKER_RE = re.compile(
+    r"(قسمت|episode|ep\.?)\s*[:：]?\s*0*(\d{1,4})\b",
+    re.IGNORECASE)
+_QUALITY_LABEL_RE = re.compile(
+    r"^\s*(\d{3,4})\s*p?\s*(x\s?265|h\s?265|hevc)?\s*$",
+    re.IGNORECASE)
+
+
+def _utf16_index_map(text):
+    """Telegram entity offsets are UTF-16 code units; map each
+    UTF-16 offset to a Python str index (emoji before the box
+    would otherwise shift every link by one)."""
+    mapping = {}
+    units = 0
+    for index, char in enumerate(text):
+        mapping[units] = index
+        units += 2 if ord(char) > 0xFFFF else 1
+    mapping[units] = len(text)
+    return mapping
+
+
+def _entity_links(msg):
+    """[(start, end, label, url)] from text-link entities
+    (Telethon MessageEntityTextUrl / Bot-API text_link dicts),
+    offsets converted to Python indices."""
+    text = message_text(msg)
+    if not text:
+        return []
+    mapping = _utf16_index_map(text)
+    links = []
+    entities = _attr(msg, "entities", "caption_entities") or []
+    for entity in entities:
+        url = _attr(entity, "url")
+        if not url:
+            continue
+        # Not _attr: offset 0 is falsy but valid.
+        if isinstance(entity, dict):
+            offset = entity.get("offset")
+            length = entity.get("length")
+        else:
+            offset = getattr(entity, "offset", None)
+            length = getattr(entity, "length", None)
+        if offset is None or length is None:
+            continue
+        start = mapping.get(int(offset))
+        end = mapping.get(int(offset) + int(length))
+        if start is None or end is None or end <= start:
+            continue
+        links.append((start, end, text[start:end], str(url)))
+    return links
+
+
+def _quality_key(label):
+    match = _QUALITY_LABEL_RE.match(_norm_digits(label or ""))
+    if not match:
+        return None
+    codec = re.sub(r"\s+", "", (match.group(2) or "").lower())
+    if codec in ("h265", "hevc"):
+        codec = "x265"
+    return (match.group(1), codec)
+
+
+def parse_episode_box(msg):
+    """Episodes in a download-box message:
+    [{episode, label, qualities: [{label, key, url, bot,
+    param}]}] in message order, [] when it is not a box.
+    Persian قسمت + English Episode/Ep, qualities 480/720/1080
+    with optional p / x265 variants, from text-link entities.
+    A quality link belongs to the nearest episode marker
+    before it (handles wrapped lines); non-quality links
+    (Season One, Anilist, ...) are ignored."""
+    text = message_text(msg)
+    if not text:
+        return []
+    links = _entity_links(msg)
+    if not links:
+        return []
+    normalized = _norm_digits(text)
+    markers = [(m.start(), m.group(1), int(m.group(2)))
+               for m in _EPISODE_MARKER_RE.finditer(normalized)]
+    if not markers:
+        return []
+    episodes = []
+    by_number = {}
+    for index, (pos, word, number) in enumerate(markers):
+        end = markers[index + 1][0] \
+            if index + 1 < len(markers) else len(text)
+        qualities = []
+        seen = set()
+        for start, _stop, label, url in links:
+            if not (pos <= start < end):
+                continue
+            key = _quality_key(label)
+            if key is None or key in seen:
+                continue
+            seen.add(key)
+            bot, param = parse_bot_link(url)
+            qualities.append({
+                "label": " ".join(str(label).split()),
+                "key": key, "url": url,
+                "bot": bot, "param": param})
+        if not qualities:
+            continue
+        if number in by_number:
+            existing = by_number[number]
+            have = {q["key"] for q in existing["qualities"]}
+            existing["qualities"].extend(
+                q for q in qualities if q["key"] not in have)
+            continue
+        persian = word == "قسمت"
+        episode = {
+            "episode": number,
+            "label": ("%s %02d" % (word if persian else "Episode",
+                                   number)),
+            "qualities": qualities}
+        by_number[number] = episode
+        episodes.append(episode)
+    return episodes
+
+
+def find_episode_box(msgs, min_episodes=3):
+    """(msg, episodes) of the first >=min_episodes box in msgs,
+    else (None, []).  Single/few-episode messages are NOT a
+    box — they keep the normal Edit 55 flow."""
+    for msg in msgs or []:
+        episodes = parse_episode_box(msg)
+        if len(episodes) >= min_episodes:
+            return msg, episodes
+    return None, []
 
 
 def _btn_norm(text):
@@ -683,14 +919,18 @@ def select_old_channels(joined_channels, need, protected=()):
                 except Exception:
                     ts = None
             title = entry.get("title") or entry.get("name") or ""
+            extra = {"id": entry.get("id"),
+                     "username": entry.get("username"),
+                     "entity": entry.get("entity")}
         else:
             channel, ts, title = entry, None, ""
+            extra = {"id": None, "username": None, "entity": None}
         if str(channel).lower().lstrip("@") in protected_keys:
             continue
         usable.append({
             "channel": channel, "title": str(title or ""),
             "last_message_ts": float(ts) if ts else None,
-            "_index": index})
+            "_index": index, **extra})
     usable.sort(key=lambda e: (
         e["last_message_ts"] is None,
         e["last_message_ts"] or 0.0, e["_index"]))
@@ -778,8 +1018,18 @@ class AutoclickerEngine:
         self.steps = [{"label": label, "state": "pending",
                        "note": ""} for label in STEPS]
         self.joined = []            # channels joined, in order
-        self.joined_info = []       # [{channel, title}] all levels
+        # [{channel, title, id, username}] all levels; the raw
+        # entity lives in _joined_entities (not in snapshots).
+        self.joined_info = []
+        self._joined_entities = {}  # channel -> entity (Edit 56)
         self.left = []              # channels left again
+        self.leave_results = []     # [{channel, display, ok}]
+        self._round_saved = 0       # saved this top-level link
+        self._problems_base = 0     # problems before this link
+        self._handled_boxes = set()  # episode-box signatures
+        self._episode_lines = []    # per-episode report lines
+        self._current_episode = ""  # «قسمت 04 — 720p (۲ از ۵)»
+        self._prompt_cols = 1       # glass buttons per row
         self.left_old = []          # old channels left for 500 cap
         self.depth = 0              # nested-bot depth (0 = first)
         self.chain = []             # [(bot, param)] followed
@@ -832,11 +1082,23 @@ class AutoclickerEngine:
                    if s["state"] in ("done", "skipped"))
         pct = int(done * 100 / len(STEPS))
         if self._prompt is not None:
-            keyboard = [[{"text": c["label"],
-                          "callback_data": "hac54:choice:%s:%s"
-                          % (self.run_id, c["id"]),
-                          "style": c.get("style", "primary")}]
-                        for c in self._choices]
+            buttons = [{"text": c["label"],
+                        "callback_data": "hac54:choice:%s:%s"
+                        % (self.run_id, c["id"]),
+                        "style": c.get("style", "primary")}
+                       for c in self._choices]
+            cols = max(1, int(self._prompt_cols or 1))
+            if cols == 1:
+                keyboard = [[b] for b in buttons]
+            else:
+                # Picker grids (episodes/qualities): pack cols
+                # per row, لغو always alone on the last row.
+                cancel = [b for b in buttons
+                          if b["callback_data"].endswith(":cancel")]
+                rest = [b for b in buttons if b not in cancel]
+                keyboard = [rest[i:i + cols]
+                            for i in range(0, len(rest), cols)]
+                keyboard.extend([[b] for b in cancel])
         elif self.status == "running" or self.phase in (
                 "leaving", "leaving_old"):
             keyboard = [[{"text": "لغو",
@@ -866,16 +1128,22 @@ class AutoclickerEngine:
         snap["text"] = self._render(snap)
         return snap
 
+    def _info_display(self, info):
+        if str(info.get("title") or "").strip():
+            return str(info["title"]).strip()
+        if info.get("username"):
+            return "@" + str(info["username"]).lstrip("@")
+        return channel_display(info.get("channel"))
+
     def _joined_names(self):
-        names = []
-        for info in self.joined_info:
-            title = str(info.get("title") or "").strip()
-            channel = str(info.get("channel") or "")
-            names.append(title or ("@" + channel.lstrip("@")))
-        return names
+        return [self._info_display(info)
+                for info in self.joined_info]
 
     def _render(self, snap):
         lines = ["<b>🤖 شناسایی جوین اجباری</b>", ""]
+        if self._current_episode:
+            lines.append("📺 %s" % self._current_episode)
+            lines.append("")
         if self.depth:
             lines.append("🔗 ربات تو در تو — سطح %d از %d: @%s"
                          % (self.depth, self.max_depth, self.bot))
@@ -1038,7 +1306,8 @@ class AutoclickerEngine:
     # -- problem / question asking ---------------------------------------
     async def _ask_prompt(self, prompt_id, title, detail, choices,
                           kind="problem", add_cancel=True,
-                          cancel_raises=True):
+                          cancel_raises=True, cols=1,
+                          timeout=None):
         """Glass-button prompt; returns chosen id.  kind='problem'
         records a problem (Edit 54 recovery); kind='question'
         (success leave-ask) does not.  لغو during any prompt is
@@ -1046,7 +1315,8 @@ class AutoclickerEngine:
         instead (success ask: keep channels, run already done)."""
         if self._cancelled and cancel_raises:
             raise _Cancelled()
-        if kind == "problem" and len(self.problems) >= self.max_problems:
+        if kind == "problem" and len(self.problems) \
+                - self._problems_base >= self.max_problems:
             raise _Failed("too many problems")
         choices = [{"id": cid, "label": label, "style": style}
                    for cid, label, style in choices]
@@ -1058,6 +1328,7 @@ class AutoclickerEngine:
         self._prompt = prompt
         self._problem = prompt if kind == "problem" else None
         self._choices = choices
+        self._prompt_cols = max(1, int(cols or 1))
         self._choice_value = None
         self._choice_event = asyncio.Event()
         record = None
@@ -1066,7 +1337,9 @@ class AutoclickerEngine:
                       "detail": detail, "choice": None}
             self.problems.append(record)
         await self._emit("problem" if kind == "problem" else "question")
-        deadline = self.clock.now() + self.choice_timeout
+        deadline = self.clock.now() + (
+            self.choice_timeout if timeout is None
+            else float(timeout))
         while not self._choice_event.is_set():
             if self._cancelled:
                 self._choice_value = "cancel"
@@ -1075,6 +1348,7 @@ class AutoclickerEngine:
                 self._prompt = None
                 self._problem = None
                 self._choices = []
+                self._prompt_cols = 1
                 if record is not None:
                     record["choice"] = "timeout"
                 await self._emit("problem_timeout")
@@ -1088,6 +1362,7 @@ class AutoclickerEngine:
         self._prompt = None
         self._problem = None
         self._choices = []
+        self._prompt_cols = 1
         if choice == "cancel" or self._cancelled:
             if cancel_raises:
                 raise _Cancelled()
@@ -1127,6 +1402,7 @@ class AutoclickerEngine:
                 if save_key:
                     self._saved_ids.add(save_key)
                 self.saved_count += 1
+                self._round_saved += 1
                 return True
             choice = await self._ask(
                 "save_failed", "فایل سیو نشد", detail,
@@ -1144,24 +1420,69 @@ class AutoclickerEngine:
         return saved_now
 
     # -- joining ---------------------------------------------------------------
-    def _record_joined(self, channel, title=""):
+    def _record_joined(self, channel, title="", entity=None,
+                       channel_id=None, username=""):
+        """Store EVERYTHING known about a joined channel at join
+        time (Edit 56): title/id/username in joined_info, the
+        raw entity aside.  Leave later uses entity > id >
+        username — never a re-resolved "+invitehash"."""
         if channel not in self.joined:
             self.joined.append(channel)
+        if entity is not None:
+            self._joined_entities[channel] = entity
+            channel_id = channel_id or getattr(entity, "id", None)
+            username = username or getattr(entity, "username", "")
+            title = title or getattr(entity, "title", "")
         for info in self.joined_info:
             if info["channel"] == channel:
                 if title and not info.get("title"):
-                    info["title"] = title
-                return
-        self.joined_info.append({"channel": channel,
-                                 "title": title or ""})
+                    info["title"] = str(title)
+                if channel_id and not info.get("id"):
+                    info["id"] = channel_id
+                if username and not info.get("username"):
+                    info["username"] = str(username).lstrip("@")
+                return info
+        info = {"channel": channel, "title": str(title or ""),
+                "id": channel_id or None,
+                "username": str(username or "").lstrip("@")}
+        self.joined_info.append(info)
+        return info
+
+    @staticmethod
+    def _join_result_info(result):
+        """Normalise a join/resolve return: None | title str |
+        {title, entity, id/channel_id, username} | entity."""
+        info = {"title": "", "entity": None, "id": None,
+                "username": ""}
+        if result is None:
+            return info
+        if isinstance(result, str):
+            info["title"] = result.strip()
+            return info
+        if isinstance(result, dict):
+            info["title"] = str(result.get("title")
+                                or result.get("name") or "")
+            info["entity"] = result.get("entity")
+            info["id"] = result.get("id") \
+                or result.get("channel_id") \
+                or result.get("entity_id")
+            info["username"] = str(
+                result.get("username") or "").lstrip("@")
+        else:
+            info["entity"] = result
+        entity = info["entity"]
+        if entity is not None:
+            info["id"] = info["id"] or getattr(entity, "id", None)
+            info["username"] = info["username"] or str(
+                getattr(entity, "username", "") or "").lstrip("@")
+            info["title"] = info["title"] or str(
+                getattr(entity, "title", "") or "")
+        return info
 
     async def _channel_title(self, channel, join_result=None):
-        if isinstance(join_result, str) and join_result.strip():
-            return join_result.strip()
-        if isinstance(join_result, dict):
-            title = join_result.get("title") or join_result.get("name")
-            if title:
-                return str(title)
+        title = self._join_result_info(join_result)["title"]
+        if title:
+            return title
         getter = getattr(self.transport, "channel_title", None)
         if getter is not None:
             try:
@@ -1171,6 +1492,49 @@ class AutoclickerEngine:
             except Exception:
                 pass
         return ""
+
+    async def _record_join_result(self, channel, result):
+        """Record a successful join (or already-participant
+        resolve), filling title/entity/id from the transport
+        when the join return lacked them."""
+        info = self._join_result_info(result)
+        if info["entity"] is None and not info["id"] \
+                and _invite_hash(channel):
+            # Private channel with no entity/id stored = the
+            # Edit 55 leave failure.  Resolve it NOW, while the
+            # invite is fresh, not at leave time.
+            resolver = getattr(self.transport,
+                               "resolve_channel", None)
+            if resolver is not None:
+                try:
+                    resolved = self._join_result_info(
+                        await resolver(channel))
+                except Exception:
+                    resolved = None
+                if resolved:
+                    for key, value in resolved.items():
+                        if value and not info.get(key):
+                            info[key] = value
+        if not info["title"]:
+            info["title"] = await self._channel_title(channel)
+        return self._record_joined(
+            channel, title=info["title"], entity=info["entity"],
+            channel_id=info["id"], username=info["username"])
+
+    def _leave_ref(self, info):
+        """What leave_channel receives for a joined channel:
+        stored entity, else numeric id, else public username,
+        else the original string (public channels only — a
+        bare "+hash" here means the transport never gave us
+        the entity; its error is then shown, not hidden)."""
+        entity = self._joined_entities.get(info.get("channel"))
+        if entity is not None:
+            return entity
+        if info.get("id"):
+            return info["id"]
+        if info.get("username"):
+            return info["username"]
+        return info.get("channel")
 
     async def _leave_old_channels(self, need, demanded):
         """500-cap remedy: leave EXACTLY ``need`` oldest/unused
@@ -1232,8 +1596,9 @@ class AutoclickerEngine:
                 if index:
                     await self._sleep(self.leave_delay)
                 channel = entry["channel"]
-                label = entry.get("title") \
-                    or ("@" + str(channel).lstrip("@"))
+                label = self._info_display(entry)
+                ref = entry.get("entity") or entry.get("id") \
+                    or channel
                 while True:
                     await self._step(
                         2, "running",
@@ -1241,7 +1606,7 @@ class AutoclickerEngine:
                         % (index + 1, len(picked), label),
                         phase="leaving_old")
                     try:
-                        await self.transport.leave_channel(channel)
+                        await self.transport.leave_channel(ref)
                     except _Cancelled:
                         raise
                     except Exception as exc:
@@ -1290,7 +1655,7 @@ class AutoclickerEngine:
             while True:
                 await self._step(
                     2, "running",
-                    "در حال جوین @%s..." % channel.lstrip("@"),
+                    "در حال جوین %s..." % channel_display(channel),
                     phase="joining")
                 try:
                     result = await self.transport.join_channel(
@@ -1300,9 +1665,11 @@ class AutoclickerEngine:
                 except Exception as exc:
                     kind = classify_limit_error(exc)
                     if kind == "already_participant":
-                        self._record_joined(
-                            channel,
-                            await self._channel_title(channel))
+                        # Join raised, so nothing was stored:
+                        # resolve entity/id now (Edit 56) or a
+                        # private channel can never be left.
+                        await self._record_join_result(
+                            channel, None)
                         break
                     if kind == "channels_too_much":
                         need = len([c for c in pending[index:]
@@ -1356,8 +1723,8 @@ class AutoclickerEngine:
                             "flood_wait",
                             "تلگرام محدودیت گذاشت (%s)"
                             % (kind or "FloodWait"),
-                            "برای جوین @%s محدودیت خوردیم: %s"
-                            % (channel.lstrip("@"), exc),
+                            "برای جوین %s محدودیت خوردیم: %s"
+                            % (channel_display(channel), exc),
                             [("wait_retry",
                               "%d ثانیه صبر کن و دوباره جوین شو"
                               % wait, "success"),
@@ -1374,9 +1741,9 @@ class AutoclickerEngine:
                         break
                     choice = await self._ask(
                         "join_failed", "جوین چنل نشد",
-                        "@%s جوین نشد: %s — شاید پرایوته یا "
+                        "%s جوین نشد: %s — شاید پرایوته یا "
                         "لینکش عوض شده."
-                        % (channel.lstrip("@"), exc),
+                        % (channel_display(channel), exc),
                         [("retry_join", "دوباره جوین شو", "success"),
                          ("continue_anyway",
                           "بدون این چنل ادامه بده", "primary")])
@@ -1385,63 +1752,108 @@ class AutoclickerEngine:
                     all_joined = False
                     break
                 else:
-                    self._record_joined(
-                        channel,
-                        await self._channel_title(channel, result))
+                    await self._record_join_result(channel, result)
                     break
             index += 1
         return all_joined
 
     async def _leave_channels(self, ask=True, progress=False):
-        """Slowly leave every joined channel (3s apart).
-        Progress edits the checklist when ``progress``."""
-        channels = list(self.joined)
-        total = len(channels)
-        for index, channel in enumerate(channels):
+        """Leave every joined channel 3s apart, by the entity/id
+        stored at join time (Edit 56 — never by "+invitehash").
+        Reports each channel's result in the checklist; a
+        failed/skipped leave stays in ``joined`` and is NOT
+        counted as left.  Returns leave_results for this call."""
+        infos = [info for info in self.joined_info
+                 if info["channel"] in self.joined]
+        known = {info["channel"] for info in infos}
+        infos.extend({"channel": c, "title": "", "id": None,
+                      "username": ""}
+                     for c in self.joined if c not in known)
+        total = len(infos)
+        results = []
+        for index, info in enumerate(infos):
+            channel = info["channel"]
+            display = self._info_display(info)
             if index:
                 try:
                     await self._sleep(self.leave_delay)
                 except _Cancelled:
-                    return
+                    break
+            ok = False
             while True:
                 if progress:
                     # state stays done: percent must not drop
                     # during the success leave progress.
                     await self._step(
                         2, "done",
-                        "لفت دادن %d از %d: @%s"
-                        % (index + 1, total,
-                           str(channel).lstrip("@")),
+                        "لفت دادن %d از %d: %s"
+                        % (index + 1, total, display),
                         phase="leaving")
                 try:
-                    await self.transport.leave_channel(channel)
+                    await self.transport.leave_channel(
+                        self._leave_ref(info))
+                except _Cancelled:
+                    raise
                 except Exception as exc:
                     if ask and not self._cancelled:
+                        flood = _flood_seconds(exc)
+                        choices = [
+                            ("retry_leave", "دوباره لفت بده",
+                             "success"),
+                            ("skip_leave", "بیخیال، ولش کن",
+                             "primary")]
+                        if flood:
+                            choices.insert(0, (
+                                "wait_retry",
+                                "%d ثانیه صبر کن و دوباره لفت بده"
+                                % int(flood), "success"))
                         try:
                             choice = await self._ask(
                                 "leave_failed",
                                 "لفت دادن از چنل نشد",
-                                "از @%s نتونستم لفت بدم: %s"
-                                % (str(channel).lstrip("@"), exc),
-                                [("retry_leave", "دوباره لفت بده",
-                                  "success"),
-                                 ("skip_leave", "بیخیال، ولش کن",
-                                  "primary")])
-                        except (_Cancelled, _ChoiceTimeout):
-                            return
+                                "از %s نتونستم لفت بدم: %s"
+                                % (display, exc), choices)
+                        except _ChoiceTimeout:
+                            choice = "skip_leave"
+                        except _Cancelled:
+                            results.append({
+                                "channel": channel,
+                                "display": display, "ok": False})
+                            self.leave_results.extend(results)
+                            return results
                         if choice == "retry_leave":
+                            continue
+                        if choice == "wait_retry":
+                            try:
+                                await self._sleep((flood or 0) + 1)
+                            except _Cancelled:
+                                break
                             continue
                     break
                 else:
+                    ok = True
                     break
-            if channel in self.joined:
-                self.joined.remove(channel)
-            if channel not in self.left:
-                self.left.append(channel)
+            results.append({"channel": channel,
+                            "display": display, "ok": ok})
+            if ok:
+                if channel in self.joined:
+                    self.joined.remove(channel)
+                if channel not in self.left:
+                    self.left.append(channel)
+                self._report.append("👋 لفت از %s" % display)
+            else:
+                self._report.append(
+                    "⚠️ لفت از %s نشد — هنوز عضوشی" % display)
+            if progress:
+                await self._emit("leaving")
+        self.leave_results.extend(results)
         if progress and total:
-            await self._step(2, "done",
-                             "از %d چنل لفت دادم" % total,
-                             phase="leaving")
+            done = sum(1 for r in results if r["ok"])
+            await self._step(
+                2, "done",
+                "از %d از %d چنل لفت دادم" % (done, total),
+                phase="leaving")
+        return results
 
 
     # -- confirm clicking ------------------------------------------------------
@@ -1617,6 +2029,20 @@ class AutoclickerEngine:
         self.bot, self.start_param = bot, param
         return "nested"
 
+    def _check_episode_box(self, msgs):
+        """Raise _EpisodeBox when msgs carry a fresh >=3-episode
+        download box (Edit 56).  Same box (msg id + episode
+        set) never triggers twice in one run."""
+        msg, episodes = find_episode_box(msgs)
+        if msg is None:
+            return
+        signature = (_msg_id(msg) or id(msg),
+                     tuple(ep["episode"] for ep in episodes))
+        if signature in self._handled_boxes:
+            return
+        self._handled_boxes.add(signature)
+        raise _EpisodeBox(msg, episodes)
+
     async def _gate(self, msgs):
         """Steps 2-4: channels -> join -> confirm / delivery.
         Returns 'collect', 'saved', 'nested' or 'restart'.
@@ -1624,11 +2050,20 @@ class AutoclickerEngine:
         otherwise delivery URL bot-link > delivery callback >
         other bot-link > direct-download (AniPlus/Kirtusa)."""
         while True:
+            # Edit 56: a download box is a picker, not a gate —
+            # its quality links must not be read as channels /
+            # delivery candidates, and its poster photo is not
+            # the file.  Box wins over media here.
+            self._check_episode_box(msgs)
+            # An already-handled box (history merge) must not be
+            # re-read as channels/candidates on later episodes.
+            msgs = [m for m in msgs
+                    if len(parse_episode_box(m)) < 3]
             if any(_msg_media(m) for m in msgs):
                 await self._step(6, "running", "در حال سیو فایل...",
                                  phase="saving")
                 await self._save_media_in(msgs)
-                if self.saved_count:
+                if self._round_saved:
                     return "saved"
             channels = extract_channels(msgs, bot=self.bot)
             self.channels = channels
@@ -1641,7 +2076,7 @@ class AutoclickerEngine:
                 await self._step(
                     1, "done", "%d چنل: %s" % (
                         len(channels),
-                        " ".join("@" + c.lstrip("@")
+                        " ".join(channel_display(c)
                                  for c in channels[:5])),
                     phase="channels_found")
                 joined_all = await self._join_channels(channels)
@@ -1796,11 +2231,11 @@ class AutoclickerEngine:
                          phase="collecting")
         while True:
             now = self.clock.now()
-            if self.saved_count and last_media_at is not None and \
+            if self._round_saved and last_media_at is not None and \
                     now - last_media_at >= self.media_quiet:
                 return "saved"
             if timer_deadline is not None and now >= timer_deadline:
-                if self.saved_count:
+                if self._round_saved:
                     return "saved"
                 # Timer fired with nothing saved: fall through to
                 # the no-file ask below.
@@ -1810,7 +2245,7 @@ class AutoclickerEngine:
                 # while we were clicking.
                 swept = await self._save_media_in(
                     await self._history_msgs())
-                if swept or self.saved_count:
+                if swept or self._round_saved:
                     last_media_at = self.clock.now()
                     deadline = self.clock.now() + self.media_quiet + 1
                     timer_deadline = None
@@ -1885,6 +2320,9 @@ class AutoclickerEngine:
             self._remember(msg)
             text = message_text(msg)
             seconds = parse_timer_seconds(text)
+            if not self._round_saved:
+                # Edit 56: box (maybe poster+caption) -> picker.
+                self._check_episode_box([msg])
             if _msg_media(msg):
                 # Save IMMEDIATELY: album items are deleted when
                 # the timer fires, collecting first loses them.
@@ -1908,7 +2346,7 @@ class AutoclickerEngine:
             # (URL «دریافت فایل» to the next bot, delivery
             # callback, contextual bot link, direct-download
             # last) is FOLLOWED, not waited on (Kirtusa).
-            if not self.saved_count:
+            if not self._round_saved:
                 gate_channels = extract_channels([msg],
                                                  bot=self.bot)
                 unjoined = [c for c in gate_channels
@@ -1920,7 +2358,7 @@ class AutoclickerEngine:
                     await self._step(
                         1, "done", "%d چنل: %s" % (
                             len(gate_channels),
-                            " ".join("@" + c.lstrip("@")
+                            " ".join(channel_display(c)
                                      for c in gate_channels[:5])),
                         phase="channels_found")
                     await self._join_channels(gate_channels)
@@ -1951,7 +2389,7 @@ class AutoclickerEngine:
             # Bot says not joined: re-join + re-confirm, asking.
             if any(word in text for word in
                    ("عضو نیست", "عضو نشد", "هنوز عضو", "جوین نشد",
-                    "not joined")) and not self.saved_count:
+                    "not joined")) and not self._round_saved:
                 choice = await self._ask(
                     "not_joined", "ربات میگه هنوز عضو نشدی",
                     "پیام ربات: %s" % text[:200],
@@ -1969,7 +2407,7 @@ class AutoclickerEngine:
                 deadline = self.clock.now() + self.file_timeout
                 continue
             # A fresh confirm gate mid-flow (join + confirm).
-            if not self.saved_count:
+            if not self._round_saved:
                 confirm_msg, _t = find_confirm_button([msg])
                 if confirm_msg is not None:
                     gate_channels = extract_channels(
@@ -1981,13 +2419,173 @@ class AutoclickerEngine:
                     deadline = self.clock.now() + self.file_timeout
                     continue
 
+    # -- episode box picker (Edit 56) --------------------------------------
+    async def _pick_episode(self, prompt_id, title, detail,
+                            episodes):
+        """Paginated glass episode picker (20/page, 4 per row).
+        Returns the episode dict, or 'back'.  لغو raises."""
+        page = 0
+        per_page = 20
+        pages = max(1, (len(episodes) + per_page - 1) // per_page)
+        while True:
+            chunk = episodes[page * per_page:(page + 1) * per_page]
+            choices = [("ep_%d" % ep["episode"], ep["label"],
+                        "primary") for ep in chunk]
+            if pages > 1:
+                if page > 0:
+                    choices.append(("ep_prev", "⬅️ قبلی",
+                                    "primary"))
+                if page < pages - 1:
+                    choices.append(("ep_next", "بعدی ➡️",
+                                    "primary"))
+            choices.append(("ep_back", "بازگشت", "danger"))
+            suffix = (" (صفحه %d از %d)" % (page + 1, pages)
+                      if pages > 1 else "")
+            choice = await self._ask_prompt(
+                prompt_id, title + suffix, detail, choices,
+                kind="question", cols=4)
+            if choice == "ep_prev":
+                page = max(0, page - 1)
+                continue
+            if choice == "ep_next":
+                page = min(pages - 1, page + 1)
+                continue
+            if choice == "ep_back":
+                return "back"
+            number = int(choice.split("_", 1)[1])
+            for ep in episodes:
+                if ep["episode"] == number:
+                    return ep
+            return "back"
+
+    async def _pick_quality(self, prompt_id, title, detail,
+                            qualities):
+        """Glass quality picker.  Quality dict or 'back'."""
+        choices = [("q_%d" % i, q["label"], "success")
+                   for i, q in enumerate(qualities)]
+        choices.append(("ep_back", "بازگشت", "danger"))
+        choice = await self._ask_prompt(
+            prompt_id, title, detail, choices,
+            kind="question", cols=3)
+        if choice == "ep_back":
+            return "back"
+        return qualities[int(choice.split("_", 1)[1])]
+
+    @staticmethod
+    def _episode_item(episode, quality):
+        return {"episode": episode["episode"],
+                "label": episode["label"],
+                "quality": quality["label"],
+                "url": quality["url"], "bot": quality["bot"],
+                "param": quality["param"]}
+
+    async def _episode_box_picker(self, episodes):
+        """«انتخاب تکی» / «انتخاب گرفتن قسمت» under the
+        checklist; returns [{episode,label,quality,url,bot,
+        param}] to fetch sequentially.  لغو raises _Cancelled."""
+        detail = "%d قسمت پیدا شد: %s تا %s" % (
+            len(episodes), episodes[0]["label"],
+            episodes[-1]["label"])
+        while True:
+            mode = await self._ask_prompt(
+                "episode_box", "📺 باکس دانلود چندقسمتی", detail,
+                [("ep_single", "انتخاب تکی", "primary"),
+                 ("ep_range", "انتخاب گرفتن قسمت", "success")],
+                kind="question")
+            if mode == "ep_single":
+                while True:
+                    episode = await self._pick_episode(
+                        "episode_pick", "کدوم قسمت؟", detail,
+                        episodes)
+                    if episode == "back":
+                        break
+                    quality = await self._pick_quality(
+                        "episode_quality",
+                        "%s — کدوم کیفیت؟" % episode["label"],
+                        detail, episode["qualities"])
+                    if quality == "back":
+                        continue
+                    return [self._episode_item(episode, quality)]
+                continue
+            # Range: از قسمت X تا Y, then one quality for all.
+            while True:
+                first = await self._pick_episode(
+                    "episode_range_from", "از قسمت", detail,
+                    episodes)
+                if first == "back":
+                    break
+                rest = [ep for ep in episodes
+                        if ep["episode"] >= first["episode"]]
+                last = await self._pick_episode(
+                    "episode_range_to", "تا قسمت",
+                    "از %s تا کدوم قسمت؟" % first["label"], rest)
+                if last == "back":
+                    continue
+                selected = [ep for ep in episodes
+                            if first["episode"] <= ep["episode"]
+                            <= last["episode"]]
+                qualities = []
+                seen = set()
+                for ep in selected:
+                    for quality in ep["qualities"]:
+                        if quality["key"] not in seen:
+                            seen.add(quality["key"])
+                            qualities.append(quality)
+                quality = await self._pick_quality(
+                    "episode_range_quality",
+                    "%s تا %s — کدوم کیفیت؟"
+                    % (first["label"], last["label"]),
+                    detail, qualities)
+                if quality == "back":
+                    continue
+                items = []
+                for ep in selected:
+                    match = [q for q in ep["qualities"]
+                             if q["key"] == quality["key"]]
+                    if match:
+                        items.append(
+                            self._episode_item(ep, match[0]))
+                    else:
+                        self._episode_lines.append(
+                            "⚠️ %s کیفیت %s رو نداره — رد شد"
+                            % (ep["label"], quality["label"]))
+                return items
+
+    async def _run_link_flow(self):
+        """One top-level bot link: start -> gate -> collect,
+        following nested bots / restarts until a file is saved.
+        Raises _EpisodeBox when a download box shows up."""
+        while True:
+            msgs = await self._start_and_collect()
+            outcome = await self._gate(msgs)
+            if outcome == "collect":
+                outcome = await self._collect_file()
+            if outcome == "saved":
+                return
+            # 'nested' (new bot already set, depth/chain kept,
+            # checklist shows the level) or 'restart': fresh
+            # checklist, keep joined/saved across levels.
+            self._seen_msgs = {}
+            self._reset_steps()
+            await self._emit("starting")
+
     # -- main entry --------------------------------------------------------------
-    async def run(self, link):
-        """Run the whole flow for a bot link.  Emits the initial
-        snapshot before any transport call; always ends with a
-        final snapshot (no buttons) and a result dict:
-        {status, bot, start_param, saved, joined, left,
-        problems, steps}.  Never raises for flow problems."""
+    async def run_message(self, msg, link=""):
+        """Run invoked ON a message (reply): an episode box on
+        it opens the picker; otherwise its first bot link."""
+        if not link:
+            links = extract_bot_links(msg)
+            link = links[0][2] if links else ""
+        return await self.run(link, source_msg=msg)
+
+    async def run(self, link, source_msg=None):
+        """Run the whole flow for a bot link.  ``source_msg`` is
+        the message the run was invoked on: a >=3-episode box
+        there opens the Edit 56 picker instead of starting its
+        first quality link.  Emits the initial snapshot before
+        any transport call; always ends with a final snapshot
+        (no buttons) and a result dict.  Never raises for flow
+        problems."""
         self._choice_event = asyncio.Event()
         self._round_started_at = self.clock.now()
         bot, param = parse_bot_link(link)
@@ -1997,26 +2595,99 @@ class AutoclickerEngine:
             self.chain = [(bot, param)]
         await self._emit("starting")     # initial 0% checklist
         try:
-            if not bot:
-                await self._ask(
-                    "invalid_link", "لینک ربات پیدا نشد",
-                    "این لینک ربات تلگرام نیست: %s"
-                    % str(link or "")[:200],
-                    [("cancel", "لغو", "danger")])
-                raise _Failed("invalid link")
-            while True:
-                msgs = await self._start_and_collect()
-                outcome = await self._gate(msgs)
-                if outcome == "collect":
-                    outcome = await self._collect_file()
-                if outcome == "saved":
-                    break
-                # 'nested' (new bot already set, depth/chain
-                # kept, checklist shows the level) or 'restart':
-                # fresh checklist, keep joined/saved across levels.
+            queue = []
+            if source_msg is not None:
+                box_msg, episodes = find_episode_box([source_msg])
+                if box_msg is not None:
+                    self._handled_boxes.add((
+                        _msg_id(box_msg) or id(box_msg),
+                        tuple(ep["episode"] for ep in episodes)))
+                    queue = await self._episode_box_picker(episodes)
+            if not queue:
+                if not bot:
+                    await self._ask(
+                        "invalid_link", "لینک ربات پیدا نشد",
+                        "این لینک ربات تلگرام نیست: %s"
+                        % str(link or "")[:200],
+                        [("cancel", "لغو", "danger")])
+                    raise _Failed("invalid link")
+                queue = [{"episode": None, "label": "",
+                          "quality": "", "url": link,
+                          "bot": bot, "param": param}]
+            self.chain = []
+            index = 0
+            while index < len(queue):
+                item = queue[index]
+                index += 1
+                label = item.get("label") or ""
+                if label:
+                    self._current_episode = "%s — %s (%d از %d)" % (
+                        label, item.get("quality") or "",
+                        index, len(queue))
+                else:
+                    self._current_episode = ""
+                if not item.get("bot"):
+                    # Quality link that is not a bot deep link:
+                    # diagnose, let Ali skip to the next episode.
+                    await self._ask(
+                        "episode_link_not_bot",
+                        "لینک %s ربات نیست" % (label or "قسمت"),
+                        "این لینک رو نمیتونم با اتوکلیکر بگیرم: %s"
+                        % str(item.get("url") or "")[:200],
+                        [("skip_episode", "ردش کن، قسمت بعدی",
+                          "primary")])
+                    self._episode_lines.append(
+                        "❌ %s — %s: لینک ربات نبود"
+                        % (label, item.get("quality") or ""))
+                    continue
+                self.bot = item["bot"]
+                self.start_param = item.get("param") or ""
+                self.depth = 0
+                self._visited = {(self.bot.lower(),
+                                  self.start_param)}
+                self._tried_candidates = set()
+                self.chain.append((self.bot, self.start_param))
+                self._round_saved = 0
+                self._problems_base = len(self.problems)
                 self._seen_msgs = {}
                 self._reset_steps()
                 await self._emit("starting")
+                try:
+                    await self._run_link_flow()
+                except _EpisodeBox as box:
+                    selected = await self._episode_box_picker(
+                        box.episodes)
+                    queue[index:index] = selected
+                    continue
+                except (_ChoiceTimeout, _Failed) as exc:
+                    if len(queue) == 1 and not self._episode_lines:
+                        raise
+                    self._prompt = None
+                    self._problem = None
+                    self._choices = []
+                    self._episode_lines.append(
+                        "❌ %s — %s نشد: %s"
+                        % (label or "لینک",
+                           item.get("quality") or "", exc))
+                    continue
+                except _Cancelled:
+                    raise
+                except Exception as exc:
+                    if len(queue) == 1 and not self._episode_lines:
+                        raise
+                    self._episode_lines.append(
+                        "❌ %s — %s خطا داد: %s"
+                        % (label or "لینک",
+                           item.get("quality") or "", exc))
+                    continue
+                if label:
+                    self._episode_lines.append(
+                        "✅ %s — %s: %d فایل سیو شد"
+                        % (label, item.get("quality") or "",
+                           self._round_saved))
+            self._current_episode = ""
+            if not self.saved_count:
+                raise _Failed("no file saved")
             # Success: untouched steps were not needed.
             for index, step in enumerate(self.steps):
                 if step["state"] in ("pending", "running"):
@@ -2033,6 +2704,7 @@ class AutoclickerEngine:
                 "",
                 "<b>✅ تموم شد — %d فایل توی سیو مسیج ذخیره شد</b>"
                 % self.saved_count,
+            ] + list(self._episode_lines) + [
                 "📢 %d چنل جوین شدم%s" % (
                     len(names),
                     (": " + "، ".join(names)) if names else ""),
@@ -2050,14 +2722,19 @@ class AutoclickerEngine:
                         % (len(names), "، ".join(names)),
                         [("leave_joined", "اره، لفت بده", "success"),
                          ("keep_joined", "نه، بمونن", "primary")],
-                        kind="question", cancel_raises=False)
+                        kind="question", cancel_raises=False,
+                        # Ali may tap long after the file lands;
+                        # a 5-min expiry made the tap do nothing.
+                        timeout=max(self.choice_timeout, 1800.0))
                 except _ChoiceTimeout:
                     choice = "keep_joined"
                 if choice == "leave_joined":
-                    await self._leave_channels(ask=True,
-                                               progress=True)
+                    results = await self._leave_channels(
+                        ask=True, progress=True)
+                    done = sum(1 for r in results if r["ok"])
                     self._report.append(
-                        "👋 از %d چنل لفت دادم" % len(self.left))
+                        "👋 از %d از %d چنل لفت دادم"
+                        % (done, len(results)))
                 else:
                     self._kept_channels = True
                     self._report.append("📌 چنل‌ها موندن")
@@ -2108,6 +2785,8 @@ class AutoclickerEngine:
             "kept_channels": self._kept_channels,
             "left": list(self.left),
             "left_old": list(self.left_old),
+            "leave_results": list(self.leave_results),
+            "episode_results": list(self._episode_lines),
             "depth": self.depth,
             "chain": list(self.chain),
             "problems": list(self.problems),
