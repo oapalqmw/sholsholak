@@ -591,6 +591,8 @@ migrateSelfHelperTable($db, 8966326173); // OWNER_ID (Ali) — config.php is not
 // setup_database run puts them in every db on disk at once.
 $db->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, panel_photo_file_id TEXT DEFAULT '', panel_photo_pending INTEGER DEFAULT 0, panel_kind TEXT DEFAULT 'text')");
 $db->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+// Edit 54 — گوگل درایو refresh token (byte-identical DDL everywhere).
+$db->exec("CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)");
 // (Edit 44) The panel is summoned via inline mode, so taps carry
 // inline_message_id (no message object). CREATE TABLE IF NOT
 // EXISTS never adds the column to the live db created in Edit 42,
@@ -621,6 +623,7 @@ foreach (glob(dirname(getenv("DB_PATH") ?: (__DIR__ . "/attack.db")) . "/selfbot
         $updo42->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $updo42->exec("CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, panel_photo_file_id TEXT DEFAULT '', panel_photo_pending INTEGER DEFAULT 0, panel_kind TEXT DEFAULT 'text')");
         $updo42->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+        $updo42->exec("CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)");
         // (Edit 44) Same inline_message_id migration as the main db
         // above, for per-user dbs created before Edit 44.
         try {

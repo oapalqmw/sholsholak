@@ -3444,6 +3444,11 @@ function ensureSelfbotSchema($pdo)
         }
     }
     $pdo->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+    // Edit 54 — گوگل درایو OAuth refresh token (server-side only,
+    // keyed by uid; encrypted at rest when GDRIVE_ENCRYPTION_KEY
+    // is set). Byte-identical DDL in main.py, setup_database.php
+    // and selfBackupTableDDL().
+    $pdo->exec("CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)");
     // Edit 53 — ورود با سشن: the pasted Telethon session string
     // waits in self_login.session_string until the Python process
     // consumes state='session_requested' (it clears the column).
@@ -4099,8 +4104,17 @@ function selfReset()
     } catch (Exception $e) {
     }
     try {
+        // Edit 54 — ریست سلف KEEPS the Google Drive connection
+        // (like the session/helper; حذف کامل اطلاعات wipes it)
+        // and the presence privacy snapshot (wiping it before
+        // presence_apply restores would lose Ali's exceptions).
+        // spam_method/lastseen_dest/pv expiry/panel cache are
+        // swept back to defaults by not being kept.
         $keep = ["clock_base_name", "bio_clock_base",
-            "bio_clock_last", "self_uptime_since", "dl_ledger"];
+            "bio_clock_last", "self_uptime_since", "dl_ledger",
+            "gdrive_connected", "gdrive_email",
+            "presence_privacy_backup", "presence_original_base",
+            "presence_exceptions"];
         $keys = $db->query("SELECT key FROM selfbot_state")
             ->fetchAll(PDO::FETCH_COLUMN);
         $del = $db->prepare("DELETE FROM selfbot_state WHERE key = ?");
@@ -4512,7 +4526,7 @@ function selfResetAll($uid)
     foreach (["selfbot_enemies", "selfbot_managers", "selfbot_recent", "selfbot_state", "self_accounts", "self_lease", "self_login"] as $t) {
         try { $userDb->exec("DELETE FROM " . $t); } catch (Exception $e) {}
     }
-    foreach (["self_helper", "helper_panel_state", "helper_actions"] as $t) {
+    foreach (["self_helper", "helper_panel_state", "helper_actions", "gdrive_tokens"] as $t) {
         try {
             $userDb->prepare("DELETE FROM " . $t . " WHERE user_id = ?")->execute([$uid]);
         } catch (Exception $e) {}
@@ -4641,7 +4655,7 @@ function selfBackupMainTables()
     return [
         "admin_permissions", "admin_states", "admins", "bot_tokens",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
-        "helper_actions", "helper_panel_state",
+        "gdrive_tokens", "helper_actions", "helper_panel_state",
         "known_chats", "known_users", "owners", "panel_sessions",
         "pending_admins", "pending_enemies", "pending_imports",
         "pending_owners", "pending_spam_targets", "processed_updates",
@@ -4667,6 +4681,7 @@ function selfBackupTableDDL()
         "bot_tokens" => "CREATE TABLE IF NOT EXISTS bot_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, bot_id INTEGER, bot_username TEXT, added_by INTEGER, created_at INTEGER, enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, bot_first_name TEXT DEFAULT '')",
         "enemies" => "CREATE TABLE IF NOT EXISTS enemies(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, first_name TEXT, delay INTEGER DEFAULT 1, last_reply INTEGER DEFAULT 0, reply_count INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, added_by INTEGER, created_at INTEGER)",
         "enemy_texts" => "CREATE TABLE IF NOT EXISTS enemy_texts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)",
+        "gdrive_tokens" => "CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)",
         "group_attackers" => "CREATE TABLE IF NOT EXISTS group_attackers(chat_id INTEGER, bot_id INTEGER, active INTEGER DEFAULT 1, joined INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, bot_id))",
         "helper_actions" => "CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)",
         "helper_panel_state" => "CREATE TABLE IF NOT EXISTS helper_panel_state(user_id INTEGER PRIMARY KEY, panel_chat_id INTEGER DEFAULT 0, panel_message_id INTEGER DEFAULT 0, inline_message_id TEXT DEFAULT '', page TEXT DEFAULT 'menu', spam_mode TEXT DEFAULT '', spam_text_kind TEXT DEFAULT '', spam_text TEXT DEFAULT '', spam_media_path TEXT DEFAULT '', spam_count INTEGER DEFAULT 0, awaiting TEXT DEFAULT '', spam_running INTEGER DEFAULT 0, spam_job_id INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, panel_photo_file_id TEXT DEFAULT '', panel_photo_pending INTEGER DEFAULT 0, panel_kind TEXT DEFAULT 'text')",
@@ -4726,6 +4741,7 @@ function selfBackupTableLabel($table)
         "group_attackers" => "اتکرهای گروه‌ها",
         "helper_actions" => "اقدام‌های هلپر",
         "helper_panel_state" => "وضعیت پنل هلپر",
+        "gdrive_tokens" => "گوگل درایو",
         "hidden_groups" => "گروه‌های مخفی",
         "user_attackers" => "اتکرهای کاربران",
         "user_settings" => "تنظیمات کاربران",
