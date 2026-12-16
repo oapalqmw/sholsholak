@@ -395,6 +395,9 @@ switch ($action) {
             ],
             "self_active" => selfIsActive($uid),
             "self_allowed" => selfAccountIsActive($uid),
+            // Edit 55 — چت ناشناس section visibility (main owner
+            // always; others only with a grant).
+            "anon_chat" => anonChatHasAccess($uid),
         ]);
 
     case "get_settings":
@@ -975,9 +978,21 @@ switch ($action) {
         apiOut(apiSelfOptionsPayload($uid));
 
     case "self_panel_action":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $panelAction = (string)($input["panel_action"] ?? "");
         $payload = $input["payload"] ?? [];
+        // Edit 55 — چت ناشناس (anon_groups/anon_history/anon_send):
+        // gated by the anon grant (main owner always), NOT by a
+        // self subscription, and queued into the MAIN db (see
+        // anonQueueAction). Same mini_* + nonce contract.
+        if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send"], true)) {
+            if (!anonChatHasAccess($uid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
+            $anonNonce = anonQueueAction($panelAction, is_array($payload) ? $payload : [], $uid);
+            if (!$anonNonce) {
+                apiOut(["ok" => false, "error" => "درخواست چت ناشناس نامعتبره — گروه/متن/تعداد رو چک کن."], 400);
+            }
+            apiOut(["ok" => true, "queued" => true, "nonce" => $anonNonce]);
+        }
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         // Edit 54 — new mini_* actions queue here (selfPanelAction
         // in functions.php has the Edit 52/53 map). Same contract:
         // helper_actions row mini_<action> + _nonce, result in
@@ -1003,8 +1018,13 @@ switch ($action) {
         apiOut(["ok" => true, "queued" => true, "nonce" => $nonce]);
 
     case "self_panel_result":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $panelAction = (string)($input["panel_action"] ?? "");
+        if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send"], true)) {
+            if (!anonChatHasAccess($uid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
+            $r = anonPanelResult($panelAction, (string)($input["nonce"] ?? ""));
+            apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
+        }
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfPanelResult($panelAction, (string)($input["nonce"] ?? ""));
         apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
 
@@ -1053,7 +1073,27 @@ switch ($action) {
 
     case "self_accounts_add":
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
-        $r = selfAccountsAdd($input["user_id"] ?? 0, $input["days"] ?? 0);
+        // Edit 55 — target may be a numeric ID or @username
+        // (resolved server-side: known_users, then getChat);
+        // mode new|extend + an optional note ride along.
+        $targetRaw = trim((string)($input["target"] ?? $input["user_id"] ?? ""));
+        if ($targetRaw === "") {
+            apiOut(["ok" => false, "error" => "آیدی عددی یا @یوزرنیم رو بده."], 400);
+        }
+        $resolved = resolveTargetUser($targetRaw);
+        if (!$resolved || ($resolved["kind"] ?? "") !== "id"
+                || (int)($resolved["id"] ?? 0) <= 0) {
+            apiOut(["ok" => false, "error" => "این یوزرنیم پیدا نشد — اول باید با ربات کار کرده باشه یا آیدی عددیش رو بده."], 400);
+        }
+        $addOpts = [
+            "mode" => (string)($input["mode"] ?? "new"),
+            "username" => (string)($resolved["username"] ?? ""),
+            "first_name" => (string)($resolved["first_name"] ?? ""),
+        ];
+        if (array_key_exists("note", $input)) {
+            $addOpts["note"] = (string)$input["note"];
+        }
+        $r = selfAccountsAdd((int)$resolved["id"], $input["days"] ?? 0, $addOpts);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true, "account" => $r]);
 
@@ -1062,6 +1102,52 @@ switch ($action) {
         $r = selfAccountsRemove($input["user_id"] ?? 0);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
+
+    case "self_accounts_detail":
+        // Edit 55 — tapping a subscriber profile: EVERYTHING the
+        // main user sees about them (subscription, helper,
+        // toggles/status, enemies/managers), nothing hidden.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfAccountDetail($input["user_id"] ?? 0);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut($r);
+
+    case "self_accounts_reset":
+        // Edit 55 — ریست سلف a subscriber from their detail page.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = selfAccountReset($input["user_id"] ?? 0);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut(["ok" => true]);
+
+    case "attacker_speed_get":
+        // Edit 55 — تنظیمات پیشرفته / سرعت اتکر (main owner only;
+        // the backend reads the attacker_speed table directly).
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        apiOut(["ok" => true] + attackerSpeedGet());
+
+    case "attacker_speed_set":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = attackerSpeedSet($input["mode"] ?? "default", $input["msgs"] ?? 5);
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut($r);
+
+    case "anon_access_list":
+        // Edit 55 — چت ناشناس grants (main owner manages them in
+        // تنظیمات پیشرفته; grant/revoke by ID or @username).
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        apiOut(["ok" => true, "grants" => anonChatAccessList()]);
+
+    case "anon_access_grant":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = anonChatGrant($input["target"] ?? "");
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut($r + ["grants" => anonChatAccessList()]);
+
+    case "anon_access_revoke":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        $r = anonChatRevoke($input["target"] ?? $input["user_id"] ?? "");
+        if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
+        apiOut($r + ["grants" => anonChatAccessList()]);
 
     case "get_permissions":
         if (!$isOwn) apiOut(["ok" => false, "error" => "فقط مالک‌ها."], 403);

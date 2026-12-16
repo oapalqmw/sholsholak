@@ -930,6 +930,12 @@
   .ico-refresh-b{background-image:url("icons/refresh-b.png")}
   .ico-groups-a{background-image:url("icons/groups-a.png")}
   .ico-groups-b{background-image:url("icons/groups-b.png")}
+  /* Edit 55 — چت ناشناس custom emoji: Ali's purple neon character,
+     black background cut out (transparent), same 128px icon format
+     and same rendered size as every other menu emoji. One asset,
+     both variant classes point at it. */
+  .ico-anon-a{background-image:url("icons/anon-b.png")}
+  .ico-anon-b{background-image:url("icons/anon-b.png")}
   .stat-chip .menu-ico{width:18px;height:18px}
   /* Edit 21 — refresh button (owners/admins/tokens lists): the
      repeat icon in a small glass circle; it spins (transform-only)
@@ -1000,6 +1006,180 @@
   }
   #toast.show{transform:translate(-50%,0);opacity:1}
   #toast.err{border-color:rgba(248,113,113,.6);box-shadow:0 10px 30px rgba(0,0,0,.55),0 0 20px rgba(248,113,113,.3)}
+
+  /* ---------- Edit 55: subscription quick-picks + detail ---------- */
+  .sub-quick{display:flex;gap:8px;margin:2px 0 12px}
+  .sub-quick-chip{
+    flex:1;min-width:0;cursor:pointer;padding:12px 2px;border-radius:13px;
+    font-family:inherit;font-size:14px;font-weight:800;color:var(--text);
+    border:1.5px solid rgba(var(--acc),.55);background:rgba(var(--acc),.14);
+    box-shadow:0 0 12px rgba(var(--acc),.25);transition:transform .12s ease;
+  }
+  .sub-quick-chip:active{transform:scale(.95)}
+  .sub-quick-chip.sel{
+    color:#fff;border-color:rgba(74,222,128,.90);
+    background:linear-gradient(135deg,#15803d,#22c55e);
+    box-shadow:0 0 16px rgba(74,222,128,.45);
+  }
+  .detail-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+  .detail-head .lr-avatar{width:56px;height:56px;font-size:23px}
+  .detail-name{font-size:17px;font-weight:900}
+  .detail-sub{font-size:12.5px;color:var(--muted);direction:ltr;text-align:right}
+  .detail-row{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:10px 12px;border-radius:12px;margin-bottom:7px;
+    background:rgba(255,255,255,.045);border:1px solid rgba(var(--acc),.2);
+    font-size:13.5px;
+  }
+  .detail-row span{color:var(--muted);font-weight:700;flex-shrink:0}
+  .detail-row b{font-weight:800;text-align:left;word-break:break-word}
+  .detail-actions{display:flex;gap:8px;margin-top:12px}
+  .detail-actions .btn-primary{flex:1;margin-top:0}
+  .detail-danger{
+    flex:1;cursor:pointer;padding:14px 4px;border-radius:99px;
+    font-family:inherit;font-size:14.5px;font-weight:800;color:#fff;
+    border:1.5px solid rgba(248,113,113,.85);
+    background:linear-gradient(135deg,#b91c1c,#ef4444);
+    box-shadow:0 6px 22px rgba(239,68,68,.40);transition:transform .12s ease;
+  }
+  .detail-danger:active{transform:scale(.96)}
+  .sub-row-tap{cursor:pointer}
+  .sub-row-tap:active{transform:scale(.985)}
+
+  /* ---------- Edit 55: تنظیمات پیشرفته / سرعت اتکر ---------- */
+  .speed-opt{
+    width:100%;text-align:right;cursor:pointer;border-radius:16px;
+    padding:14px 16px;margin-bottom:10px;font-family:inherit;
+    border:1.5px solid rgba(var(--acc),.55);color:var(--text);
+    background:linear-gradient(135deg, rgba(var(--acc),.20), rgba(var(--acc),.05));
+    box-shadow:0 0 14px rgba(var(--acc),.28);transition:transform .12s ease;
+  }
+  .speed-opt:active{transform:scale(.97)}
+  .speed-opt b{display:block;font-size:15px;font-weight:900}
+  .speed-opt small{display:block;margin-top:3px;font-size:12.5px;color:var(--muted);line-height:1.8}
+  .speed-opt.sel{
+    border-color:rgba(74,222,128,.90);color:#dcfce7;
+    background:linear-gradient(135deg, rgba(34,197,94,.34), rgba(74,222,128,.10));
+    box-shadow:0 0 18px rgba(74,222,128,.40);
+  }
+  .speed-opt.sel small{color:#bbf7d0}
+
+  /* ---------- Edit 55: چت ناشناس (Telegram-look chat) ---------- */
+  .anon-group-row{cursor:pointer}
+  .anon-group-row:active{transform:scale(.985)}
+  .anon-err{
+    padding:12px 14px;border-radius:14px;margin:10px 0;font-size:13.5px;
+    font-weight:800;line-height:1.9;color:#fecaca;
+    border:1.5px solid rgba(248,113,113,.75);
+    background:linear-gradient(135deg, rgba(220,38,38,.35), rgba(248,113,113,.10));
+    box-shadow:0 0 16px rgba(248,113,113,.30);
+  }
+  .anon-chat-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+  .anon-chat-head .lr-avatar{width:42px;height:42px;font-size:17px}
+  .anon-chat-title{font-size:15.5px;font-weight:900}
+  .anon-chat-sub{font-size:12px;color:var(--muted)}
+  .anon-back{
+    margin-inline-start:auto;cursor:pointer;padding:9px 15px;border-radius:99px;
+    font-family:inherit;font-size:13.5px;font-weight:800;color:#fecaca;
+    border:1.5px solid rgba(248,113,113,.80);background:rgba(248,113,113,.12);
+    box-shadow:0 0 13px rgba(248,113,113,.32);transition:transform .12s ease;
+  }
+  .anon-back:active{transform:scale(.94)}
+  /* Telegram chat background: deep blue-grey with the faint doodle
+     dot pattern, inside the same manage box structure. */
+  .anon-msgs{
+    height:52vh;min-height:300px;overflow-y:auto;overscroll-behavior:contain;
+    border-radius:16px;padding:12px 10px;margin-bottom:10px;
+    border:1px solid rgba(255,255,255,.10);
+    background:
+      radial-gradient(rgba(255,255,255,.055) 1px, transparent 1.6px),
+      radial-gradient(rgba(168,85,247,.10) 1.2px, transparent 2px),
+      linear-gradient(180deg,#0e1621,#17212b 55%,#0e1621);
+    background-size:22px 22px,34px 34px,100% 100%;
+    background-position:0 0,9px 13px,0 0;
+  }
+  .anon-msg-row{display:flex;align-items:flex-end;gap:7px;margin-bottom:8px}
+  .anon-msg-row.out{flex-direction:row-reverse}
+  .anon-msg-row .anon-ava{
+    width:34px;height:34px;border-radius:50%;flex-shrink:0;
+    display:flex;align-items:center;justify-content:center;
+    font-size:14px;font-weight:800;color:#fff;overflow:hidden;
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    background-size:cover;background-position:center;background-repeat:no-repeat;
+  }
+  .anon-bubble{
+    max-width:78%;padding:7px 11px 6px;border-radius:16px;cursor:pointer;
+    background:#182533;color:#fff;font-size:14.5px;line-height:1.75;
+    border-bottom-right-radius:5px;word-break:break-word;white-space:pre-wrap;
+    box-shadow:0 2px 8px rgba(0,0,0,.35);
+  }
+  .anon-msg-row.out .anon-bubble{
+    background:#2b5278;border-bottom-right-radius:16px;
+    border-bottom-left-radius:5px;
+  }
+  .anon-bubble:active{filter:brightness(1.18)}
+  .anon-name{font-size:12.5px;font-weight:800;color:#c084fc;margin-bottom:2px}
+  .anon-msg-row.out .anon-name{color:#93c5fd}
+  .anon-reply-quote{
+    border-inline-start:3px solid #a855f7;border-radius:6px;
+    background:rgba(255,255,255,.07);padding:4px 8px;margin-bottom:5px;
+    font-size:12.5px;color:#dbeafe;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;max-width:230px;
+  }
+  .anon-meta{
+    display:block;text-align:left;font-size:11px;color:rgba(255,255,255,.55);
+    margin-top:2px;direction:ltr;
+  }
+  .anon-meta .anon-ticks{color:#7dd3fc;font-weight:900;letter-spacing:-2px}
+  @keyframes anonIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+  .anon-msg-row.anon-new{animation:anonIn .38s cubic-bezier(.32,.9,.35,1) both}
+  .anon-reply-bar{
+    display:flex;align-items:center;gap:9px;padding:9px 12px;margin-bottom:9px;
+    border-radius:13px;border:1px solid rgba(var(--acc),.45);
+    background:rgba(var(--acc),.14);font-size:13px;font-weight:700;
+  }
+  .anon-reply-bar .anon-reply-txt{
+    flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .anon-reply-x{
+    cursor:pointer;border:none;background:none;color:#f87171;
+    font-size:16px;font-weight:900;padding:2px 4px;font-family:inherit;
+  }
+  .anon-modes{
+    display:flex;gap:7px;overflow-x:auto;padding-bottom:8px;margin-bottom:4px;
+    scrollbar-width:none;
+  }
+  .anon-modes::-webkit-scrollbar{display:none}
+  .anon-mode-chip{
+    flex:1 0 auto;cursor:pointer;padding:11px 13px;border-radius:13px;
+    font-family:inherit;font-size:13.5px;font-weight:800;color:var(--text);
+    border:1.5px solid rgba(var(--acc),.55);background:rgba(var(--acc),.14);
+    box-shadow:0 0 11px rgba(var(--acc),.24);transition:transform .12s ease;
+  }
+  .anon-mode-chip:active{transform:scale(.95)}
+  .anon-mode-chip.sel{
+    color:#fff;border-color:rgba(74,222,128,.90);
+    background:linear-gradient(135deg,#15803d,#22c55e);
+    box-shadow:0 0 15px rgba(74,222,128,.45);
+  }
+  .anon-composer{display:flex;align-items:flex-end;gap:8px}
+  .anon-composer textarea{
+    flex:1;min-width:0;resize:none;max-height:110px;
+    padding:12px 14px;border-radius:18px;font-size:15px;font-family:inherit;
+    color:#fff;background:#17212b;border:1px solid rgba(255,255,255,.14);
+  }
+  .anon-composer textarea:focus{border-color:rgba(var(--acc),.7)}
+  .anon-send{
+    width:48px;height:48px;border-radius:50%;flex-shrink:0;cursor:pointer;
+    border:none;color:#fff;font-size:19px;font-family:inherit;
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    box-shadow:0 6px 20px rgba(var(--acc),.55);transition:transform .12s ease;
+  }
+  .anon-send:active{transform:scale(.92)}
+  .anon-send:disabled{opacity:.5}
+  .anon-count-row{display:flex;align-items:center;gap:9px;margin-bottom:10px}
+  .anon-count-row label{margin:0;white-space:nowrap}
+  .anon-count-row input{flex:1;min-width:0}
 </style>
 </head>
 <body>
@@ -1045,7 +1225,7 @@
         <h1 id="secTitle"></h1>
         <p id="secSub"></p>
       </div>
-      <div class="cmd-group">
+      <div class="cmd-group" id="secCmdsGroup">
         <h2 id="secCmdsTitle">دستورات این بخش</h2>
         <div class="cmd-card" id="secCmds"></div>
       </div>
@@ -1170,6 +1350,7 @@
   var myRole = "user"; // main_owner | owner | admin | user
   var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
   var selfAllowed = false; // Edit 33 — Ali or an active subscriber (me.self_allowed)
+  var anonAccess = false; // Edit 55 — چت ناشناس (me.anon_chat: main owner or granted)
   var meData = null; // full user object from the server (photo + names)
   // Edit 48 — the panel's مینی اپ button deep-links with
   // ?startapp=self: owner/active subscribers land straight in
@@ -1324,9 +1505,14 @@
       self_reset_q: "مطمئنی سلف ریست بشه؟ دشمن‌ها، مدیرها، ریسنت و همه گزینه‌ها پاک می‌شن — ولی لاگ اوت نمی‌زنی.",
       self_reset_done: "سلف ریست شد",
       self_sub_left: "مونده",
-      selfmaker_title: "سلف اتکر", selfmaker_sub: "دادن سلف به بقیه — آیدی و مدت زمان اشتراک",
-      selfmaker_id: "آیدی کاربر", selfmaker_id_ph: "آیدی عددی تلگرام، مثلاً 123456789",
+      selfmaker_title: "سلف اتکر", selfmaker_sub: "دادن سلف به بقیه — آیدی یا @یوزرنیم و مدت زمان اشتراک",
+      selfmaker_id: "آیدی یا یوزرنیم کاربر", selfmaker_id_ph: "@username یا 123456789",
       selfmaker_days: "مدت زمان اشتراک (روز)", selfmaker_add: "اضافه کردن",
+      selfmaker_mode_new: "اشتراک جدید", selfmaker_mode_extend: "تمدید (اضافه به مونده)",
+      selfmaker_note: "یادداشت (اختیاری)", selfmaker_note_ph: "مثلاً: پرداخت کرد، رفیق فلانیه…",
+      selfmaker_custom_days: "روز دلخواه", selfmaker_extend_btn: "تمدید اشتراک",
+      selfmaker_reset_btn: "ریست سلف این کاربر", selfmaker_detail: "مشخصات کامل",
+      selfmaker_extended: "اشتراک تمدید شد ✅",
       selfmaker_list: "اکانت‌های ساخته‌شده", selfmaker_empty: "هنوز کسی اضافه نشده.",
       selfmaker_del: "حذف", selfmaker_until: "تا", selfmaker_expired: "تموم شده",
       selfmaker_offline: "خاموش", selfmaker_online: "روشن",
@@ -1380,7 +1566,7 @@
       app_note: "تنظیمات برای اکانت تلگرام شما ذخیره می‌شه و هر بار که مینی اپ رو باز می‌کنی اعمال می‌شه.",
       auth_failed: "احراز هویت ناموفق",
       server_conn_err: "خطا در اتصال به سرور", server_conn_sub: "⚠️ خطا در اتصال به سرور — دوباره باز کن",
-      g_owners: "👑 مالک‌ها", g_setowner: "تنظیم مالک", g_delowner: "حذف مالک", g_owners_list: "لیست مالک‌ها",
+      g_owners: "⚙️ تنظیمات پیشرفته", g_setowner: "تنظیم مالک", g_delowner: "حذف مالک", g_owners_list: "لیست مالک‌ها",
       g_admins: "👑 مدیران", g_setadmin: "تنظیم مدیر", g_deladmin: "حذف مدیر", g_admins_list: "لیست مدیران", g_deladmins: "حذف همه مدیران",
       g_tokens: "🤖 توکن‌ها", g_settoken: "ست توکن", g_tokens_list: "لیست توکن‌ها", g_testtokens: "تست توکن‌ها", g_deltoken: "حذف توکن",
       g_spam: "🔁 اسپم", g_spam_text: "اسپم متن", g_spam_sticker: "اسپم استیکر", g_spam_gif: "اسپم گیف", g_spam_saved: "اسپم متن سیو‌شده", g_spam_enemy: "اسپم دشمن",
@@ -1388,7 +1574,8 @@
       g_enemies: "👥 دشمنان", g_setenemy: "تنظیم دشمن", g_unenemy: "حذف دشمن", g_enemy_list: "لیست دشمنان", g_enemy_on: "روشن کردن دشمن", g_enemy_off: "خاموش کردن دشمن",
       g_texts: "📝 متن‌ها", g_text_add: "اضافه کردن متن", g_text_list: "لیست متن‌ها", g_text_del: "حذف متن",
       g_system: "⚙️ سیستم", g_sys_on: "روشن کردن سیستم", g_sys_off: "خاموش کردن سیستم", g_panel: "باز کردن پنل",
-      s_owners: "مالک‌ها", s_owners_sub: "مالک جدید اضافه کن، مالک‌ها رو ببین و حذف کن و دسترسی‌هاشون رو تغییر بده.", s_owners_list: "مالک‌های فعلی",
+      s_owners: "تنظیمات پیشرفته", s_owners_sub: "سرعت اتکر، دسترسی چت ناشناس و مدیریت مالک‌ها — فقط مالک اصلی.", s_owners_list: "مالک‌های فعلی",
+      s_anon: "چت ناشناس", s_anon_sub: "گروه رو انتخاب کن و با ربات اصلی توش چت کن — پیام‌ها ناشناس می‌رن.",
       s_admins: "مدیران", s_admins_sub: "مدیر اضافه کن و برای هر مدیر مشخص کن از کدوم دستورها بتونه استفاده کنه.", s_admins_list: "مدیرهای فعلی",
       s_tokens: "توکن‌ها", s_tokens_sub: "توکن ربات‌های رله رو دستی وارد کن — موقع ست شدن، بات‌ها رو دونه‌دونه با اسم و پروفایلشون می‌بینی.", s_tokens_list: "توکن‌های فعلی",
       s_spam: "اسپم", s_spam_sub: "تارگت اسپم اضافه کن و تارگت‌ها رو مدیریت کن.", s_spam_list: "تارگت‌های اسپم",
@@ -1531,8 +1718,8 @@
       self_reset_q: "Are you sure you want to reset the self? Enemies, managers, recent cache and all options will be cleared — you stay logged in.",
       self_reset_done: "Self reset",
       self_sub_left: "left",
-      selfmaker_title: "Self attacker", selfmaker_sub: "Give the self to others — ID and subscription time",
-      selfmaker_id: "User ID", selfmaker_id_ph: "Numeric Telegram ID, e.g. 123456789",
+      selfmaker_title: "Self attacker", selfmaker_sub: "Give the self to others — ID or @username and subscription time",
+      selfmaker_id: "User ID or username", selfmaker_id_ph: "@username or 123456789",
       selfmaker_days: "Subscription time (days)", selfmaker_add: "Add",
       selfmaker_list: "Created accounts", selfmaker_empty: "Nobody added yet.",
       selfmaker_del: "Remove", selfmaker_until: "until", selfmaker_expired: "Expired",
@@ -1587,7 +1774,7 @@
       app_note: "Settings are saved for your Telegram account and apply every time you open the mini app.",
       auth_failed: "Authentication failed",
       server_conn_err: "Could not reach the server", server_conn_sub: "⚠️ Could not reach the server — reopen the app",
-      g_owners: "👑 Owners", g_setowner: "Set owner", g_delowner: "Delete owner", g_owners_list: "Owner list",
+      g_owners: "⚙️ Advanced settings", g_setowner: "Set owner", g_delowner: "Delete owner", g_owners_list: "Owner list",
       g_admins: "👑 Admins", g_setadmin: "Set admin", g_deladmin: "Delete admin", g_admins_list: "Admin list", g_deladmins: "Delete all admins",
       g_tokens: "🤖 Tokens", g_settoken: "Set token", g_tokens_list: "Token list", g_testtokens: "Test tokens", g_deltoken: "Delete token",
       g_spam: "🔁 Spam", g_spam_text: "Text spam", g_spam_sticker: "Sticker spam", g_spam_gif: "GIF spam", g_spam_saved: "Saved-text spam", g_spam_enemy: "Enemy spam",
@@ -1595,7 +1782,8 @@
       g_enemies: "👥 Enemies", g_setenemy: "Set enemy", g_unenemy: "Remove enemy", g_enemy_list: "Enemy list", g_enemy_on: "Turn enemy on", g_enemy_off: "Turn enemy off",
       g_texts: "📝 Texts", g_text_add: "Add text", g_text_list: "Text list", g_text_del: "Delete text",
       g_system: "⚙️ System", g_sys_on: "Turn system on", g_sys_off: "Turn system off", g_panel: "Open panel",
-      s_owners: "Owners", s_owners_sub: "Add a new owner, view and delete owners, and change their permissions.", s_owners_list: "Current owners",
+      s_owners: "Advanced settings", s_owners_sub: "Attacker speed, anonymous-chat access and owner management — main owner only.", s_owners_list: "Current owners",
+      s_anon: "Anonymous chat", s_anon_sub: "Pick a group and chat in it as the main bot — messages go out anonymously.",
       s_admins: "Admins", s_admins_sub: "Add an admin and choose which commands each admin can use.", s_admins_list: "Current admins",
       s_tokens: "Tokens", s_tokens_sub: "Enter relay bot tokens manually — while they are being set, you will see the bots one by one with their name and profile.", s_tokens_list: "Current tokens",
       s_spam: "Spam", s_spam_sub: "Add spam targets and manage them.", s_spam_list: "Spam targets",
@@ -1721,6 +1909,12 @@
       {id:"selfmaker", icon:"🤖", title:t("selfmaker_title"), sub:t("selfmaker_sub"), roles:["main_owner"], group:-1, kind:"selfmaker"},
       {id:"owner", icon:"👑", title:t("s_owners"), sub:t("s_owners_sub"), roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:t("s_owners_list"), label:t("f_user"), ph:t("f_user_ph")},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
+      // Edit 55 — چت ناشناس right UNDER مدیران, with Ali's cutout
+      // purple emoji beside the label (ico-anon-b, same size as
+      // every other custom emoji). Visible only to the main owner
+      // and granted users (me.anon_chat) — renderMenu/renderCommands
+      // hide it completely otherwise.
+      {id:"anonchat", icon:"", title:t("s_anon"), sub:t("s_anon_sub"), roles:["main_owner"], group:-1, kind:"anonchat"},
       {id:"token", icon:"🤖", title:t("s_tokens"), sub:t("s_tokens_sub"), roles:["main_owner","owner"], group:2, kind:"token", list:"tokens", listTitle:t("s_tokens_list")},
       {id:"spam", icon:"🔁", title:t("s_spam"), sub:t("s_spam_sub"), roles:["main_owner","owner","admin"], group:3, kind:"person", action:"add_spam_target", delAction:"del_spam_target", list:"spam_targets", listTitle:t("s_spam_list"), label:t("f_target"), ph:t("f_target_ph")},
       {id:"repeat", icon:"🔂", title:t("s_repeat"), sub:t("s_repeat_sub"), roles:["main_owner","owner","admin"], group:4, kind:"repeat"},
@@ -1741,7 +1935,8 @@
   var MENU_ICONS = {
     owner: "owners", admin: "admins", token: "tokens", spam: "spam",
     repeat: "repeat", enemy: "enemies", text: "texts", system: "system",
-    appearance: "appearance", groups: "groups", selfmaker: "tokens"
+    appearance: "appearance", groups: "groups", selfmaker: "tokens",
+    anonchat: "anon"
   };
   var GROUP_ICONS = ["owners", "admins", "tokens", "spam", "repeat", "enemies", "texts", "system"];
   function secIconHtml(sec, variant){
@@ -1871,6 +2066,7 @@
       var sec = document.createElement("section");
       sec.className = "cmd-group";
       sec.style.animationDelay = (gi * 0.06) + "s";
+      sec.setAttribute("data-home-group", String(gi));
       var h = document.createElement("h2");
       var gic = document.createElement("span");
       gic.className = "menu-ico ico-" + GROUP_ICONS[gi] + "-b";
@@ -1883,6 +2079,25 @@
       g.items.forEach(function(it){ card.appendChild(cmdRow(it[0], it[1])); });
       sec.appendChild(card);
       host.appendChild(sec);
+      // Edit 55 — چت ناشناس card right under the مدیران group,
+      // cutout emoji beside the label, owner/granted only.
+      if (gi === 1 && anonAccess) {
+        var asec = SECTIONS.filter(function(x){ return x.id === "anonchat"; })[0];
+        if (asec) {
+          var acard = document.createElement("section");
+          acard.className = "cmd-group";
+          acard.id = "anonHomeCard";
+          var ah2 = document.createElement("h2");
+          ah2.innerHTML = secIconHtml(asec, "b") + " " + asec.title;
+          acard.appendChild(ah2);
+          var abtn = document.createElement("button");
+          abtn.className = "app-open";
+          abtn.textContent = asec.sub;
+          abtn.addEventListener("click", function(){ openSection(asec); });
+          acard.appendChild(abtn);
+          host.appendChild(acard);
+        }
+      }
     });
   }
 
@@ -1924,6 +2139,7 @@
   function showHome(){
     currentSection = null;
     stopSelfLoginPoll();
+    stopAnonPoll();
     $("view-home").style.display = "";
     $("view-section").style.display = "none";
     $("view-self").style.display = "none";
@@ -1932,6 +2148,7 @@
     window.scrollTo(0, 0);
   }
   function openSection(sec){
+    stopAnonPoll(); // Edit 55 — leaving the chat page stops its 5s poll
     currentSection = sec;
     var st = $("secTitle");
     st.innerHTML = "";
@@ -1947,6 +2164,9 @@
     $("secSub").textContent = sec.sub;
     var host = $("secCmds");
     host.innerHTML = "";
+    // Edit 55: sections without a command group (چت ناشناس/سلف/…)
+    // must not show an empty «دستورات این بخش» box.
+    $("secCmdsGroup").style.display = sec.group >= 0 ? "" : "none";
     if (sec.group >= 0) GROUPS[sec.group].items.forEach(function(it){ host.appendChild(cmdRow(it[0], it[1])); });
     $("secManage").innerHTML = "";
     if (sec.id === "selfmaker" && myRole !== "main_owner") {
@@ -1971,7 +2191,7 @@
   function refreshRole(cb){
     if (!initData) { if (cb) cb(); return; }
     api("me", {}).then(function(res){
-      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; renderMenu(); renderRole(); }
+      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; renderMenu(); renderCommands(); renderRole(); }
       if (cb) cb();
     }).catch(function(){ if (cb) cb(); });
   }
@@ -2064,8 +2284,12 @@
     var host = $("menuItems");
     host.innerHTML = "";
     SECTIONS.forEach(function(sec, idx){
+      // Edit 55 — چت ناشناس is invisible without access (not
+      // even a locked row).
+      if (sec.id === "anonchat" && !anonAccess) return;
       var allowed = sec.roles.indexOf(myRole) !== -1 ||
-        (sec.id === "selfmaker" && selfAllowed);
+        (sec.id === "selfmaker" && selfAllowed) ||
+        (sec.id === "anonchat" && anonAccess);
       var b = document.createElement("button");
       b.className = "menu-item" + (allowed ? "" : " locked");
       b.innerHTML = '<span class="mi-ico">' + secIconHtml(sec, "b") + '</span><span>' + sec.title +
@@ -2529,7 +2753,8 @@
     else if (sec.kind === "repeat") buildRepeat(sec, host);
     else if (sec.kind === "system") buildSystem(sec, host);
     else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", t("del_admin"));
-    else if (sec.kind === "owner") { buildBackupCard(host); buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
+    else if (sec.kind === "owner") { buildAdvancedSettings(host); buildBackupCard(host); buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
+    else if (sec.kind === "anonchat") buildAnonChat(host);
     else if (sec.kind === "selfmaker") buildSelfMaker(host);
   }
 
@@ -2644,38 +2869,690 @@
     }
     host.appendChild(card);
   }
-  /* Edit 33 — self-maker management (main owner only): add a user
-     by Telegram ID + subscription days; the list below shows every
-     created account (structure like the owners section) with a
-     refresh button under the ID/days box. The supervisor in Ali's
-     self-bot process starts that user's self within ~30s. */
+  /* Edit 55 — queued mini action with a callback (the same
+     self_panel_action + nonce + self_panel_result pattern
+     runPanelAction uses, without the کنترل تنظیمات result UI). */
+  function runQueuedAction(action, payload, cb){
+    api("self_panel_action", {panel_action: action, payload: payload || {}})
+      .then(function(res){
+        if (!(res && res.ok)) {
+          cb((res && res.error) || t("err_generic"), null, "");
+          return;
+        }
+        var nonce = res.nonce || "";
+        var tries = 0;
+        (function poll(){
+          setTimeout(function(){
+            api("self_panel_result",
+                {panel_action: action, nonce: nonce}).then(function(r2){
+              if (r2 && r2.ok && r2.done) {
+                cb(null, r2.data || {}, r2.text || "");
+              } else if (++tries < 45) poll();
+              else cb(t("opt_timeout"), null, "");
+            }).catch(function(){
+              if (++tries < 45) poll();
+              else cb(t("opt_timeout"), null, "");
+            });
+          }, tries === 0 ? 500 : 1000);
+        })();
+      })
+      .catch(function(){ cb(t("err_conn"), null, ""); });
+  }
+
+  /* Edit 55 — تنظیمات پیشرفته (main owner only): سرعت اتکر box +
+     چت ناشناس access management. The owners management itself
+     stays below these boxes, unchanged. */
+  function buildSpeedBox(host){
+    var box = manageBox("سرعت اتکر");
+    // Class, not id: the box exists in تنظیمات پیشرفته AND
+    // mirrored in کنترل تنظیمات — duplicate ids would collide.
+    box.classList.add("speed-box");
+    var opts = [
+      ["default", "پیش‌فرض",
+        "همین سرعت فعلی اتکرها — ۵ پیام، بعدش استراحت. دست نخورده می‌مونه تا خودت عوضش کنی."],
+      ["fast", "ارسال سریعتر",
+        "بدون سقف — اتکرها پشت سر هم و با بیشترین سرعت می‌فرستن."],
+      ["custom", "تعیین پیام و سرعت بیشتر",
+        "تعداد پیام هر اتکر رو خودت تعیین کن — هر اتکر این‌قدر پیام می‌فرسته، بعد نوبت بعدی."]
+    ];
+    var current = {mode: "default", msgs: 5};
+    var btns = {};
+    var msgsInput = mkInput("5", true);
+    msgsInput.type = "number"; msgsInput.min = "1"; msgsInput.max = "100";
+    msgsInput.value = "5"; msgsInput.className = "speed-msgs";
+    var msgsWrap = mkField("تعداد پیام هر اتکر", msgsInput);
+    msgsWrap.classList.add("speed-msgs-wrap");
+    msgsWrap.style.display = "none";
+    function paint(){
+      opts.forEach(function(it){
+        var b = btns[it[0]];
+        var sel = current.mode === it[0];
+        b.className = "speed-opt" + (sel ? " sel" : "");
+        b.querySelector("b").textContent = it[1] + (sel ? " ✓" : "");
+      });
+      msgsWrap.style.display = current.mode === "custom" ? "" : "none";
+      if (document.activeElement !== msgsInput) {
+        msgsInput.value = String(current.msgs || 5);
+      }
+    }
+    function save(mode, msgs){
+      api("attacker_speed_set", {mode: mode, msgs: msgs}).then(function(res){
+        if (res && res.ok) {
+          current = {mode: res.mode, msgs: res.msgs};
+          paint(); haptic("success");
+          toast("✅ سرعت اتکر ذخیره شد");
+        } else {
+          toast("❌ " + ((res && res.error) || t("err_generic")), true);
+          paint();
+        }
+      }).catch(function(){ toast("❌ " + t("err_conn"), true); paint(); });
+    }
+    opts.forEach(function(it){
+      var b = document.createElement("button");
+      b.className = "speed-opt";
+      b.setAttribute("data-speed-mode", it[0]);
+      var bt = document.createElement("b");
+      bt.textContent = it[1];
+      var sm = document.createElement("small");
+      sm.textContent = it[2];
+      b.appendChild(bt); b.appendChild(sm);
+      b.addEventListener("click", function(){
+        haptic("light");
+        var msgs = parseInt(msgsInput.value, 10);
+        if (isNaN(msgs) || msgs < 1 || msgs > 100) msgs = current.msgs || 5;
+        save(it[0], msgs);
+      });
+      btns[it[0]] = b;
+      box.appendChild(b);
+    });
+    box.appendChild(msgsWrap);
+    var saveMsgs = submitBtn("ذخیره تعداد پیام", function(btn){
+      var msgs = parseInt(msgsInput.value, 10);
+      if (isNaN(msgs) || msgs < 1 || msgs > 100) {
+        toast("❌ تعداد پیام هر اتکر باید بین ۱ تا ۱۰۰ باشه", true);
+        return;
+      }
+      btn.disabled = true;
+      save("custom", msgs);
+      btn.disabled = false;
+    });
+    saveMsgs.classList.add("speed-save-msgs");
+    msgsWrap.appendChild(saveMsgs);
+    host.appendChild(box);
+    paint();
+    api("attacker_speed_get", {}).then(function(res){
+      if (res && res.ok) {
+        current = {mode: res.mode || "default", msgs: res.msgs || 5};
+        paint();
+      }
+    }).catch(function(){});
+    return box;
+  }
+  function buildAnonAccessBox(host){
+    var box = manageBox("دسترسی چت ناشناس");
+    box.id = "anonAccessBox";
+    var note = document.createElement("div");
+    note.className = "list-empty";
+    note.textContent = "خودت همیشه دسترسی داری. اینجا به بقیه با آیدی عددی یا @یوزرنیم دسترسی بده یا بگیر.";
+    box.appendChild(note);
+    var input = mkInput("@username یا 123456789", true);
+    input.id = "anonAccessTarget";
+    box.appendChild(mkField("آیدی یا یوزرنیم کاربر", input));
+    var listHost = document.createElement("div");
+    listHost.id = "anonAccessList";
+    function renderGrants(grants){
+      listHost.innerHTML = "";
+      if (!grants || !grants.length) {
+        var e = document.createElement("div");
+        e.className = "list-empty";
+        e.textContent = "هنوز به کسی دسترسی ندادی.";
+        listHost.appendChild(e);
+        return;
+      }
+      grants.forEach(function(g){
+        var uname = g.username ? "@" + g.username : "";
+        var row = listRow(
+          avatarEl(g.first_name || uname || "?", "photo.php?user=" + g.user_id),
+          g.first_name || uname || ("ID: " + g.user_id),
+          (uname ? uname + " • " : "") + "ID: " + g.user_id,
+          delButton("گرفتن دسترسی", function(){
+            api("anon_access_revoke", {user_id: g.user_id}).then(function(res){
+              if (res && res.ok) {
+                toast("✅ دسترسی گرفته شد"); haptic("success");
+                renderGrants(res.grants || []);
+              } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+          }));
+        row.setAttribute("data-anon-grant-id", String(g.user_id));
+        listHost.appendChild(row);
+      });
+    }
+    box.appendChild(submitBtn("دادن دسترسی", function(btn){
+      var v = (input.value || "").trim();
+      if (!v) { toast(t("write_first"), true); return; }
+      btn.disabled = true;
+      api("anon_access_grant", {target: v}).then(function(res){
+        btn.disabled = false;
+        if (res && res.ok) {
+          toast("✅ " + (res.message || "دسترسی داده شد"));
+          haptic("success");
+          input.value = "";
+          renderGrants(res.grants || []);
+        } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
+    }));
+    box.appendChild(listHost);
+    host.appendChild(box);
+    api("anon_access_list", {}).then(function(res){
+      if (res && res.ok) renderGrants(res.grants || []);
+    }).catch(function(){});
+    return box;
+  }
+  function buildAdvancedSettings(host){
+    buildSpeedBox(host);
+    buildAnonAccessBox(host);
+  }
+
+  /* Edit 55 — چت ناشناس: same box structure as the اسپم box,
+     named چت ناشناس, but instead of «لینک چت رو انتخاب کن» it
+     says انتخاب گروه and lists the groups in rows. Tapping a
+     group opens the Telegram-look chat inside the same box:
+     chat background, bubbles, sender avatar + name, time under
+     the text; last ~150 messages, then a 5s incremental poll
+     (after_id = last_id) with slide/fade-in for new messages.
+     Polling stops when leaving the page. Modes: چت معمولی |
+     اسپم | تکرار | دشمن | فور (فور count 5..1000). */
+  var anonPollTimer = null;
+  var anonGen = 0;
+  function stopAnonPoll(){
+    anonGen++;
+    if (anonPollTimer) { clearInterval(anonPollTimer); anonPollTimer = null; }
+  }
+  function anonAvatar(name, photo){
+    var av = document.createElement("span");
+    av.className = "anon-ava";
+    av.textContent = (name || "?").trim().charAt(0) || "?";
+    if (photo) {
+      var im = new Image();
+      im.onload = function(){
+        av.textContent = "";
+        av.style.backgroundImage = 'url("' + photo + '")';
+      };
+      im.src = photo;
+    }
+    return av;
+  }
+  function anonTimeText(tm){
+    var d = null;
+    if (typeof tm === "number" && tm > 0) d = new Date(tm * 1000);
+    else if (typeof tm === "string" && tm) {
+      var parsed = Date.parse(tm);
+      if (!isNaN(parsed)) d = new Date(parsed);
+      else return tm;
+    }
+    if (!d) d = new Date();
+    function p(n){ return (n < 10 ? "0" : "") + n; }
+    return p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function buildAnonChat(host){
+    stopAnonPoll();
+    var box = manageBox(t("s_anon"));
+    box.id = "anonBox";
+    var h3 = box.querySelector("h3");
+    if (h3) {
+      var ic = document.createElement("span");
+      ic.className = "menu-ico ico-anon-b";
+      ic.style.verticalAlign = "-7px";
+      h3.insertBefore(ic, h3.firstChild);
+      h3.insertBefore(document.createTextNode(" "), ic.nextSibling);
+    }
+    var body = document.createElement("div");
+    body.id = "anonBody";
+    box.appendChild(body);
+    host.appendChild(box);
+    renderAnonGroups(body);
+  }
+  function anonError(host, msg, retryFn){
+    var e = document.createElement("div");
+    e.className = "anon-err";
+    e.textContent = "❌ " + msg;
+    host.appendChild(e);
+    if (retryFn) {
+      var b = submitBtn("تلاش دوباره", function(){ retryFn(); });
+      host.appendChild(b);
+    }
+    return e;
+  }
+  function renderAnonGroups(body){
+    stopAnonPoll();
+    body.innerHTML = "";
+    listHeading(body, "انتخاب گروه");
+    var loading = document.createElement("div");
+    loading.className = "list-empty";
+    loading.id = "anonGroupsLoading";
+    loading.textContent = "در حال گرفتن گروه‌ها…";
+    body.appendChild(loading);
+    var gen = anonGen;
+    runQueuedAction("anon_groups", {}, function(err, data){
+      if (gen !== anonGen) return;
+      loading.remove();
+      if (err) { anonError(body, err, function(){ renderAnonGroups(body); }); return; }
+      var groups = (data && data.groups) || [];
+      if (data && data.error) {
+        anonError(body, data.error, function(){ renderAnonGroups(body); });
+        return;
+      }
+      if (!groups.length) {
+        var e = document.createElement("div");
+        e.className = "list-empty";
+        e.textContent = "گروهی پیدا نشد — ربات اصلی باید توی گروه باشه.";
+        body.appendChild(e);
+        return;
+      }
+      groups.forEach(function(g){
+        var row = document.createElement("div");
+        row.className = "list-row anon-group-row";
+        row.setAttribute("data-anon-group-id", String(g.id));
+        row.appendChild(avatarEl(g.title || "?", g.photo || null));
+        var main = document.createElement("div");
+        main.className = "lr-main";
+        var nm = document.createElement("div");
+        nm.className = "lr-name";
+        nm.textContent = g.title || ("ID: " + g.id);
+        var sub = document.createElement("div");
+        sub.className = "lr-sub";
+        sub.textContent = (g.members != null ? faNum(g.members) + " عضو" : "");
+        main.appendChild(nm); main.appendChild(sub);
+        row.appendChild(main);
+        var chev = document.createElement("span");
+        chev.className = "self-chev";
+        chev.textContent = "‹";
+        row.appendChild(chev);
+        row.addEventListener("click", function(){
+          haptic("light");
+          openAnonGroup(body, g);
+        });
+        body.appendChild(row);
+      });
+    });
+  }
+  function openAnonGroup(body, group){
+    stopAnonPoll();
+    var gen = anonGen;
+    body.innerHTML = "";
+    var state = {
+      group: group, lastId: 0, seen: {}, byId: {},
+      replyTo: null, mode: "chat", polling: false
+    };
+    var head = document.createElement("div");
+    head.className = "anon-chat-head";
+    head.appendChild(avatarEl(group.title || "?", group.photo || null));
+    var ht = document.createElement("div");
+    var hn = document.createElement("div");
+    hn.className = "anon-chat-title";
+    hn.textContent = group.title || ("ID: " + group.id);
+    var hs = document.createElement("div");
+    hs.className = "anon-chat-sub";
+    hs.textContent = group.members != null ? faNum(group.members) + " عضو" : "";
+    ht.appendChild(hn); ht.appendChild(hs);
+    head.appendChild(ht);
+    var back = document.createElement("button");
+    back.className = "anon-back";
+    back.id = "anonBackBtn";
+    back.textContent = "بازگشت";
+    back.addEventListener("click", function(){
+      haptic("light");
+      renderAnonGroups(body);
+    });
+    head.appendChild(back);
+    body.appendChild(head);
+    var msgs = document.createElement("div");
+    msgs.className = "anon-msgs";
+    msgs.id = "anonMsgs";
+    var loading = document.createElement("div");
+    loading.className = "list-empty";
+    loading.textContent = "در حال گرفتن پیام‌ها…";
+    msgs.appendChild(loading);
+    body.appendChild(msgs);
+    var errHost = document.createElement("div");
+    errHost.id = "anonErrHost";
+    body.appendChild(errHost);
+    function showErr(msg){
+      errHost.innerHTML = "";
+      if (msg) anonError(errHost, msg, null);
+    }
+    var replyBar = document.createElement("div");
+    replyBar.className = "anon-reply-bar";
+    replyBar.id = "anonReplyBar";
+    replyBar.style.display = "none";
+    var replyTxt = document.createElement("span");
+    replyTxt.className = "anon-reply-txt";
+    var replyX = document.createElement("button");
+    replyX.className = "anon-reply-x";
+    replyX.textContent = "✕";
+    replyX.addEventListener("click", function(){
+      state.replyTo = null;
+      replyBar.style.display = "none";
+      haptic("light");
+    });
+    replyBar.appendChild(replyTxt);
+    replyBar.appendChild(replyX);
+    body.appendChild(replyBar);
+    // Mode switcher: چت معمولی | اسپم | تکرار | دشمن | فور
+    var modes = document.createElement("div");
+    modes.className = "anon-modes";
+    modes.id = "anonModes";
+    var countRow = document.createElement("div");
+    countRow.className = "anon-count-row";
+    countRow.id = "anonCountRow";
+    countRow.style.display = "none";
+    var countLbl = document.createElement("label");
+    var countInput = mkInput("10", true);
+    countInput.type = "number"; countInput.min = "5";
+    countInput.max = "1000"; countInput.value = "10";
+    countInput.id = "anonCount";
+    countRow.appendChild(countLbl);
+    countRow.appendChild(countInput);
+    var MODES = [
+      ["chat", "چت معمولی", ""],
+      ["spam", "اسپم", "تعداد اسپم (۵ تا ۱۰۰۰)"],
+      ["repeat", "تکرار", "تعداد تکرار (۵ تا ۱۰۰۰)"],
+      ["enemy", "دشمن", "تعداد اسپم دشمن (۵ تا ۱۰۰۰)"],
+      ["for", "فور", "تعداد فور (۵ تا ۱۰۰۰)"]
+    ];
+    MODES.forEach(function(it){
+      var chip = document.createElement("button");
+      chip.className = "anon-mode-chip" + (it[0] === state.mode ? " sel" : "");
+      chip.setAttribute("data-anon-mode", it[0]);
+      chip.textContent = it[1];
+      chip.addEventListener("click", function(){
+        state.mode = it[0];
+        modes.querySelectorAll(".anon-mode-chip").forEach(function(c){
+          c.classList.toggle("sel",
+            c.getAttribute("data-anon-mode") === state.mode);
+        });
+        countRow.style.display = state.mode === "chat" ? "none" : "";
+        countLbl.textContent = it[2];
+        haptic("light");
+      });
+      modes.appendChild(chip);
+    });
+    body.appendChild(modes);
+    body.appendChild(countRow);
+    var composer = document.createElement("div");
+    composer.className = "anon-composer";
+    var textInput = document.createElement("textarea");
+    textInput.id = "anonText";
+    textInput.rows = 1;
+    textInput.placeholder = "پیام…";
+    var sendBtn = document.createElement("button");
+    sendBtn.className = "anon-send";
+    sendBtn.id = "anonSendBtn";
+    sendBtn.textContent = "➤";
+    sendBtn.setAttribute("aria-label", "ارسال");
+    composer.appendChild(textInput);
+    composer.appendChild(sendBtn);
+    body.appendChild(composer);
+
+    function nearBottom(){
+      return msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 140;
+    }
+    function scrollBottom(){
+      msgs.scrollTop = msgs.scrollHeight;
+    }
+    function appendMessage(m, isNew){
+      if (m.id != null && state.seen[m.id]) return;
+      if (m.id != null) {
+        state.seen[m.id] = true;
+        state.byId[m.id] = m;
+        if (Number(m.id) > state.lastId) state.lastId = Number(m.id);
+      }
+      var row = document.createElement("div");
+      row.className = "anon-msg-row" + (m.out ? " out" : "") +
+        (isNew ? " anon-new" : "");
+      if (m.id != null) row.setAttribute("data-anon-msg-id", String(m.id));
+      row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null));
+      var bubble = document.createElement("div");
+      bubble.className = "anon-bubble";
+      var nameEl = document.createElement("div");
+      nameEl.className = "anon-name";
+      nameEl.textContent = m.sender_name || "";
+      bubble.appendChild(nameEl);
+      if (m.reply_to_id && state.byId[m.reply_to_id]) {
+        var q = document.createElement("div");
+        q.className = "anon-reply-quote";
+        var src = state.byId[m.reply_to_id];
+        q.textContent = (src.sender_name ? src.sender_name + ": " : "") +
+          (src.text || "");
+        bubble.appendChild(q);
+      }
+      var txt = document.createElement("span");
+      txt.className = "anon-text";
+      txt.textContent = m.text || "";
+      bubble.appendChild(txt);
+      var meta = document.createElement("span");
+      meta.className = "anon-meta";
+      meta.textContent = anonTimeText(m.time) + (m.out ? " " : "");
+      if (m.out) {
+        var ticks = document.createElement("span");
+        ticks.className = "anon-ticks";
+        ticks.textContent = "✓✓";
+        meta.appendChild(ticks);
+      }
+      bubble.appendChild(meta);
+      bubble.addEventListener("click", function(){
+        state.replyTo = m;
+        replyTxt.textContent = "↩ " + (m.sender_name || "") + ": " +
+          (m.text || "");
+        replyBar.style.display = "";
+        haptic("light");
+        try { textInput.focus(); } catch (e) {}
+      });
+      row.appendChild(bubble);
+      msgs.appendChild(row);
+    }
+    function loadHistory(afterId, isPoll){
+      if (state.polling && isPoll) return;
+      state.polling = true;
+      runQueuedAction("anon_history",
+        {group_id: group.id, after_id: afterId},
+        function(err, data){
+          state.polling = false;
+          if (gen !== anonGen) return;
+          if (err || (data && data.error)) {
+            if (!isPoll) {
+              loading.remove();
+              showErr(err || data.error);
+            }
+            return;
+          }
+          loading.remove();
+          var list = (data && data.messages) || [];
+          var stick = nearBottom();
+          list.slice().sort(function(x, y){
+            return Number(x.id || 0) - Number(y.id || 0);
+          }).forEach(function(m){ appendMessage(m, isPoll); });
+          if (data && data.last_id != null &&
+              Number(data.last_id) > state.lastId) {
+            state.lastId = Number(data.last_id);
+          }
+          if (!isPoll || stick) scrollBottom();
+        });
+    }
+    loadHistory(0, false);
+    // Incremental poll every 5s; stopAnonPoll (leaving the page,
+    // back to groups, another section) clears it.
+    anonPollTimer = setInterval(function(){
+      if (gen !== anonGen) { stopAnonPoll(); return; }
+      loadHistory(state.lastId, true);
+    }, 5000);
+
+    sendBtn.addEventListener("click", function(){
+      var text = (textInput.value || "").trim();
+      var mode = state.mode;
+      var count = parseInt(countInput.value, 10);
+      if (mode !== "enemy" && !text) {
+        toast("❌ اول پیام رو بنویس", true); return;
+      }
+      if (mode === "enemy" && !state.replyTo) {
+        toast("❌ اول روی پیام دشمن بزن تا انتخاب بشه", true); return;
+      }
+      if (mode !== "chat" && (isNaN(count) || count < 5 || count > 1000)) {
+        toast(t("count_err"), true); return;
+      }
+      sendBtn.disabled = true;
+      showErr("");
+      var payload = {
+        group_id: group.id, text: text, mode: mode,
+        reply_to_id: state.replyTo ? Number(state.replyTo.id || 0) : 0
+      };
+      if (mode !== "chat") payload.count = count;
+      if (state.replyTo) {
+        payload.target_id = Number(state.replyTo.sender_id || 0);
+        payload.target_username = state.replyTo.sender_username || "";
+      }
+      runQueuedAction("anon_send", payload, function(err, data, text2){
+        sendBtn.disabled = false;
+        if (gen !== anonGen) return;
+        if (err) { showErr(err); return; }
+        if (data && (data.ok === false || data.error)) {
+          showErr(data.error || t("err_generic"));
+          return;
+        }
+        haptic("success");
+        textInput.value = "";
+        var sentReply = state.replyTo;
+        state.replyTo = null;
+        replyBar.style.display = "none";
+        if (mode === "chat") {
+          var sm = (data && data.message) || {};
+          appendMessage({
+            id: sm.id != null ? sm.id : ("local-" + Date.now()),
+            sender_id: sm.sender_id || 0,
+            sender_name: sm.sender_name || "اتکر اصلی",
+            sender_photo: sm.sender_photo || null,
+            text: text,
+            time: sm.time != null ? sm.time : Math.floor(Date.now() / 1000),
+            reply_to_id: sentReply ? sentReply.id : 0,
+            out: true
+          }, true);
+          scrollBottom();
+        } else {
+          toast("✅ " + (text2 || "شروع شد"));
+          setTimeout(function(){
+            if (gen === anonGen) loadHistory(state.lastId, true);
+          }, 1500);
+        }
+      });
+    });
+  }
+
+  /* Edit 33/55 — self-maker management (main owner only): add a
+     user by numeric ID OR @username (resolved server-side) +
+     subscription days. Edit 55 richer page: quick-pick chips
+     (۱/۷/۱۵/۳۰ روز) under the duration box, custom days, a note,
+     اشتراک جدید vs تمدید (extend adds to the remaining time), and
+     tapping a subscriber profile opens their FULL detail page
+     (every spec/option the main user sees, nothing hidden). */
+  function faNum(n){
+    return String(n).replace(/[0-9]/g, function(d){
+      return "۰۱۲۳۴۵۶۷۸۹".charAt(Number(d));
+    });
+  }
+  function subQuickChips(daysInput, initial){
+    var row = document.createElement("div");
+    row.className = "sub-quick";
+    [1, 7, 15, 30].forEach(function(d){
+      var chip = document.createElement("button");
+      chip.className = "sub-quick-chip" + (d === initial ? " sel" : "");
+      chip.setAttribute("data-days", String(d));
+      chip.textContent = faNum(d) + " روز";
+      chip.addEventListener("click", function(){
+        daysInput.value = String(d);
+        row.querySelectorAll(".sub-quick-chip").forEach(function(c){
+          c.classList.toggle("sel", c === chip);
+        });
+        haptic("light");
+      });
+      row.appendChild(chip);
+    });
+    daysInput.addEventListener("input", function(){
+      var v = parseInt(daysInput.value, 10);
+      row.querySelectorAll(".sub-quick-chip").forEach(function(c){
+        c.classList.toggle("sel",
+          parseInt(c.getAttribute("data-days"), 10) === v);
+      });
+    });
+    return row;
+  }
   function buildSelfMaker(host){
     var box = manageBox(t("selfmaker_title"));
+    box.id = "selfmakerBox";
     var idInput = mkInput(t("selfmaker_id_ph"), true);
+    idInput.id = "selfmakerTarget";
     box.appendChild(mkField(t("selfmaker_id"), idInput));
-    var daysInput = mkInput("1", true);
-    daysInput.type = "number"; daysInput.min = "1"; daysInput.max = "365"; daysInput.value = "1";
+    var daysInput = mkInput("7", true);
+    daysInput.type = "number"; daysInput.min = "1"; daysInput.max = "365";
+    daysInput.value = "7"; daysInput.id = "selfmakerDays";
     box.appendChild(mkField(t("selfmaker_days"), daysInput));
+    // Quick-picks right under the duration box (Edit 55).
+    box.appendChild(subQuickChips(daysInput, 7));
+    var mode = "new";
+    var modeRow = document.createElement("div");
+    modeRow.className = "choice-row";
+    modeRow.id = "selfmakerModeRow";
+    [["new", t("selfmaker_mode_new")],
+     ["extend", t("selfmaker_mode_extend")]].forEach(function(it){
+      var b = document.createElement("button");
+      b.className = "choice-btn " + (it[0] === mode ? "active" : "inactive");
+      b.setAttribute("data-sub-mode", it[0]);
+      b.textContent = it[1] + (it[0] === mode ? " ✓" : "");
+      b.addEventListener("click", function(){
+        mode = it[0];
+        modeRow.querySelectorAll(".choice-btn").forEach(function(x){
+          var on = x.getAttribute("data-sub-mode") === mode;
+          x.className = "choice-btn " + (on ? "active" : "inactive");
+          x.textContent = (on ? "" : "") +
+            (x.getAttribute("data-sub-mode") === "new"
+              ? t("selfmaker_mode_new") : t("selfmaker_mode_extend")) +
+            (on ? " ✓" : "");
+        });
+        haptic("light");
+      });
+      modeRow.appendChild(b);
+    });
+    box.appendChild(modeRow);
+    var noteInput = mkInput(t("selfmaker_note_ph"), false);
+    noteInput.id = "selfmakerNote";
+    box.appendChild(mkField(t("selfmaker_note"), noteInput));
     box.appendChild(submitBtn(t("selfmaker_add"), function(btn){
       var idv = (idInput.value || "").trim();
       var dv = parseInt(daysInput.value, 10);
-      if (!idv || isNaN(dv) || dv < 1 || dv > 365) { toast(t("write_first"), true); return; }
+      if (!idv || isNaN(dv) || dv < 1 || dv > 365) {
+        toast(t("write_first"), true); return;
+      }
       btn.disabled = true;
-      api("self_accounts_add", {user_id: idv, days: dv}).then(function(res){
+      api("self_accounts_add", {target: idv, days: dv, mode: mode,
+        note: (noteInput.value || "").trim()}).then(function(res){
         btn.disabled = false;
         if (res && res.ok) {
-          toast("✅ " + t("selfmaker_added")); haptic("success");
-          idInput.value = ""; daysInput.value = "1";
-          loadSelfAccounts(listHost);
+          toast("✅ " + (mode === "extend"
+            ? t("selfmaker_extended") : t("selfmaker_added")));
+          haptic("success");
+          idInput.value = ""; noteInput.value = "";
+          loadSelfAccounts(listHost, detailHost);
         } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
+    var detailHost = document.createElement("div");
+    detailHost.id = "subscriberDetailHost";
+    host.appendChild(detailHost);
     var listHost = document.createElement("div");
     host.appendChild(listHost);
-    loadSelfAccounts(listHost);
+    loadSelfAccounts(listHost, detailHost);
   }
-  function loadSelfAccounts(host){
+  function loadSelfAccounts(host, detailHost){
     host.innerHTML = "";
     var box = manageBox(t("selfmaker_list"));
     var empty = document.createElement("div");
@@ -2684,7 +3561,7 @@
     box.appendChild(empty);
     var refresh = submitBtn(t("self_refresh"), function(btn){
       btn.disabled = true;
-      loadSelfAccounts(host);
+      loadSelfAccounts(host, detailHost);
       btn.disabled = false;
     });
     box.appendChild(refresh);
@@ -2695,13 +3572,11 @@
       if (!accs.length) return;
       empty.style.display = "none";
       accs.forEach(function(a){
-        /* Edit 35 — a subscriber profile card: photo, display name,
-           @username, numeric ID, alive status and subscription days.
-           The photo comes from photo.php?user=<id> (the proxy now
-           allows selfbot_accounts too); avatarEl falls back to an
-           initial-letter avatar when there is no photo. */
+        /* Edit 35 — subscriber profile card; Edit 55 — tapping
+           the profile opens the full detail page. */
         var row = document.createElement("div");
-        row.className = "list-row";
+        row.className = "list-row sub-row-tap";
+        row.setAttribute("data-subscriber-id", String(a.user_id));
         var name = (a.first_name || "").trim();
         var uname = a.username ? "@" + a.username : "";
         row.appendChild(avatarEl(name || uname || "?", "photo.php?user=" + a.user_id));
@@ -2720,31 +3595,263 @@
         var exp = new Date(a.expires_at * 1000);
         var expTxt = exp.getFullYear() + "/" + (exp.getMonth() + 1) + "/" + exp.getDate();
         var leftSec = a.expires_at - Math.floor(Date.now() / 1000);
-        // Edit 37 — show what is LEFT, not the plan length:
-        // duration_days was the plan (e.g. 1), so a card kept
-        // saying "1 روز" even after the subscription had expired.
         var st = a.status === "active" && leftSec > 0
           ? (Math.ceil(leftSec / 86400) + " " + t("self_sub_left") + " • " + t("selfmaker_until") + " " + expTxt + " • " + (a.alive ? t("selfmaker_online") : t("selfmaker_offline")))
           : t("selfmaker_expired");
+        if (a.note) st += " • 📝 " + a.note;
         stLine.textContent = st;
         main.appendChild(stLine);
         row.appendChild(main);
         var del = document.createElement("button");
-        // lr-del, not btn-ghost: btn-ghost is width:100%, which
-        // squeezes .lr-main to zero in the flex row and hides the
-        // name/ID/status text (caught on the screenshot).
         del.className = "lr-del";
         del.textContent = t("selfmaker_del");
-        del.addEventListener("click", function(){
-          api("self_accounts_remove", {user_id: a.user_id}).then(function(r2){
-            if (r2 && r2.ok) { toast("✅ " + t("selfmaker_removed")); loadSelfAccounts(host); }
-            else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
-          }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+        del.addEventListener("click", function(ev){
+          ev.stopPropagation();
+          confirmDelete(t("confirm_delete"), function(){
+            api("self_accounts_remove", {user_id: a.user_id}).then(function(r2){
+              if (r2 && r2.ok) {
+                toast("✅ " + t("selfmaker_removed"));
+                if (detailHost) detailHost.innerHTML = "";
+                loadSelfAccounts(host, detailHost);
+              } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+          });
         });
         row.appendChild(del);
+        row.addEventListener("click", function(){
+          haptic("light");
+          openSubscriberDetail(a, host, detailHost);
+        });
         box.insertBefore(row, refresh);
       });
     }).catch(function(){});
+  }
+  var DETAIL_TOGGLE_LABELS = {
+    clock_on: "ساعت", font_clock_on: "فونت ساعت",
+    bio_clock_on: "ساعت بیو", font_bio_clock_on: "فونت ساعت بیو",
+    recent_on: "ریسنت", recent_group_on: "ریسنت گروه",
+    recent_channel_on: "ریسنت چنل", downloader_on: "دانلودر",
+    video_link_on: "تبدیل به لینک", helper_on: "هلپر",
+    self_enabled: "وضعیت سلف", pv_lock: "قفل پیوی",
+    pv_block: "پیوی بلاک", panel_specs: "مشخصات پنل",
+    panel_currency: "قیمت ارز پنل", panel_bio: "بیوگرافی پنل",
+    cur_usd: "دلار", cur_eur: "یورو", cur_usdt: "تتر", cur_coin: "سکه",
+    presence_online: "نمایش آنلاین", presence_offline: "نمایش آفلاین",
+    presence_typing: "درحال تایپ", presence_video: "ارسال ویدیو",
+    presence_game: "درحال بازی", msg_bold: "پیام بولد",
+    msg_copy: "پیام کپی شونده", msg_strike: "پیام خط خورده",
+    msg_edit: "ادیت پیام"
+  };
+  function detailRow(host, label, value){
+    var r = document.createElement("div");
+    r.className = "detail-row";
+    var s = document.createElement("span");
+    s.textContent = label;
+    var b = document.createElement("b");
+    b.textContent = value;
+    r.appendChild(s); r.appendChild(b);
+    host.appendChild(r);
+    return r;
+  }
+  function fmtDateTime(sec){
+    if (!sec) return "—";
+    var d = new Date(sec * 1000);
+    function p(n){ return (n < 10 ? "0" : "") + n; }
+    return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate() +
+      " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function openSubscriberDetail(a, listHost, detailHost){
+    if (!detailHost) return;
+    detailHost.innerHTML = "";
+    var box = manageBox(t("selfmaker_detail"));
+    box.id = "subscriberDetail";
+    var loading = document.createElement("div");
+    loading.className = "list-empty";
+    loading.textContent = t("opt_doing");
+    box.appendChild(loading);
+    detailHost.appendChild(box);
+    try { box.scrollIntoView({behavior: "smooth", block: "start"}); } catch (e) {}
+    api("self_accounts_detail", {user_id: a.user_id}).then(function(res){
+      box.innerHTML = "";
+      var h = document.createElement("h3");
+      h.textContent = t("selfmaker_detail");
+      box.appendChild(h);
+      if (!res || !res.ok || !res.account) {
+        var err = document.createElement("div");
+        err.className = "anon-err";
+        err.textContent = "❌ " + ((res && res.error) || t("err_generic"));
+        box.appendChild(err);
+        return;
+      }
+      var acc = res.account;
+      var opts = res.options || {};
+      var sum = res.summary || {};
+      var head = document.createElement("div");
+      head.className = "detail-head";
+      var uname = acc.username ? "@" + acc.username : "";
+      head.appendChild(avatarEl(acc.first_name || uname || "?",
+        "photo.php?user=" + acc.user_id));
+      var ht = document.createElement("div");
+      var hn = document.createElement("div");
+      hn.className = "detail-name";
+      hn.textContent = acc.first_name || uname || ("ID: " + acc.user_id);
+      var hs = document.createElement("div");
+      hs.className = "detail-sub";
+      hs.textContent = (uname ? uname + " • " : "") + "ID: " + acc.user_id;
+      ht.appendChild(hn); ht.appendChild(hs);
+      head.appendChild(ht);
+      box.appendChild(head);
+      var remainTxt = acc.expired
+        ? t("selfmaker_expired")
+        : (faNum(acc.remaining_days) + " روز مونده (" +
+           faNum(Math.floor(acc.remaining_seconds / 3600)) + " ساعت)");
+      detailRow(box, "اشتراک", remainTxt);
+      detailRow(box, "پایان اشتراک", fmtDateTime(acc.expires_at));
+      detailRow(box, "مدت اشتراک", faNum(acc.duration_days) + " روز");
+      detailRow(box, "شروع اشتراک", fmtDateTime(acc.created_at));
+      detailRow(box, "وضعیت اشتراک", acc.status || "—");
+      if (acc.note) detailRow(box, "یادداشت", acc.note);
+      detailRow(box, "سلف", acc.alive ? "روشن ✅" : "خاموش ⛔");
+      detailRow(box, "پروسس سلف", acc.process_up ? "بالاست" : "پایینه");
+      detailRow(box, "اتصال", acc.connected ? "متصل" : "قطع");
+      detailRow(box, "آخرین ضربان", fmtDateTime(acc.last_beat));
+      detailRow(box, "سشن", acc.session_present ? "داره" : "نداره");
+      detailRow(box, "وضعیت ورود", acc.login_state || "—");
+      detailRow(box, "فعال‌سازی", fmtDateTime(acc.activated_at));
+      detailRow(box, "هلپر", acc.helper
+        ? ("@" + (acc.helper.username || "?") + " • ID: " + acc.helper.bot_id)
+        : "ست نشده");
+      if (acc.helper) detailRow(box, "ست هلپر", fmtDateTime(acc.helper.set_at));
+      detailRow(box, "روش اسپم",
+        acc.spam_method === "helper" ? "اسپم با هلپر" : "اسپم با اکانت");
+      detailRow(box, "مقصد چک لست سین",
+        acc.lastseen_dest === "helper" ? "هلپر بات" : "سیو مسیج");
+      detailRow(box, "گوگل درایو", acc.gdrive && acc.gdrive.connected
+        ? ("متصل" + (acc.gdrive.email ? " • " + acc.gdrive.email : ""))
+        : "متصل نیست");
+      detailRow(box, "نقش", (acc.is_owner ? "مالک " : "") +
+        (acc.is_admin ? "مدیر" : "") || "کاربر");
+      detailRow(box, "دسترسی چت ناشناس", acc.anon_access ? "داره ✅" : "نداره");
+      var en = sum.enemies || {count: 0, names: []};
+      var mg = sum.managers || {count: 0, names: []};
+      detailRow(box, "دشمنان سلف", faNum(en.count || 0) +
+        ((en.names && en.names.length) ? " — " + en.names.join("، ") : ""));
+      detailRow(box, "مدیرهای سلف", faNum(mg.count || 0) +
+        ((mg.names && mg.names.length) ? " — " + mg.names.join("، ") : ""));
+      detailRow(box, "تایم‌دارها",
+        faNum((sum.timed && sum.timed.count) || 0));
+      detailRow(box, "پینگ", sum.ping && sum.ping.ms != null
+        ? (faNum(sum.ping.ms) + " میلی‌ثانیه") : "—");
+      var counts = opts.counts || {};
+      detailRow(box, "سکوت پیوی", faNum(counts.pv_muted || 0) + " نفر");
+      detailRow(box, "بن پیوی", faNum(counts.pv_banned || 0) + " نفر");
+      var fonts = opts.fonts || {};
+      detailRow(box, "فونت ساعت",
+        (fonts.clock && fonts.clock.length) ? fonts.clock.join("، ") : "پیش‌فرض");
+      detailRow(box, "فونت ساعت بیو",
+        (fonts.bio && fonts.bio.length) ? fonts.bio.join("، ") : "پیش‌فرض");
+      detailRow(box, "شمارش پیام", opts.counter && opts.counter.on
+        ? ("روشن • " + faNum(opts.counter.count || 0)) : "خاموش");
+      detailRow(box, "چک لست سین", opts.lastseen && opts.lastseen.on
+        ? ("روشن • @" + (opts.lastseen.username || "")) : "خاموش");
+      detailRow(box, "فیلتر کلمه", (opts.word_filter && opts.word_filter.length)
+        ? opts.word_filter.join("، ") : "—");
+      // EVERY toggle, shown exactly as کنترل تنظیمات shows them.
+      listHeading(box, "همه گزینه‌ها");
+      var grid = document.createElement("div");
+      grid.className = "perm-grid";
+      grid.id = "detailToggles";
+      var toggles = opts.toggles || {};
+      Object.keys(DETAIL_TOGGLE_LABELS).forEach(function(k){
+        var chip = document.createElement("span");
+        var on = !!toggles[k];
+        chip.className = "perm-chip " + (on ? "on" : "off");
+        chip.setAttribute("data-toggle-key", k);
+        chip.textContent = DETAIL_TOGGLE_LABELS[k] + " " + (on ? "✓" : "✗");
+        grid.appendChild(chip);
+      });
+      box.appendChild(grid);
+      // Extend / reset / remove — same actions as the main page.
+      listHeading(box, t("selfmaker_extend_btn"));
+      var extDays = mkInput("7", true);
+      extDays.type = "number"; extDays.min = "1"; extDays.max = "365";
+      extDays.value = "7"; extDays.id = "detailExtendDays";
+      box.appendChild(mkField(t("selfmaker_days"), extDays));
+      box.appendChild(subQuickChips(extDays, 7));
+      var actions = document.createElement("div");
+      actions.className = "detail-actions";
+      var extBtn = submitBtn(t("selfmaker_extend_btn"), function(btn){
+        var dv = parseInt(extDays.value, 10);
+        if (isNaN(dv) || dv < 1 || dv > 365) {
+          toast(t("write_first"), true); return;
+        }
+        btn.disabled = true;
+        api("self_accounts_add", {target: String(acc.user_id), days: dv,
+          mode: "extend"}).then(function(r2){
+          btn.disabled = false;
+          if (r2 && r2.ok) {
+            toast("✅ " + t("selfmaker_extended")); haptic("success");
+            loadSelfAccounts(listHost, detailHost);
+            openSubscriberDetail(a, listHost, detailHost);
+          } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+        }).catch(function(){
+          btn.disabled = false; toast("❌ " + t("err_conn"), true);
+        });
+      });
+      actions.appendChild(extBtn);
+      var resetBtn = document.createElement("button");
+      resetBtn.className = "detail-danger";
+      resetBtn.id = "detailResetBtn";
+      resetBtn.textContent = t("selfmaker_reset_btn");
+      resetBtn.addEventListener("click", function(){
+        confirmDelete("سلف این کاربر ریست بشه؟ دشمن‌ها، مدیرها، ریسنت و گزینه‌هاش پاک می‌شن.",
+          function(){
+            resetBtn.disabled = true;
+            api("self_accounts_reset", {user_id: acc.user_id}).then(function(r2){
+              resetBtn.disabled = false;
+              if (r2 && r2.ok) {
+                toast("✅ " + t("self_reset_done")); haptic("success");
+                openSubscriberDetail(a, listHost, detailHost);
+              } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+            }).catch(function(){
+              resetBtn.disabled = false; toast("❌ " + t("err_conn"), true);
+            });
+          });
+      });
+      actions.appendChild(resetBtn);
+      box.appendChild(actions);
+      var actions2 = document.createElement("div");
+      actions2.className = "detail-actions";
+      var delBtn = document.createElement("button");
+      delBtn.className = "detail-danger";
+      delBtn.id = "detailRemoveBtn";
+      delBtn.textContent = "حذف اشتراک";
+      delBtn.addEventListener("click", function(){
+        confirmDelete(t("confirm_delete"), function(){
+          api("self_accounts_remove", {user_id: acc.user_id}).then(function(r2){
+            if (r2 && r2.ok) {
+              toast("✅ " + t("selfmaker_removed")); haptic("success");
+              detailHost.innerHTML = "";
+              loadSelfAccounts(listHost, detailHost);
+            } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+          }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+        });
+      });
+      actions2.appendChild(delBtn);
+      var backBtn = submitBtn("› " + t("back"), function(){
+        detailHost.innerHTML = "";
+        haptic("light");
+      });
+      backBtn.id = "detailBackBtn";
+      actions2.appendChild(backBtn);
+      box.appendChild(actions2);
+    }).catch(function(){
+      box.innerHTML = "";
+      var err = document.createElement("div");
+      err.className = "anon-err";
+      err.textContent = "❌ " + t("err_conn");
+      box.appendChild(err);
+    });
   }
 
   /* Edit 27 — real self login: phone -> code -> 2FA password.
@@ -3432,6 +4539,9 @@
      ["soon_autoclicker", "اتو کلیکر"]],
     [["soon_ai", "هوش مصنوعی"],
      ["delaccount", "دیلیت اکانت"]],
+    // Edit 55 mirror: چت ناشناس (owner/granted only) + سرعت اتکر
+    // (main owner only) — renderOptMenu hides each without access.
+    [["anonchat", "چت ناشناس"], ["speed", "سرعت اتکر"]],
     [["guide", "راهنما"]]
   ];
   /* Page spec: desc, toggles [[key,label]], fonts (profile font
@@ -3616,6 +4726,12 @@
     delaccount: { title: "دیلیت اکانت", desc: "",
       custom: "delaccount",
       cmds: [["دیلیت اکانت", "حذف کامل اکانت تلگرام"]] },
+    anonchat: { title: "چت ناشناس",
+      desc: "گروه رو انتخاب کن و با ربات اصلی توش چت کن — پیام‌ها ناشناس می‌رن.",
+      custom: "anonchat" },
+    speed: { title: "سرعت اتکر",
+      desc: "سرعت ارسال اتکرها — پیش‌فرض، ارسال سریعتر، یا تعداد پیام دلخواه هر اتکر.",
+      custom: "speed" },
     guide: { title: "راهنما", desc: "دستورات سلف — بزن تا کپی بشه.",
       cmds: [["پنل", "پنل سلف"], ["راهنما", "راهنمای دستورات"], ["پینگ", "پینگ سلف"],
         ["نصب اتکرها", "ادمین کردن اتکرها"], ["ساعت روشن", "ساعت کنار اسم"],
@@ -3903,9 +5019,15 @@
     var host = $("selfControlsBoxes");
     host.innerHTML = "";
     OPT_MENU.forEach(function(row){
+      var visible = row.filter(function(it){
+        if (it[0] === "anonchat") return anonAccess;
+        if (it[0] === "speed") return myRole === "main_owner";
+        return true;
+      });
+      if (!visible.length) return;
       var r = document.createElement("div");
       r.className = "opt-row";
-      row.forEach(function(it){
+      visible.forEach(function(it){
         var b = document.createElement("button");
         b.className = "opt-btn"; // Edit 54: all options purple neon
         b.setAttribute("data-page", it[0]);
@@ -4356,6 +5478,20 @@
           host.appendChild(b);
         });
       }
+    } else if (page.custom === "anonchat") {
+      var openAnon = document.createElement("button");
+      openAnon.className = "opt-run";
+      openAnon.id = "optOpenAnon";
+      openAnon.textContent = "باز کردن چت ناشناس";
+      openAnon.addEventListener("click", function(){
+        var sec = SECTIONS.filter(function(x){
+          return x.id === "anonchat";
+        })[0];
+        if (sec) openSection(sec);
+      });
+      host.appendChild(openAnon);
+    } else if (page.custom === "speed") {
+      buildSpeedBox(host);
     } else if (page.custom === "cleanup") {
       var scan = document.createElement("button");
       scan.className = "opt-run";
@@ -5364,6 +6500,7 @@
         if (res && res.ok) {
           myRole = res.role || "user";
           selfAllowed = !!res.self_allowed; // Edit 33
+          anonAccess = !!res.anon_chat; // Edit 55
           // Edit 48 — no denial screen anymore: a plain user
           // (no subscription) sees the main page with its locked
           // cards, exactly as before Edit 47.
