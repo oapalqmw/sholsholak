@@ -37,7 +37,11 @@ Without them the mini app login asks for them first.
 """
 
 import asyncio
+import base64
 import datetime
+import hashlib
+import hmac
+import mimetypes
 import html
 import json
 import os
@@ -91,6 +95,7 @@ from util import (  # noqa: E402
     FUN_BEST,
     FUN_COMMANDS,
     FUN_EMOJIS,
+    format_duration_fa,
     format_file_size,
     GROUP_GUARD_COMMANDS,
     GROUP_GUARD_KEYS,
@@ -111,6 +116,8 @@ from util import (  # noqa: E402
     parse_currency_feed,
     parse_currency_selection,
     parse_delete_helper_command,
+    parse_duration_seconds,
+    parse_edit54_command,
     parse_download_command,
     parse_downloader_command,
     parse_enemy_command,
@@ -165,12 +172,17 @@ from telethon.errors import (  # noqa: E402
 from telethon.sessions import StringSession  # noqa: E402
 from telethon.tl.functions import PingRequest  # noqa: E402
 from telethon.tl.functions.account import (  # noqa: E402
+    DeleteAccountRequest,
+    GetPasswordRequest,
     GetPrivacyRequest,
     SetPrivacyRequest,
     UpdateProfileRequest,
     UpdateStatusRequest,
 )
-from telethon.tl.functions.contacts import BlockRequest  # noqa: E402
+from telethon.tl.functions.contacts import (  # noqa: E402
+    BlockRequest,
+    UnblockRequest,
+)
 from telethon.tl.functions.channels import (  # noqa: E402
     EditAdminRequest,
     EditBannedRequest,
@@ -190,11 +202,14 @@ from telethon.tl.types import (  # noqa: E402
     DocumentAttributeAnimated,
     DocumentAttributeSticker,
     InputPrivacyKeyStatusTimestamp,
+    InputChannel,
     InputPrivacyValueAllowAll,
+    InputPrivacyValueAllowChatParticipants,
     InputPrivacyValueAllowContacts,
     InputPrivacyValueAllowPremium,
     InputPrivacyValueAllowUsers,
     InputPrivacyValueDisallowAll,
+    InputPrivacyValueDisallowChatParticipants,
     InputPrivacyValueDisallowContacts,
     InputPrivacyValueDisallowUsers,
     InputUser,
@@ -642,6 +657,22 @@ def msg_edit_is_on(path=None):
     return get_state("msg_edit", "1", path) == "1"
 
 
+def spam_method(path=None):
+    """Edit 54 — انتخاب روش اسپم: 'account' (default) | 'helper'.
+    Helper mode applies ONLY to normal (5-by-5) spam; fast spam
+    and media spam always go through the account."""
+    return "helper" if get_state("spam_method", "account",
+                                  path) == "helper" else "account"
+
+
+def lastseen_dest(path=None):
+    """Edit 54 — چک لست سین destination: 'saved' (default,
+    Saved Messages) | 'helper' (the helper bot's PV — the one
+    place helper-PV delivery is wanted)."""
+    return "helper" if get_state("lastseen_dest", "saved",
+                                  path) == "helper" else "saved"
+
+
 def panel_currencies(path=None):
     """Edit 53 — the ticked قیمت ارز currencies for the photo
     panel box (دلار/یورو/تتر/سکه), Ali's order. [] = no box."""
@@ -736,14 +767,77 @@ def _pv_user_set_save(key, ids, path=None):
     set_state(key, json.dumps(sorted(int(x) for x in ids)), path=path)
 
 
+def _pv_expiry_map(key, path=None):
+    """{uid: expires_at} for timed PV mute/ban (Edit 54);
+    0/absent = دائمی. Aged Edit 53 state has only the id list,
+    which means forever — preserved exactly."""
+    try:
+        data = json.loads(get_state(key, "", path) or "{}")
+        return {int(k): int(v or 0) for k, v in data.items()
+                if int(k) > 0}
+    except Exception:
+        return {}
+
+
+def _pv_expiry_save(key, mapping, path=None):
+    set_state(key, json.dumps(
+        {str(int(k)): int(v or 0) for k, v in mapping.items()
+         if int(k) > 0}), path=path)
+
+
+def _pv_active_users(list_key, exp_key, path=None, now=None):
+    now = int(time.time()) if now is None else int(now)
+    ids = _pv_user_set(list_key, path)
+    exp = _pv_expiry_map(exp_key, path)
+    return {uid for uid in ids
+            if not exp.get(uid) or exp[uid] > now}
+
+
 def pv_muted_users(path=None):
-    """سکوت پیوی: users whose PV messages auto-delete silently."""
-    return _pv_user_set("pv_muted", path)
+    """سکوت پیوی: users whose PV messages auto-delete silently
+    (timed mutes drop out at expiry, Edit 54)."""
+    return _pv_active_users("pv_muted", "pv_muted_exp", path)
 
 
 def pv_banned_users(path=None):
-    """بن پیوی: users blocked via the self (kept for the panel)."""
-    return _pv_user_set("pv_banned", path)
+    """بن پیوی: users blocked via the self (kept for the panel;
+    timed bans drop out at expiry and auto-unblock)."""
+    return _pv_active_users("pv_banned", "pv_banned_exp", path)
+
+
+def touch_panel_instance(token, chat_id, msg_id, inline_id,
+                         path=None):
+    """Edit 54 — panel idle auto-close: refresh the tapped
+    panel instance's last-activity ts. Token first, then the
+    instance matching chat/message, then the newest instance
+    (inline callbacks carry no chat/message ids)."""
+    try:
+        data = json.loads(
+            get_state("panel_instances", "", path) or "{}")
+        if not isinstance(data, dict) or not data:
+            return False
+        now = int(time.time())
+        target = None
+        if token and isinstance(data.get(token), dict):
+            target = token
+        elif chat_id and msg_id:
+            for tok, inst in data.items():
+                if int((inst or {}).get("chat_id") or 0) == \
+                        int(chat_id) and int(
+                        (inst or {}).get("message_id") or 0) == \
+                        int(msg_id):
+                    target = tok
+                    break
+        if target is None:
+            target = max(data.items(),
+                         key=lambda kv: (kv[1] or {}).get(
+                             "ts", 0))[0]
+        data[target]["ts"] = now
+        data[target]["last_tap"] = now
+        set_state("panel_instances", json.dumps(data), path=path)
+        return True
+    except Exception:
+        return False
 
 
 def pv_lock_notified_users(path=None):
@@ -833,6 +927,7 @@ def counter_state_save(counter, path=None):
         "via_helper": bool(counter.get("via_helper")),
         "inline_message_id": str(
             counter.get("inline_message_id") or ""),
+        "reg": str(counter.get("reg") or ""),
     }), path=path)
 
 
@@ -861,6 +956,7 @@ def counter_state_load(path=None):
         "msg_id": int(data.get("msg_id") or 0),
         "via_helper": bool(data.get("via_helper")),
         "inline_message_id": str(data.get("inline_message_id") or ""),
+        "reg": str(data.get("reg") or ""),
     }
 
 
@@ -913,7 +1009,7 @@ def reset_all_user_data(uid, path=None, main_path=None):
     for table in ("self_helper", "helper_panel_state",
                   "helper_actions", "selfbot_state", "selfbot_enemies",
                   "selfbot_managers", "selfbot_recent", "self_accounts",
-                  "self_lease"):
+                  "self_lease", "gdrive_tokens"):
         try:
             with db(db_path) as c:
                 if table in ("self_helper", "helper_panel_state",
@@ -1863,21 +1959,11 @@ def panel_running_keyboard():
 
 
 def _ttt_keyboard(game, token):
-    """دوز board: 9 UNSTYLED glass buttons (Ali's spec), 3x3.
-    Edit 53 — callback data carries the game TOKEN (the board is
-    an inline message now; its chat/msg ids are not known when
-    the keyboard is built and an inline callback carries none)."""
-    labels = game.board_labels()
-    rows = []
-    for r in range(3):
-        row = []
-        for c in range(3):
-            i = r * 3 + c
-            row.append({
-                "text": labels[i],
-                "callback_data": "hg:move:%s:%d" % (token, i)})
-        rows.append(row)
-    return rows
+    """دوز board keyboard — Edit 54: games52 is the single
+    source of truth (styled ❌/⭕ cells, blank empties, بازگشت
+    row, inert hg:noop cells once finished/cancelled)."""
+    import games52
+    return games52.ttt_keyboard(game, token)
 
 
 def _cleanup_result_page(scan):
@@ -3387,12 +3473,22 @@ def _try_shorts_candidates(cands, out_path, urlopen=None):
         ok, reason = _download_video_file(cand["url"], out_path,
                                           urlopen=urlopen, total_size=total)
         if ok:
-            return (True, None)
+            # Edit 54 — never send a silent video: a video-only
+            # DASH stream gets its separate audio muxed in, or
+            # the quality is rejected and the next is tried.
+            if ensure_audio_track(
+                    out_path, cand.get("_audio") or [],
+                    urlopen=urlopen):
+                return (True, None)
+            log("gfwdev shorts: candidate %s has no audio track, "
+                "rejecting the quality" % cand.get("quality"))
+            reason = "no_audio"
         log("gfwdev shorts: candidate %s failed (%s), trying the next"
             % (cand.get("quality"), reason))
         if reason == "forbidden":
             saw_forbidden = True
-    return (False, "forbidden" if saw_forbidden else "video_download_failed")
+    return (False, "forbidden" if saw_forbidden
+            else "video_download_failed")
 
 
 def _gfw_api_error_code(msg, http_status=None):
@@ -3524,8 +3620,18 @@ def _gfwdev_shorts_info(url, quality="best", urlopen=None):
     data = (payload or {}).get("data") or {}
     title = data.get("title") or None
     thumb = data.get("thumbnail") or None
-    cands = _rank_shorts_videos(
-        ((data.get("downloads") or {}).get("video") or []))
+    audios = _gfwdev_audio_candidates(data)
+    cands = []
+    for cand in _rank_shorts_videos(
+            ((data.get("downloads") or {}).get("video") or [])):
+        # Edit 54 codec validation: an explicitly video-only
+        # entry with no separate audio stream can only produce
+        # a silent file — reject that quality up front.
+        if _codec_has_audio(cand) is False and not audios:
+            continue
+        cand = dict(cand)
+        cand["_audio"] = audios
+        cands.append(cand)
     if not cands:
         log("gfwdev shorts: no mp4 in the API answer")
         return (False, title, thumb, [], "no_mp4")
@@ -4166,6 +4272,17 @@ def ensure_selfbot_schema(path=None):
         ensure_recent_table(path)
         ensure_self_lists(path)
         ensure_helper_table(path)
+        # Edit 54 — گوگل درایو OAuth refresh token (server-side
+        # only, keyed by uid; encrypted at rest when
+        # GDRIVE_ENCRYPTION_KEY is set — see gdrive_store_token).
+        # DDL byte-identical in functions.php ensureSelfbotSchema,
+        # selfBackupTableDDL and setup_database.php.
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS gdrive_tokens"
+            "(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', "
+            "email TEXT DEFAULT '', folder_id TEXT DEFAULT '', "
+            "updated_at INTEGER DEFAULT 0)"
+        )
         # Edit 42 — the helper panel state + actions (the DDL is
         # identical in functions.php ensureSelfbotSchema and
         # setup_database.php; they live in the SELF's own DB).
@@ -4472,45 +4589,73 @@ def video_link_bar(pct):
     return "█" * filled + "░" * (10 - filled)
 
 
-def fetch_currency_data(now=None, urlopen=None):
-    """Edit 53 — structured currency prices (تومان) from tgju's
-    public ajax feed, cached 10 minutes in state:
-    {key: {'price': int, 'change': int, 'dir': str}} for
-    usd/eur/usdt/coin/gold. {} on failure — never invented.
-    Prices in the feed are RIAL; parse_currency_feed converts
-    (Edit 52 printed rial as تومان, 10x too big)."""
-    now = int(time.time()) if now is None else int(now)
+def _currency_cache_read():
     try:
         cached = json.loads(get_state("currency_cache", "") or "{}")
-        if cached.get("data") and now - int(cached.get("ts") or 0) < 600:
-            return cached["data"]
+        if cached.get("data"):
+            return cached["data"], int(cached.get("ts") or 0)
     except Exception:
         pass
+    return {}, 0
+
+
+def fetch_currency_data(now=None, urlopen=None, live=False,
+                        timeout=6):
+    """Structured currency prices (تومان) from tgju's public
+    ajax feed: {key: {'price','change','dir'}}.
+
+    Edit 54 — نرخ ارز must be REAL-TIME: with live=True the feed
+    is fetched on EVERY call (short timeout); the 10-minute
+    cache is ONLY a failure fallback (its timestamp is returned
+    by fetch_currency_data_meta so the caller can say honestly
+    how old the numbers are). live=False (the photo panel)
+    keeps the cache-first behaviour so پنل never blocks on the
+    feed. {} on failure with no cache — never invented."""
+    data, _ts, _stale = fetch_currency_data_meta(
+        now=now, urlopen=urlopen, live=live, timeout=timeout)
+    return data
+
+
+def fetch_currency_data_meta(now=None, urlopen=None, live=False,
+                             timeout=6):
+    """(data, fetched_ts, stale): stale=True when the numbers
+    come from the cache because the live fetch failed (or
+    live=False and the cache was fresh enough)."""
+    now = int(time.time()) if now is None else int(now)
+    cached, cached_ts = _currency_cache_read()
+    if not live and cached and now - cached_ts < 600:
+        return cached, cached_ts, False
     opener = urlopen or urllib.request.urlopen
     try:
         req = urllib.request.Request(
             "https://call1.tgju.org/ajax.json",
             headers={"User-Agent": "Mozilla/5.0"})
-        with opener(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-        parsed = parse_currency_feed(data.get("current") or {})
+        with opener(req, timeout=timeout) as resp:
+            payload = json.loads(
+                resp.read().decode("utf-8", "replace"))
+        parsed = parse_currency_feed(payload.get("current") or {})
         if not parsed:
             raise ValueError("no prices in feed")
         set_state("currency_cache",
                   json.dumps({"ts": now, "data": parsed},
                              ensure_ascii=False))
-        return parsed
+        return parsed, now, False
     except Exception as e:
         log("currency fetch failed:", e)
-        return {}
+        if cached:
+            return cached, cached_ts, True
+        return {}, 0, True
 
 
 def fetch_currency_text(now=None, urlopen=None):
-    """نرخ ارز: دلار/یورو/تتر/طلای ۱۸/سکه in تومان with comma
-    separators (285,200 — Ali's exact format, no ریال, no extra
-    zeros). A fetch failure says so instead of inventing."""
+    """نرخ ارز: دلار/یورو/تتر/طلای ۱۸/سکه in تومان, fetched
+    LIVE on every request (Edit 54 — no 10-minute stale cache).
+    When the live fetch fails the last cached numbers are shown
+    WITH their honest timestamp; with no cache at all it says
+    so instead of inventing."""
     now = int(time.time()) if now is None else int(now)
-    data = fetch_currency_data(now=now, urlopen=urlopen)
+    data, fetched_ts, stale = fetch_currency_data_meta(
+        now=now, urlopen=urlopen, live=True)
     rows = [
         ("💵 دلار", "usd"),
         ("💶 یورو", "eur"),
@@ -4528,18 +4673,18 @@ def fetch_currency_text(now=None, urlopen=None):
         return ("<b>💱 نرخ ارز:</b>\n\n"
                 "الان نتونستم نرخ‌ها رو بگیرم — چند دقیقه دیگه دوباره تلاش کن.")
     lines.append("")
-    lines.append("🕐 " + tehran_stamp(now))
+    if stale and fetched_ts:
+        lines.append("⚠️ نرخ زنده نیومد — آخرین نرخ ذخیره‌شده:")
+        lines.append("🕐 " + tehran_stamp(fetched_ts))
+    else:
+        lines.append("🕐 " + tehran_stamp(now))
     return "\n".join(lines)
 
 
 def _duration_fa(seconds):
-    """Seconds as a short Persian duration («۱۰ دقیقه»)."""
-    seconds = int(seconds or 0)
-    for unit, name in ((7 * 86400, "هفته"), (86400, "روز"),
-                       (3600, "ساعت"), (60, "دقیقه")):
-        if seconds >= unit and seconds % unit == 0:
-            return "%d %s" % (seconds // unit, name)
-    return "%d ثانیه" % seconds
+    """Seconds as a Persian duration with the day equivalent
+    (Edit 54: 86400 -> '1 روز (24 ساعت)')."""
+    return format_duration_fa(seconds)
 
 
 def _message_links(msg):
@@ -4638,63 +4783,846 @@ def _log_url(url):
 
 
 def download_media_link(url, out_path):
-    """Download an Instagram/TikTok/YouTube-Shorts video with yt-dlp.
-    For TikTok, when yt-dlp fails (datacenter IP blocked/throttled),
-    fall back to the tikwm API. Returns True when a non-empty file
-    was produced. (Module-level so tests can monkeypatch it; the real
-    call is a subprocess with a timeout.)
+    """Download an Instagram/TikTok/YouTube video with yt-dlp.
+    For TikTok, when yt-dlp fails (datacenter IP blocked/
+    throttled), fall back to the tikwm API. Returns True when a
+    non-empty file was produced.
 
-    Edit 37 — YouTube often serves VP9/WebM, so without a forced
-    output format yt-dlp merges to out_path.webm while this function
-    only checks out_path (.mp4) — a successful download looked like
-    a failure. --merge-output-format mp4 --remux-video mp4 forces a
-    real .mp4, and if the file still lands under another extension
-    it is renamed to out_path as a safety net.
-    Edit 40 — yt-dlp's stderr is logged from the START (first 500
-    chars), not the tail: the old [-200:] only kept the cookies
-    hint at the end and hid the actual error line. Also a direct
-    googlevideo URL (a direct file URL, no YouTube page fetch) is
-    handled by the same call — the generic extractor downloads it
-    as-is (verified mechanically).
-    Edit 41 — when curl-cffi is installed (the Dockerfile installs
-    it), yt-dlp impersonates Chrome (--impersonate chrome, the
-    downloader bot's structure): a real browser TLS fingerprint
-    instead of a plain Python one. Without curl-cffi the flag is
-    skipped (yt-dlp would error out on it)."""
-    try:
-        argv = [
-            "yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
-            "--no-playlist", "--merge-output-format", "mp4",
-            "--remux-video", "mp4",
+    Edit 54 AUDIO FIX: the old selector could pick a video-only
+    DASH stream and the file played SILENT. YouTube now uses
+    bv[height<=720][vcodec^=avc]+ba[acodec^=mp4a]/bv+ba/b
+    (Shorts: width<=720), merge_output_format mp4 (ffmpeg in
+    the Dockerfile), and the result is ffprobe-checked for an
+    audio stream; a silent result retries with the progressive
+    format, and a still-silent file is rejected. Direct
+    googlevideo/other URLs keep the generic selector but get
+    the same audio assertion for YouTube-origin files."""
+    low = str(url or "").lower()
+    is_yt = ("youtube.com" in low or "youtu.be" in low
+             or "googlevideo.com" in low)
+    if is_shorts_url(url):
+        selectors = [
+            "bv[width<=720][vcodec^=avc]+ba[acodec^=mp4a]/"
+            "bv[width<=720]+ba/b[width<=720]/b",
+            "b[width<=720]/b",
         ]
-        if _HAS_CURL_CFFI:
-            argv += ["--impersonate", "chrome"]
-        argv += ["-o", out_path, "--", url]
-        r = subprocess.run(
-            argv,
-            capture_output=True, text=True, timeout=90,
-        )
-        if r.returncode == 0:
-            if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-                return True
-            # The merge/remux still landed under another extension
-            # (e.g. out_path.webm) — adopt it as the output.
-            for cand in (out_path + ".webm", out_path + ".mkv",
-                         out_path + ".mov"):
-                if cand != out_path and os.path.exists(cand) and os.path.getsize(cand) > 0:
-                    try:
-                        os.replace(cand, out_path)
-                        return True
-                    except OSError as e:
-                        log("yt-dlp rename failed:", e)
-            log("yt-dlp download failed for %s: %s" % (_log_url(url), (r.stderr or "")[:500]))
-        else:
-            log("yt-dlp download failed for %s: %s" % (_log_url(url), (r.stderr or "")[:500]))
-    except Exception as e:
-        log("yt-dlp download failed:", e)
+    elif is_yt:
+        selectors = [
+            "bv[height<=720][vcodec^=avc]+ba[acodec^=mp4a]/"
+            "bv[height<=720]+ba/b[height<=720]/b",
+            "b[height<=720]/b",
+        ]
+    else:
+        selectors = ["bv*[height<=720]+ba/b[height<=720]/b"]
+    for selector in selectors:
+        try:
+            argv = [
+                "yt-dlp", "-f", selector,
+                "--no-playlist", "--merge-output-format", "mp4",
+                "--remux-video", "mp4",
+            ]
+            if _HAS_CURL_CFFI:
+                argv += ["--impersonate", "chrome"]
+            argv += ["-o", out_path, "--", url]
+            r = subprocess.run(
+                argv, capture_output=True, text=True, timeout=90)
+            if r.returncode == 0:
+                if not (os.path.exists(out_path)
+                        and os.path.getsize(out_path) > 0):
+                    for cand in (out_path + ".webm",
+                                 out_path + ".mkv",
+                                 out_path + ".mov"):
+                        if cand != out_path \
+                                and os.path.exists(cand) \
+                                and os.path.getsize(cand) > 0:
+                            try:
+                                os.replace(cand, out_path)
+                            except OSError as e:
+                                log("yt-dlp rename failed:", e)
+                            break
+                if os.path.exists(out_path) \
+                        and os.path.getsize(out_path) > 0:
+                    if is_yt and ffprobe_has_audio(
+                            out_path) is False:
+                        log("yt-dlp: silent (video-only) file "
+                            "from %s — retrying progressive"
+                            % _log_url(url))
+                        try:
+                            os.remove(out_path)
+                        except OSError:
+                            pass
+                        continue
+                    return True
+            log("yt-dlp download failed for %s: %s"
+                % (_log_url(url), (r.stderr or "")[:500]))
+        except Exception as e:
+            log("yt-dlp download failed:", e)
     if _is_tiktok_url(url):
         return _download_tiktok_via_tikwm(url, out_path)
     return False
+
+
+# ---- Edit 54: گوگل درایو (OAuth2, drive.file scope) ----
+# No Google password is ever asked: the user consents on
+# Google's own page; the server keeps ONLY a refresh token
+# (gdrive_tokens table, keyed by uid, encrypted at rest when
+# GDRIVE_ENCRYPTION_KEY is set). Env (Railway variables, never
+# in code/chat): GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET.
+# The callback lives in router.php (/oauth/google/callback);
+# the auth URL is built here and handed to the mini app /
+# typed command. تبدیل به لینک uploads to Drive when connected.
+GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+GDRIVE_FOLDER_NAME = "Teror"
+GDRIVE_SETUP_TEXT = (
+    "<b>☁️ گوگل درایو هنوز تنظیم نشده</b>\n\n"
+    "برای فعال‌سازیش این کارا رو توی Railway و Google Cloud بکن:\n"
+    "۱. توی console.cloud.google.com یه پروژه بساز و Google Drive API رو فعال کن.\n"
+    "۲. OAuth consent screen رو External بذار و Publish کن (In production) — وگرنه رفرش‌توکن‌ها بعد از ۷ روز می‌میرن.\n"
+    "۳. یه OAuth client از نوع Web application بساز؛ Authorized redirect URI رو دقیقاً این بذار:\n"
+    "<code>%s/oauth/google/callback</code>\n"
+    "۴. توی Railway این دو متغیر رو ست کن: <code>GOOGLE_CLIENT_ID</code> و <code>GOOGLE_CLIENT_SECRET</code>\n"
+    "۵. بعد دوباره «اتصال گوگل درایو» رو بزن."
+)
+
+
+def gdrive_env():
+    return (os.environ.get("GOOGLE_CLIENT_ID", "") or "",
+            os.environ.get("GOOGLE_CLIENT_SECRET", "") or "")
+
+
+def gdrive_redirect_uri():
+    domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+              or "").strip().rstrip("/")
+    if domain and not domain.startswith("http"):
+        domain = "https://" + domain
+    return (domain + "/oauth/google/callback") if domain else ""
+
+
+def _gdrive_signing_key():
+    # State nonces are HMAC-signed with the client secret (or a
+    # dedicated key when set) — the callback (router.php) uses
+    # the SAME derivation. Never logged.
+    raw = (os.environ.get("GDRIVE_STATE_KEY", "")
+           or os.environ.get("GOOGLE_CLIENT_SECRET", "") or "")
+    return hashlib.sha256(("teror-gdrive-state:" + raw)
+                          .encode("utf-8")).digest()
+
+
+def gdrive_make_state(uid, now=None):
+    """Signed, expiring OAuth state bound to uid:
+    '<uid>.<exp>.<nonce>.<hmac-hex>'."""
+    now = int(time.time()) if now is None else int(now)
+    nonce = secrets.token_hex(8)
+    body = "%d.%d.%s" % (int(uid), now + 900, nonce)
+    sig = hmac.new(_gdrive_signing_key(), body.encode("utf-8"),
+                   hashlib.sha256).hexdigest()
+    return body + "." + sig
+
+
+def gdrive_verify_state(state, now=None):
+    """The uid a state token was minted for, or 0 when the
+    signature/expiry does not check out."""
+    now = int(time.time()) if now is None else int(now)
+    try:
+        uid_s, exp_s, _nonce, sig = str(state or "").split(".")
+        body = "%s.%s.%s" % (uid_s, exp_s, _nonce)
+        want = hmac.new(_gdrive_signing_key(),
+                        body.encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, sig):
+            return 0
+        if int(exp_s) < now:
+            return 0
+        return int(uid_s)
+    except Exception:
+        return 0
+
+
+def gdrive_auth_url(uid):
+    """The Google consent URL, or '' when the env vars / public
+    domain are missing (caller shows GDRIVE_SETUP_TEXT)."""
+    client_id, _secret = gdrive_env()
+    redirect = gdrive_redirect_uri()
+    if not client_id or not redirect:
+        return ""
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect,
+        "response_type": "code",
+        "scope": GDRIVE_SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": gdrive_make_state(uid),
+    }
+    return ("https://accounts.google.com/o/oauth2/v2/auth?"
+            + urllib.parse.urlencode(params))
+
+
+def _gdrive_cipher_key():
+    raw = os.environ.get("GDRIVE_ENCRYPTION_KEY", "") or ""
+    if not raw:
+        return None
+    return hashlib.sha256(("teror-gdrive-token:" + raw)
+                          .encode("utf-8")).digest()
+
+
+def gdrive_encrypt_token(plain):
+    """Encrypt a refresh token for storage. With
+    GDRIVE_ENCRYPTION_KEY set: AES-256-CTR + HMAC-SHA256
+    (encrypt-then-MAC, random IV) via pyaes (Telethon's dep);
+    the PHP callback writes the identical format with openssl.
+    Without the key the token is stored as-is (prefix 'plain:')
+    — it still never leaves the server / logs, but setting the
+    key is strongly recommended (reported to Ali)."""
+    plain = str(plain or "")
+    key = _gdrive_cipher_key()
+    if key is None or not plain:
+        return "plain:" + plain
+    try:
+        import pyaes
+    except ImportError:
+        log("gdrive: pyaes missing, token stored unencrypted")
+        return "plain:" + plain
+    iv = os.urandom(16)
+    counter = pyaes.Counter(
+        initial_value=int.from_bytes(iv, "big"))
+    ct = pyaes.AESModeOfOperationCTR(
+        key, counter=counter).encrypt(plain.encode("utf-8"))
+    mac = hmac.new(key, iv + ct, hashlib.sha256).digest()
+    return "v1:%s:%s:%s" % (
+        base64.b64encode(iv).decode(),
+        base64.b64encode(ct).decode(),
+        base64.b64encode(mac).decode())
+
+
+def gdrive_decrypt_token(stored):
+    stored = str(stored or "")
+    if stored.startswith("plain:"):
+        return stored[len("plain:"):]
+    if not stored.startswith("v1:"):
+        return stored  # legacy/raw value
+    key = _gdrive_cipher_key()
+    if key is None:
+        log("gdrive: token encrypted but GDRIVE_ENCRYPTION_KEY "
+            "is not set — cannot use it")
+        return ""
+    try:
+        _v, iv_b64, ct_b64, mac_b64 = stored.split(":")
+        iv = base64.b64decode(iv_b64)
+        ct = base64.b64decode(ct_b64)
+        mac = base64.b64decode(mac_b64)
+        want = hmac.new(key, iv + ct, hashlib.sha256).digest()
+        if not hmac.compare_digest(want, mac):
+            log("gdrive: token MAC mismatch — refusing")
+            return ""
+        import pyaes
+        counter = pyaes.Counter(
+            initial_value=int.from_bytes(iv, "big"))
+        return pyaes.AESModeOfOperationCTR(
+            key, counter=counter).decrypt(ct).decode("utf-8")
+    except Exception as e:
+        log("gdrive: token decrypt failed:", e.__class__.__name__)
+        return ""
+
+
+def ensure_gdrive_table(path=None):
+    with db(path) as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS gdrive_tokens"
+            "(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', "
+            "email TEXT DEFAULT '', folder_id TEXT DEFAULT '', "
+            "updated_at INTEGER DEFAULT 0)"
+        )
+
+
+def gdrive_store_token(uid, refresh_token, email="",
+                       folder_id="", path=None):
+    ensure_gdrive_table(path)
+    with db(path) as c:
+        c.execute(
+            "INSERT INTO gdrive_tokens (user_id, refresh_token, "
+            "email, folder_id, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET "
+            "refresh_token = excluded.refresh_token, "
+            "email = excluded.email, "
+            "folder_id = excluded.folder_id, "
+            "updated_at = excluded.updated_at",
+            (int(uid), gdrive_encrypt_token(refresh_token),
+             email or "", folder_id or "", int(time.time())),
+        )
+    set_state("gdrive_connected", "1", path=path)
+    set_state("gdrive_email", email or "", path=path)
+
+
+def gdrive_row(uid, path=None):
+    try:
+        ensure_gdrive_table(path)
+        with db(path) as c:
+            r = c.execute(
+                "SELECT * FROM gdrive_tokens WHERE user_id = ?",
+                (int(uid),)).fetchone()
+            return dict(r) if r else None
+    except Exception:
+        return None
+
+
+def gdrive_connected(uid, path=None):
+    row = gdrive_row(uid, path)
+    return bool(row and gdrive_decrypt_token(
+        row.get("refresh_token") or ""))
+
+
+def gdrive_clear(uid, path=None):
+    try:
+        ensure_gdrive_table(path)
+        with db(path) as c:
+            c.execute("DELETE FROM gdrive_tokens WHERE user_id = ?",
+                      (int(uid),))
+    except Exception:
+        pass
+    set_state("gdrive_connected", "0", path=path)
+    set_state("gdrive_email", "", path=path)
+
+
+def _http_json(url, data=None, headers=None, method=None,
+               timeout=30, urlopen=None):
+    """Small JSON HTTP helper (form data when data is a dict of
+    scalars, JSON when headers say so). Returns (status, dict).
+    Injectable urlopen for tests; never logs bodies (tokens)."""
+    opener = urlopen or urllib.request.urlopen
+    body = None
+    hdrs = dict(headers or {})
+    if data is not None:
+        if hdrs.get("Content-Type", "").startswith(
+                "application/json"):
+            body = json.dumps(data).encode("utf-8")
+        else:
+            body = urllib.parse.urlencode(data).encode("utf-8")
+            hdrs.setdefault(
+                "Content-Type",
+                "application/x-www-form-urlencoded")
+    req = urllib.request.Request(
+        url, data=body, headers=hdrs,
+        method=method or ("POST" if body is not None else "GET"))
+    try:
+        with opener(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return int(getattr(resp, "status", 200) or 200), \
+                (json.loads(raw) if raw.strip() else {})
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read().decode("utf-8", "replace")
+            return int(e.code), (json.loads(raw)
+                                 if raw.strip() else {})
+        except Exception:
+            return int(e.code), {}
+
+
+def gdrive_access_token(uid, path=None, urlopen=None):
+    """Refresh-token -> access token. '' on any failure (the
+    refresh token itself is never logged)."""
+    row = gdrive_row(uid, path)
+    if not row:
+        return ""
+    refresh = gdrive_decrypt_token(row.get("refresh_token") or "")
+    client_id, client_secret = gdrive_env()
+    if not refresh or not client_id or not client_secret:
+        return ""
+    status, payload = _http_json(
+        "https://oauth2.googleapis.com/token",
+        data={"client_id": client_id,
+              "client_secret": client_secret,
+              "refresh_token": refresh,
+              "grant_type": "refresh_token"},
+        urlopen=urlopen)
+    if status != 200:
+        log("gdrive: token refresh failed (http %d)" % status)
+        return ""
+    return str(payload.get("access_token") or "")
+
+
+def gdrive_ensure_folder(uid, access_token, path=None,
+                         urlopen=None):
+    """The «Teror» folder id (created once, then remembered)."""
+    row = gdrive_row(uid, path) or {}
+    if row.get("folder_id"):
+        return str(row["folder_id"])
+    headers = {"Authorization": "Bearer " + access_token,
+               "Content-Type": "application/json"}
+    q = ("name='%s' and mimeType='application/vnd.google-apps"
+         ".folder' and trashed=false" % GDRIVE_FOLDER_NAME)
+    status, payload = _http_json(
+        "https://www.googleapis.com/drive/v3/files?"
+        + urllib.parse.urlencode({"q": q, "fields": "files(id)"}),
+        headers=headers, urlopen=urlopen)
+    files = payload.get("files") or []
+    folder_id = str(files[0].get("id") or "") if files else ""
+    if not folder_id:
+        status, payload = _http_json(
+            "https://www.googleapis.com/drive/v3/files",
+            data={"name": GDRIVE_FOLDER_NAME,
+                  "mimeType":
+                      "application/vnd.google-apps.folder"},
+            headers=headers, urlopen=urlopen)
+        folder_id = str(payload.get("id") or "")
+    if folder_id:
+        try:
+            with db(path) as c:
+                c.execute(
+                    "UPDATE gdrive_tokens SET folder_id = ? "
+                    "WHERE user_id = ?",
+                    (folder_id, int(uid)))
+        except Exception:
+            pass
+    return folder_id
+
+
+def gdrive_upload(uid, file_path, filename=None, path=None,
+                  urlopen=None, progress=None):
+    """Resumable chunked upload to the user's Drive «Teror»
+    folder + anyone-reader permission. Returns
+    (web_content_link, web_view_link) or ('', '').
+    progress(pct) fires per chunk when given."""
+    access = gdrive_access_token(uid, path=path, urlopen=urlopen)
+    if not access:
+        return "", ""
+    folder_id = gdrive_ensure_folder(uid, access, path=path,
+                                     urlopen=urlopen)
+    name = filename or os.path.basename(file_path)
+    size = os.path.getsize(file_path)
+    mime = mimetypes.guess_type(name)[0] \
+        or "application/octet-stream"
+    meta = {"name": name}
+    if folder_id:
+        meta["parents"] = [folder_id]
+    opener = urlopen or urllib.request.urlopen
+    # 1) Open the resumable session.
+    req = urllib.request.Request(
+        "https://www.googleapis.com/upload/drive/v3/files"
+        "?uploadType=resumable",
+        data=json.dumps(meta).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + access,
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": mime,
+            "X-Upload-Content-Length": str(size),
+        }, method="POST")
+    try:
+        with opener(req, timeout=60) as resp:
+            session_url = resp.headers.get("Location") or ""
+    except Exception as e:
+        log("gdrive: upload session failed:",
+            e.__class__.__name__)
+        return "", ""
+    if not session_url:
+        return "", ""
+    # 2) PUT in 8 MiB chunks (multiple of 256 KiB, per Google).
+    chunk_size = 8 * 1024 * 1024
+    sent = 0
+    file_id = ""
+    with open(file_path, "rb") as fh:
+        while sent < size or size == 0:
+            chunk = fh.read(chunk_size) if size else b""
+            end = sent + len(chunk)
+            headers = {
+                "Content-Length": str(len(chunk)),
+                "Content-Range": "bytes %d-%d/%d" % (
+                    sent, max(sent, end - 1), size),
+            }
+            req = urllib.request.Request(
+                session_url, data=chunk, headers=headers,
+                method="PUT")
+            try:
+                with opener(req, timeout=300) as resp:
+                    status = int(getattr(resp, "status", 200)
+                                 or 200)
+                    raw = resp.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as e:
+                status = int(e.code)
+                raw = ""
+                try:
+                    raw = e.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+            except Exception as e:
+                log("gdrive: chunk upload failed:",
+                    e.__class__.__name__)
+                return "", ""
+            sent = end
+            if progress is not None:
+                try:
+                    progress(int(sent * 100 / size) if size
+                             else 100)
+                except Exception:
+                    pass
+            if status in (200, 201):
+                try:
+                    file_id = str(json.loads(raw).get("id") or "")
+                except Exception:
+                    file_id = ""
+                break
+            if status != 308:
+                log("gdrive: chunk upload http %d" % status)
+                return "", ""
+            if size == 0:
+                break
+    if not file_id:
+        return "", ""
+    headers = {"Authorization": "Bearer " + access,
+               "Content-Type": "application/json"}
+    # 3) Anyone with the link can read (the تبدیل به لینک point).
+    _http_json(
+        "https://www.googleapis.com/drive/v3/files/%s/permissions"
+        % file_id,
+        data={"role": "reader", "type": "anyone"},
+        headers=headers, urlopen=urlopen)
+    _status, payload = _http_json(
+        "https://www.googleapis.com/drive/v3/files/%s?fields="
+        "webContentLink,webViewLink" % file_id,
+        headers=headers, urlopen=urlopen)
+    return (str(payload.get("webContentLink") or ""),
+            str(payload.get("webViewLink") or ""))
+
+
+def gdrive_revoke(uid, path=None, urlopen=None):
+    """قطع اتصال: revoke at Google (best effort) + clear local."""
+    row = gdrive_row(uid, path)
+    refresh = gdrive_decrypt_token(
+        (row or {}).get("refresh_token") or "")
+    if refresh:
+        try:
+            _http_json("https://oauth2.googleapis.com/revoke",
+                       data={"token": refresh}, urlopen=urlopen)
+        except Exception:
+            pass
+    gdrive_clear(uid, path=path)
+
+
+# ---- Edit 54: YouTube audio (the silent-video fix) ----
+# Root cause: the gfwdev/yt-dlp pick could be a video-only DASH
+# stream (no audio track) — the file played silent. Now every
+# candidate's codecs are validated; a separate audio stream is
+# downloaded and muxed with ffmpeg (-c copy); a video-only
+# candidate with no audio available is REJECTED, and the final
+# file is ffprobe-checked for an audio stream before sending.
+def _codec_has_audio(entry):
+    """True/False/None(unknown) from a gfwdev entry's codec
+    fields (acodec / audioCodec / codecs / format strings)."""
+    if not isinstance(entry, dict):
+        return None
+    for key in ("acodec", "audio_codec", "audioCodec"):
+        val = str(entry.get(key) or "").strip().lower()
+        if val:
+            return val not in ("none", "no", "false")
+    codecs = str(entry.get("codecs") or "").lower()
+    if codecs:
+        return any(a in codecs for a in
+                   ("mp4a", "aac", "opus", "vorbis", "mp3"))
+    fmt = str(entry.get("format") or "").lower()
+    if "video only" in fmt or "video-only" in fmt:
+        return False
+    if "audio" in fmt and "video" not in fmt:
+        return True
+    return None
+
+
+def _codec_has_video(entry):
+    if not isinstance(entry, dict):
+        return None
+    for key in ("vcodec", "video_codec", "videoCodec"):
+        val = str(entry.get(key) or "").strip().lower()
+        if val:
+            return val not in ("none", "no", "false")
+    codecs = str(entry.get("codecs") or "").lower()
+    if codecs:
+        return any(v in codecs for v in
+                   ("avc", "h264", "vp9", "vp09", "av01", "mp4v"))
+    return None
+
+
+def _gfwdev_audio_candidates(payload_data):
+    """Separate audio entries from a gfwdev payload
+    (downloads.audio), best (largest) first."""
+    downloads = (payload_data or {}).get("downloads") or {}
+    audios = []
+    for entry in downloads.get("audio") or []:
+        if isinstance(entry, dict) and entry.get("url"):
+            try:
+                size = int(entry.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            audios.append((size, entry))
+    audios.sort(key=lambda t: t[0], reverse=True)
+    return [e for _s, e in audios]
+
+
+def ffprobe_has_audio(path, runner=None):
+    """True when the file has an audio stream, False when it
+    definitely has none, None when ffprobe is unavailable /
+    inconclusive (caller then trusts the codec validation)."""
+    run = runner or subprocess.run
+    try:
+        res = run(
+            ["ffprobe", "-v", "error", "-select_streams", "a",
+             "-show_entries", "stream=codec_type",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=30)
+    except Exception:
+        return None
+    if getattr(res, "returncode", 1) != 0:
+        return None
+    return "audio" in (getattr(res, "stdout", "") or "")
+
+
+def mux_audio_video(video_path, audio_path, out_path,
+                    runner=None):
+    """ffmpeg -c copy mux (H264+AAC fast path; re-encode audio
+    to AAC only if copy fails). True on a non-empty output."""
+    run = runner or subprocess.run
+    for audio_args in (["-c:a", "copy"],
+                       ["-c:a", "aac", "-b:a", "160k"]):
+        try:
+            res = run(
+                ["ffmpeg", "-y", "-i", video_path,
+                 "-i", audio_path, "-c:v", "copy"] + audio_args
+                + ["-movflags", "+faststart", "-shortest",
+                   out_path],
+                capture_output=True, timeout=300)
+        except Exception as e:
+            log("ffmpeg mux failed:", e.__class__.__name__)
+            return False
+        if getattr(res, "returncode", 1) == 0 \
+                and os.path.exists(out_path) \
+                and os.path.getsize(out_path) > 0:
+            return True
+    return False
+
+
+def ensure_audio_track(out_path, audio_candidates=None,
+                       urlopen=None):
+    """Post-download audio guarantee (Edit 54): if the file
+    already has audio -> True. If it is video-only and a
+    separate audio candidate exists -> download + mux -> True.
+    Video-only with nothing to mux -> False (reject the
+    quality; never send a silent video). Unknown (no ffprobe)
+    -> True only when no candidate says video-only... the
+    caller validates codecs before download; here unknown
+    passes so a missing ffprobe cannot break downloads."""
+    has = ffprobe_has_audio(out_path)
+    if has is True:
+        return True
+    if has is None:
+        return True
+    for cand in (audio_candidates or [])[:2]:
+        audio_path = out_path + ".audio"
+        try:
+            ok, _reason = _download_video_file(
+                cand["url"], audio_path, urlopen=urlopen)
+            if not ok:
+                continue
+            muxed = out_path + ".muxed.mp4"
+            if mux_audio_video(out_path, audio_path, muxed) \
+                    and ffprobe_has_audio(muxed) is not False:
+                os.replace(muxed, out_path)
+                return True
+            try:
+                os.remove(muxed)
+            except OSError:
+                pass
+        except Exception as e:
+            log("audio mux attempt failed:", e)
+        finally:
+            try:
+                os.remove(audio_path)
+            except OSError:
+                pass
+    log("youtube: video-only file with no usable audio — "
+        "rejecting the quality instead of sending silence")
+    return False
+
+
+# ---- Edit 54: presence privacy rules (preserve exceptions) ----
+# setPrivacy REPLACES the whole rule list — Edit 53's آفلاین
+# wiped Ali's allow-list. The helpers below classify the
+# CURRENT rules into base + exceptions and rebuild a list that
+# keeps every exception; an exception whose access_hash cannot
+# be resolved aborts the toggle instead of dropping it.
+_PRESENCE_BASE_KINDS = {
+    "PrivacyValueAllowAll": "allow_all",
+    "PrivacyValueDisallowAll": "disallow_all",
+    "PrivacyValueAllowContacts": "allow_contacts",
+    "PrivacyValueDisallowContacts": "disallow_contacts",
+    "PrivacyValueAllowPremium": "allow_premium",
+    "PrivacyValueAllowBots": "allow_bots",
+    "PrivacyValueDisallowBots": "disallow_bots",
+    "PrivacyValueAllowCloseFriends": "allow_close_friends",
+}
+_PRESENCE_EXCEPTION_KINDS = {
+    "PrivacyValueAllowUsers": "allow_users",
+    "PrivacyValueDisallowUsers": "disallow_users",
+    "PrivacyValueAllowChatParticipants": "allow_chats",
+    "PrivacyValueDisallowChatParticipants": "disallow_chats",
+}
+
+
+def classify_privacy_rules(rules, users=(), chats=()):
+    """(base_kind, exceptions, unresolved) from a getPrivacy
+    result. exceptions: [{'kind','users':[(id,hash)],
+    'chats':[(id,hash)]}]; unresolved=True when an exception
+    id has no access_hash in the users/chats vectors (the
+    caller must abort rather than drop that exception)."""
+    user_hash = {}
+    for u in users or []:
+        try:
+            user_hash[int(u.id)] = int(
+                getattr(u, "access_hash", 0) or 0)
+        except Exception:
+            continue
+    chat_hash = {}
+    for c in chats or []:
+        try:
+            chat_hash[int(c.id)] = int(
+                getattr(c, "access_hash", 0) or 0)
+        except Exception:
+            continue
+    base = ""
+    exceptions = []
+    unresolved = False
+    for rule in rules or []:
+        kind_name = type(rule).__name__
+        if kind_name in _PRESENCE_BASE_KINDS:
+            if not base:
+                base = _PRESENCE_BASE_KINDS[kind_name]
+            continue
+        kind = _PRESENCE_EXCEPTION_KINDS.get(kind_name)
+        if kind is None:
+            # Unknown rule kind: never silently drop it.
+            unresolved = True
+            continue
+        entry = {"kind": kind, "users": [], "chats": []}
+        for uid in getattr(rule, "users", None) or []:
+            uid = int(getattr(uid, "user_id", uid) or 0)
+            ah = user_hash.get(uid, 0)
+            if not ah:
+                unresolved = True
+            entry["users"].append([uid, ah])
+        for cid in getattr(rule, "chats", None) or []:
+            cid = int(getattr(cid, "channel_id", cid) or 0)
+            ah = chat_hash.get(cid, 0)
+            if not ah:
+                unresolved = True
+            entry["chats"].append([cid, ah])
+        if entry["users"] or entry["chats"]:
+            exceptions.append(entry)
+    return base, exceptions, unresolved
+
+
+def _presence_base_rule(base_kind):
+    return {
+        "allow_all": InputPrivacyValueAllowAll,
+        "disallow_all": InputPrivacyValueDisallowAll,
+        "allow_contacts": InputPrivacyValueAllowContacts,
+        "disallow_contacts": InputPrivacyValueDisallowContacts,
+        "allow_premium": InputPrivacyValueAllowPremium,
+    }.get(base_kind, InputPrivacyValueAllowContacts)()
+
+
+def _presence_exception_rules(exceptions, only_prefix=None):
+    rules = []
+    for entry in exceptions or []:
+        kind = entry.get("kind") or ""
+        if only_prefix and not kind.startswith(only_prefix):
+            continue
+        users = [InputUser(user_id=int(u[0]),
+                           access_hash=int(u[1]))
+                 for u in entry.get("users") or []
+                 if int(u[0] or 0) and int(u[1] or 0)]
+        chats = [InputChannel(channel_id=int(c[0]),
+                              access_hash=int(c[1]))
+                 for c in entry.get("chats") or []
+                 if int(c[0] or 0) and int(c[1] or 0)]
+        if kind == "allow_users" and users:
+            rules.append(InputPrivacyValueAllowUsers(users=users))
+        elif kind == "disallow_users" and users:
+            rules.append(
+                InputPrivacyValueDisallowUsers(users=users))
+        elif kind == "allow_chats" and chats:
+            rules.append(InputPrivacyValueAllowChatParticipants(
+                chats=chats))
+        elif kind == "disallow_chats" and chats:
+            rules.append(
+                InputPrivacyValueDisallowChatParticipants(
+                    chats=chats))
+    return rules
+
+
+def merge_presence_exceptions(*lists):
+    """Union of exception lists (by kind, ids deduped; a known
+    access_hash wins over 0). Used to heal Edit 53's wiped
+    allow-list from its backup on first Edit 54 apply."""
+    by_kind = {}
+    for lst in lists:
+        for entry in lst or []:
+            kind = entry.get("kind") or ""
+            cur = by_kind.setdefault(
+                kind, {"kind": kind, "users": [], "chats": []})
+            for field in ("users", "chats"):
+                seen = {int(x[0]): x for x in cur[field]}
+                for item in entry.get(field) or []:
+                    iid, ah = int(item[0] or 0), int(item[1] or 0)
+                    if not iid:
+                        continue
+                    if iid not in seen or (
+                            ah and not int(seen[iid][1] or 0)):
+                        seen[iid] = [iid, ah]
+                cur[field] = [seen[k] for k in sorted(seen)]
+    return [e for e in by_kind.values()
+            if e["users"] or e["chats"]]
+
+
+def build_presence_rules(mode, base_kind, exceptions):
+    """The SetPrivacy rule list for a presence mode:
+    online  = [AllowAll] + preserved DISALLOW exceptions
+    offline = [DisallowAll] + preserved ALLOW exceptions
+    restore = [original base] + ALL current exceptions."""
+    if mode == "online":
+        return [InputPrivacyValueAllowAll()] + \
+            _presence_exception_rules(exceptions, "disallow")
+    if mode == "offline":
+        return [InputPrivacyValueDisallowAll()] + \
+            _presence_exception_rules(exceptions, "allow")
+    return [_presence_base_rule(base_kind)] + \
+        _presence_exception_rules(exceptions)
+
+
+def classify_chat_kind(event):
+    """'pv' | 'group' | 'channel' | '' for an incoming event.
+    Edit 54 root cause of broken ریسنت گروه: Telethon reports
+    is_channel=True for SUPERGROUPS too, and the old code
+    checked is_channel BEFORE is_group, so every supergroup
+    message was filed as 'channel' (gated by the channel
+    toggle). The entity decides: Channel+megagroup = group,
+    Channel+broadcast = channel, Chat = basic group."""
+    if getattr(event, "is_private", False):
+        return "pv"
+    chat = getattr(event, "chat", None)
+    if chat is not None:
+        kind = type(chat).__name__
+        if kind == "Channel":
+            return "group" if getattr(chat, "megagroup", False) \
+                else "channel"
+        if kind == "Chat":
+            return "group"
+        if kind == "User":
+            return "pv"
+    # No entity (fakes / peer-less): is_group distinguishes a
+    # supergroup (group+channel both True) from a broadcast
+    # channel (channel only) — group MUST be checked first.
+    if getattr(event, "is_group", False):
+        return "group"
+    if getattr(event, "is_channel", False):
+        return "channel"
+    return ""
 
 
 MAIN_RIGHTS = ChatAdminRights(
@@ -4755,6 +5683,9 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>متفرقه =</b> <code>نرخ ارز</code> <b>/</b> <code>پروکسی</code> <b>/</b> <code>دوز</code>\n"
     + "<b>شناسایی جوین اجباری =</b> <code>شناسایی جوین اجباری</code>\n"
     + "<b>ریسنت گروه/چنل =</b> <code>ریسنت گروه روشن</code> <b>/</b> <code>ریسنت چنل روشن</code>\n"
+    + "<b>گوگل درایو =</b> <code>گوگل درایو</code> <b>/</b> <code>گوگل درایو قطع اتصال</code>\n"
+    + "<b>روش اسپم =</b> <code>اسپم با اکانت</code> <b>/</b> <code>اسپم با هلپر</code>\n"
+    + "<b>دیلیت اکانت =</b> <code>دیلیت اکانت</code>"
 )
 
 # Edit 41 — the Edit 40 self-sent panel is GONE. Its buttons
@@ -4804,11 +5735,11 @@ GUIDE_TEXT_1 = (
     "<code>ساعت بیو روشن</code> / <code>ساعت بیو خاموش</code> — ساعت تهران رو جلوی بیوت می‌ذاره و سر هر دقیقه آپدیت می‌کنه؛ بیوی قبلیت سر جاش می‌مونه.\n"
     "<b>بخش دوم — فونت ساعت بیو:</b> <code>فونت ساعت بیو روشن</code> / <code>فونت ساعت بیو خاموش</code> — عددهای ساعتِ بیو رو هر دقیقه با یه فونت جدید نشون می‌ده (۱۰ تا فونت).\n\n"
     "<b>۷. ریسنت</b>\n"
-    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی رو با اسم و تایم توی سیو مسیج ذخیره می‌کنه؛ <code>ریسنت گروه روشن</code> و <code>ریسنت چنل روشن</code> برای گروه و چنل.\n\n"
+    "<code>ریسنت روشن</code> / <code>ریسنت خاموش</code> — پیام‌های پاک‌شده پیوی رو با اسم و تایم از طریق هلپر می‌فرسته؛ <code>ریسنت گروه روشن</code> و <code>ریسنت چنل روشن</code> برای گروه و چنل.\n\n"
     "<b>۸. دانلود</b>\n"
-    "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و توی سیو مسیج ذخیره می‌کنه (آهنگ با اسم و کاور حفظ می‌شه)؛ مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
+    "<code>دانلود [لینک]</code> — پیام اون لینک رو دانلود می‌کنه و از طریق هلپر می‌فرسته (آهنگ با اسم و کاور حفظ می‌شه)؛ مثال: <code>دانلود https://t.me/chan/123</code>\n\n"
     "<b>۹. اسپم</b>\n"
-    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (حداکثر ۱۰۰۰، هر ۵ پیام ۲ ثانیه استراحت)؛ <code>اسپم سرعتی</code> بدون استراحته و اگه ریپلای کنی اسپم هم ریپلای می‌شه.\n\n"
+    "<code>اسپم [N] [متن]</code> — متن رو N بار توی همین چت می‌فرسته (حداکثر ۱۰۰۰، هر ۵ پیام ۲ ثانیه استراحت)؛ <code>اسپم سرعتی</code> بدون استراحته و <code>اسپم با اکانت</code> / <code>اسپم با هلپر</code> روش اسپم معمولی (۵تا۵تا) رو عوض می‌کنه.\n\n"
     "<b>۱۰. دشمن</b>\n"
     "<code>تنظیم دشمن</code> / <code>حذف دشمن</code> — روی پیام طرف ریپلای کن؛ سلف به پیام‌هاش با متن‌های ذخیره‌شده اتکر جواب می‌ده. <code>لیست دشمنان</code> و <code>پاکسازی دشمنان</code> برای نمایش و پاک کردن لیستن."
 )
@@ -4818,13 +5749,13 @@ GUIDE_TEXT_2 = (
     "<b>۱۱. آپدیت</b>\n"
     "<code>آپدیت [@یوزرنیم]</code> — پیوی‌ها رو بررسی می‌کنه و ویدیو/عکس/ویس تایم‌دارِ از دست رفته رو سیو می‌کنه.\n\n"
     "<b>۱۲. ساخت استیکر</b>\n"
-    "<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ عکس تبدیل به استیکر می‌شه.\n\n"
+    "<code>ساخت استیکر</code> — روی یه عکس ریپلای کن؛ استیکر ساخته می‌شه و هلپر همون‌جا می‌فرستتش.\n\n"
     "<b>۱۳. تبدیل به گیف</b>\n"
-    "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ تبدیل به گیف می‌شه.\n\n"
+    "<code>تبدیل به گیف</code> — روی یه عکس یا ویدیو ریپلای کن؛ گیف ساخته می‌شه و هلپر همون‌جا می‌فرستتش.\n\n"
     "<b>۱۴. مدیر</b>\n"
     "<code>تنظیم مدیر</code> / <code>حذف مدیر</code> — فقط صاحب سلف می‌تونه مدیر بذاره؛ مدیرها دستورها رو با نقطه می‌زنن (مثلاً <code>.پینگ</code>). <code>لیست مدیران</code> و <code>پاکسازی مدیران</code> برای نمایش و پاک کردن لیستن.\n\n"
     "<b>۱۵. دانلودر</b>\n"
-    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — لینک اینستا، تیکتاک و شورت یوتیوب (فقط شورت) رو حذف می‌کنه و ویدیوش رو بدون کپشن می‌فرسته.\n\n"
+    "<code>دانلودر روشن</code> / <code>دانلودر خاموش</code> — لینک اینستا، تیکتاک و شورت یوتیوب رو حذف می‌کنه و ویدیو رو با صدا از طریق هلپر می‌فرسته.\n\n"
     "<b>۱۶. مشخصات</b>\n"
     "<code>مشخصات</code> — مشخصات سلف رو نشون می‌ده: اکانت، مدت اشتراک، وضعیت دستورها و حجم مونده تبدیل به لینک؛ وضعیت تریال ریلوی فقط برای مالک‌ها و مدیرها نشون داده می‌شه.\n\n"
     "<b>۱۷. آیدی</b>\n"
@@ -4832,27 +5763,27 @@ GUIDE_TEXT_2 = (
     "<b>۱۸. تبدیل به ویدیو مسیج</b>\n"
     "<code>تبدیل به ویدیو مسیج</code> — روی یه ویدیو ریپلای کن؛ تبدیل به ویدیو مسیج (گرد) می‌شه.\n\n"
     "<b>۱۹. سیو</b>\n"
-    "<code>سیو [آیدی]</code> — روی پیام ریپلای کن و سیو بزن؛ پیام می‌ره توی سیو مسیج (با آیدی، به همون آیدی فور می‌شه).\n\n"
+    "<code>سیو [آیدی]</code> — روی پیام ریپلای کن و سیو بزن؛ پیام از طریق هلپر میاد (با آیدی، به همون آیدی فور می‌شه).\n\n"
     "<b>۲۰. ست هلپر</b>\n"
     "<code>ست هلپر [توکن]</code> — توکن هلپر رو از BotFather بگیر و ست کن؛ پنل با دستور <code>پنل</code> همون‌جا احضار می‌شه (اینلاین با /setinline، /start لازم نیست)؛ <code>ست هلپر حذف</code> حذفش می‌کنه.\n\n"
     "<b>۲۱. تبدیل به لینک</b>\n"
-    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ تبدیل به لینک دانلود می‌شه (۶ ساعت می‌مونه، برای مالک اصلی ۲۴ ساعت؛ سابسکرایبر تا ۵۰۰ مگابایت، اونر بدون محدودیت).\n\n"
+    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ با درصد پیشرفت تبدیل به لینک می‌شه؛ اگه گوگل درایو وصل باشه توی پوشه Teror درایوت آپلود می‌شه، اگه نه لینک موقت سرور (۶ ساعت). <code>گوگل درایو</code> اتصال/وضعیت، <code>گوگل درایو قطع اتصال</code> قطعش می‌کنه.\n\n"
     "<b>متفرقه</b>\n"
     "<code>نمایش آنلاین بودن روشن</code> / <code>نمایش آفلاین بودن روشن</code> / <code>نمایش درحال تایپ روشن</code> / <code>نمایش درحال ارسال ویدیو روشن</code> / <code>نمایش درحال بازی روشن</code> — وضعیتت رو اون‌جوری نشون می‌ده (خاموشش هم با «خاموش»).\n"
-    "<code>نرخ ارز</code> — دلار، یورو، تتر، طلا و سکه (تومان). <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق توی سیو مسیج می‌نویسه (<code>چک لست سین خاموش</code> قطعش می‌کنه). <code>شمارش پیام روشن</code> / <code>شمارش پیام خاموش</code> — پیام‌های این چت رو از پیام بعدی می‌شمره.\n\n"
+    "<code>نرخ ارز</code> — نرخ زنده دلار، یورو، تتر، طلا و سکه (تومان). <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق و مدت گزارش می‌ده؛ مقصد با <code>چک لست سین @یوزرنیم سیو مسیج</code> یا <code>هلپر بات</code>. <code>شمارش پیام روشن</code> — تا وقتی خاموشش نکنی می‌شمره (حتی بعد از ری‌استارت). نمایش آنلاین/آفلاین استثناهای حریم خصوصیت رو پاک نمی‌کنه.\n\n"
     "<b>پروکسی</b>\n"
     "<code>پروکسی</code> — ۳۶ پروکسی MTProto جدید و تست‌شده رو میاره.\n\n"
     "<b>شناسایی جوین اجباری</b>\n"
     "<code>شناسایی جوین اجباری</code> — روی پیام/لینک ربات ریپلای کن؛ خودش استارت می‌کنه، چنل‌های دکمه‌ها رو جوین می‌شه، دکمه تایید رو می‌زنه و همه فایل‌ها (آلبوم کامل) رو سیو می‌کنه.\n\n"
     "<b>دستورات گروه</b>\n"
-    "<code>بن</code> / <code>حذف بن</code> / <code>سکوت</code> / <code>حذف سکوت</code> — روی پیام طرف ریپلای کن یا @یوزرنیم بده؛ با زمان هم می‌شه: <code>سکوت ۱۰ دقیقه</code>، <code>بن ۱ روز</code>. <code>پین</code> / <code>حذف پین</code> / <code>حذف پیام</code> روی پیام ریپلای. قفل‌های گروه: <code>ضد لینک گروه روشن</code> / <code>ضد فوروارد گروه روشن</code> / <code>قفل مدیا گروه روشن</code> / <code>قفل استیکر گروه روشن</code> / <code>خوش آمدگویی گروه روشن</code> / <code>فیلتر کلمه گروه [کلمه]</code> (هر گروه جدا).\n\n"
+    "<code>بن</code> / <code>حذف بن</code> / <code>سکوت</code> / <code>حذف سکوت</code> — روی پیام طرف ریپلای کن یا @یوزرنیم بده؛ با زمان هم می‌شه: <code>سکوت ۱۰ دقیقه</code>، <code>بن ۱ روز</code> (۲۴ ساعت = یک روز؛ بدون زمان دائمی). پیوی هم: <code>سکوت ۱۰ دقیقه</code> و <code>بن پیوی ۱ روز</code> روی پیام طرف/توی پیویش (بن موقت خودش آنبلاک می‌شه)، <code>حذف بن پیوی</code>. <code>پین</code> / <code>حذف پین</code> / <code>حذف پیام</code> روی پیام ریپلای. قفل‌های گروه: <code>ضد لینک گروه روشن</code> / <code>ضد فوروارد گروه روشن</code> / <code>قفل مدیا گروه روشن</code> / <code>قفل استیکر گروه روشن</code> / <code>خوش آمدگویی گروه روشن</code> / <code>فیلتر کلمه گروه [کلمه]</code> (هر گروه جدا).\n\n"
     "<b>بازی</b>\n"
     "<code>دوز</code> — بازی دوز با هلپر. فوتبال/دارت/بسکتبال/بولینگ از بخش «بازی» پنل.\n\n"
     "<b>چت</b>\n"
-    "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>ادیت پیام روشن</code> (پیش‌فرض) یعنی ارسال و ادیت سریع؛ <code>ادیت پیام خاموش</code> یعنی حذف و ارسال دوباره با فرمت. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه."
-)
-
-# The full guide (both sends together); each part is sent on its
+    "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>ادیت پیام روشن</code> (پیش‌فرض) یعنی ارسال و ادیت سریع؛ <code>ادیت پیام خاموش</code> یعنی حذف و ارسال دوباره با فرمت. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه.\n\n"
+    "<b>دیلیت اکانت</b>\n"
+    "<code>دیلیت اکانت</code> — حذف کامل اکانت تلگرام با دو مرحله تأیید توی پنل/مینی‌اپ (با رمز دومرحله‌ای از my.telegram.org/delete). پنل بعد از ۵ دقیقه بی‌استفاده خودش بسته می‌شه."
+)# The full guide (both sends together); each part is sent on its
 # own so neither exceeds Telegram's 4,096-char message limit.
 GUIDE_TEXT = GUIDE_TEXT_1 + "\n\n" + GUIDE_TEXT_2
 
@@ -4893,6 +5824,100 @@ class _PanelChatMessage:
 
     async def edit(self, text, parse_mode=None, buttons=None):
         return self
+
+
+class _AutoclickerTransport:
+    """Telethon transport for autoclicker54.AutoclickerEngine.
+    Incoming/edited bot messages are fed by the SelfBot event
+    handlers into per-bot queues."""
+
+    def __init__(self, bot):
+        self.bot = bot
+        self._queues = {}
+
+    def _queue(self, username):
+        key = str(username or "").lstrip("@").lower()
+        if key not in self._queues:
+            self._queues[key] = asyncio.Queue()
+        return self._queues[key]
+
+    def feed(self, sender_username, msg):
+        self._queue(sender_username).put_nowait(msg)
+
+    async def send_start(self, bot, start_param):
+        text = "/start" + ((" " + start_param)
+                           if start_param else "")
+        msg = await self.bot.client.send_message(bot, text)
+        self.bot._mark_own(msg)
+
+    async def next_message(self, bot, timeout):
+        try:
+            return await asyncio.wait_for(
+                self._queue(bot).get(), timeout=timeout)
+        except asyncio.TimeoutError:
+            return None
+
+    async def history(self, bot, limit):
+        msgs = await self.bot.client.get_messages(
+            bot, limit=int(limit))
+        return list(msgs or [])
+
+    async def join_channel(self, channel):
+        await self.bot._join_channel(channel)
+
+    async def leave_channel(self, channel):
+        chan = str(channel or "")
+        if chan.startswith("+") or "joinchat/" in chan:
+            return  # invite-hash joins have no username to leave
+        entity = await self.bot.client.get_entity(chan)
+        await self.bot.client(LeaveChannelRequest(entity))
+
+    async def click(self, msg, button_text):
+        await msg.click(text=button_text)
+
+    async def save_media(self, msg):
+        """Autoclicker files go to Saved Messages (its spec)."""
+        try:
+            sent = await self.bot.client.forward_messages(
+                "me", msg)
+            self.bot._mark_own(sent)
+            return True
+        except Exception as e:
+            log("autoclicker forward-to-saved failed:", e)
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            path = os.path.join(
+                CACHE_DIR, "ac_%d_%d" % (
+                    int(time.time() * 1000),
+                    int(getattr(msg, "id", 0) or 0)))
+            got = await msg.download_media(file=path)
+            if not got or not os.path.exists(path) \
+                    or os.path.getsize(path) == 0:
+                return False
+            try:
+                sent = await self.bot.client.send_file(
+                    "me", path,
+                    caption=getattr(msg, "text", "") or None)
+                self.bot._mark_own(sent)
+                return True
+            finally:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        except Exception as e:
+            log("autoclicker save failed:", e)
+            return False
+
+    async def view_react(self, msg):
+        react = getattr(msg, "react", None)
+        if react is not None:
+            try:
+                await react("❤️")
+            except Exception:
+                pass
+
+
 
 
 class SelfBot:
@@ -4946,7 +5971,6 @@ class SelfBot:
         self._counter = None          # {chat_id, count, msg_id}
         self._games = {}              # (chat_id,msg_id) -> game dict
         self._cleanup_scan = None     # last پاکسازی اکانت scan
-        self._autoclicker = None      # running شناسایی جوین اجباری
         self._lastseen_state = None   # last known online bool
         # Edit 53 — messages THIS process deleted itself (حذف,
         # cheat dice, command cleanup, پیوی/word-filter guards):
@@ -4956,7 +5980,17 @@ class SelfBot:
         # row flooded Saved Messages with old PV messages Ali
         # never deleted («ریسنت یهو دیوونه میشه»).
         self._self_deleted = {}       # (chat_id,msg_id) -> ts
-        self._presence_allowed = set()  # آفلاین exceptions
+        self._presence_allowed = set()  # legacy آفلاین exceptions
+        # Edit 54 — panel summon speed: composed-photo file_id
+        # cache keyed by minute+state hash, profile-photo cache,
+        # last-known ping/currency, summon dedupe, delivery lock.
+        self._panel_photo_cache = {}   # hash -> (file_id, ts)
+        self._profile_photo_cache = None  # (path, ts)
+        self._last_ping_ms = None
+        self._panel_summon_tasks = {}  # chat_id -> Task
+        self._delivery_lock = None     # asyncio.Lock, lazy
+        self._autoclicker_engine = None
+        self._account_deleted = False
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -5141,7 +6175,7 @@ class SelfBot:
     async def on_incoming_edited(self, event):
         """Edit 53 — an edited incoming message: only the
         autoclicker cares (channel buttons added by edit)."""
-        if self._autoclicker is None or not self_is_on():
+        if self._autoclicker_engine is None or not self_is_on():
             return
         msg = event.message
         if msg is None:
@@ -5151,8 +6185,7 @@ class SelfBot:
             name = getattr(sender, "username", "") or ""
         except Exception:
             name = ""
-        if name.lower() == self._autoclicker["bot"].lower():
-            self._autoclicker["queue"].put_nowait(msg)
+        self._autoclicker_feed(name, msg)
 
     async def on_edited_message(self, event):
         """An own message was edited: only the downloader cares
@@ -5192,62 +6225,126 @@ class SelfBot:
         name = (first + " " + last).strip()
         return name or "سلف اتکر"
 
+    def _panel_state_hash(self, name, bio, currencies, specs,
+                          sub_value):
+        """Edit 54 — cache key for the composed panel photo:
+        minute bucket (the drawn clock) + everything drawn."""
+        raw = json.dumps({
+            "minute": int(time.time() // 60),
+            "name": name, "bio": bio or "",
+            "currencies": currencies, "specs": specs,
+            "sub": sub_value, "self_on": self_is_on(),
+            "uid": self.owner_id,
+        }, ensure_ascii=False, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    async def _panel_bg_refresh(self):
+        """Background refresh for the NEXT summon: live currency,
+        ping, profile photo. Never blocks a summon."""
+        try:
+            await asyncio.to_thread(
+                fetch_currency_data, live=True, timeout=6)
+        except Exception:
+            pass
+        try:
+            ms = await self.measure_ping()
+            if ms is not None:
+                self._last_ping_ms = ms
+        except Exception:
+            pass
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            path = os.path.join(
+                CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
+            got = await self.client.download_profile_photo(
+                self.owner_id, file=path)
+            if got and os.path.exists(path) \
+                    and os.path.getsize(path) > 0:
+                self._profile_photo_cache = (path, time.time())
+        except Exception:
+            pass
+
     async def _panel_photo_handoff(self, username):
-        """Edit 46 — compose the panel photo FRESH and hand it to
-        the helper bot, so the inline result can be a cached photo.
-        The inline result needs a Bot API file_id (a Telethon file
-        id is NOT one), so: set the pending flag, send the composed
-        photo to the helper bot's chat via Telethon, wait for the
-        helper's poller to store the file_id in helper_panel_state,
-        then delete the photo message (the file_id stays valid).
-        Returns True when a fresh file_id is stored. ANY failure
-        returns False and the summon falls back to the text article
-        — the panel always appears."""
-        profile_path = None
+        """Compose the panel photo and hand it to the helper bot
+        so the inline result can be a cached photo.
+
+        Edit 54 SPEED: the old path ran refresh_me + profile
+        download + bio + currency fetch (up to 15s) + ping +
+        compose + send + poll SEQUENTIALLY on every summon.
+        Now: independent fetches run in parallel (asyncio.gather
+        with short timeouts), currency/ping come from last-known
+        values with a background refresh, the profile photo is
+        cached, and the composed photo's file_id is cached keyed
+        by minute+state hash — a repeat summon in the same
+        minute with the same state skips compose/send/poll
+        entirely. Any failure returns False and the summon falls
+        back to the text article — the panel always appears."""
         composed_path = None
         sent = None
         try:
-            # Edit 48 — the name is fetched FRESH at every compose
-            # (await get_me(), never the connect-time cache: that
-            # stale cache is why the photo kept showing «سلف اتکر»
-            # and why turning the clock/font on never updated it).
-            await self._refresh_me()
             os.makedirs(CACHE_DIR, exist_ok=True)
             profile_path = os.path.join(
                 CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
-            try:
-                got = await self.client.download_profile_photo(
-                    self.owner_id, file=profile_path)
-                if not got or not os.path.exists(profile_path) \
-                        or os.path.getsize(profile_path) == 0:
-                    profile_path = None
-            except Exception as e:
-                log("panel photo: profile download failed:", e)
+            have_profile = os.path.exists(profile_path) \
+                and os.path.getsize(profile_path) > 0
+            if not have_profile:
                 profile_path = None
-            composed_path = os.path.join(
-                CACHE_DIR, "panel_home_%d.jpg" % self.owner_id)
-            # Edit 47 — the subscription box value, fresh from the
-            # selfbot_accounts row (the mini app's exact format).
+
+            async def _bio():
+                if not panel_option_is_on("panel_opt_bio"):
+                    return None
+                try:
+                    about = await asyncio.wait_for(
+                        self._get_current_about(), timeout=3)
+                except Exception:
+                    return None
+                return about if about and about.strip() else None
+
+            async def _profile():
+                if have_profile:
+                    return profile_path
+                try:
+                    got = await asyncio.wait_for(
+                        self.client.download_profile_photo(
+                            self.owner_id,
+                            file=os.path.join(
+                                CACHE_DIR,
+                                "panel_profile_%d.jpg"
+                                % self.owner_id)),
+                        timeout=4)
+                    path = os.path.join(
+                        CACHE_DIR,
+                        "panel_profile_%d.jpg" % self.owner_id)
+                    if got and os.path.exists(path) \
+                            and os.path.getsize(path) > 0:
+                        self._profile_photo_cache = (
+                            path, time.time())
+                        return path
+                except Exception as e:
+                    log("panel photo: profile download failed:", e)
+                return None
+
+            async def _refresh():
+                try:
+                    await asyncio.wait_for(
+                        self._refresh_me(), timeout=3)
+                except Exception:
+                    pass
+
+            _r, bio, profile_path = await asyncio.gather(
+                _refresh(), _bio(), _profile())
+            name = self._panel_display_name()
             sub_value = subscription_box_value(
                 self.owner_id, get_account_row(self.owner_id))
-            # Edit 50 — بیوگرافی box (پنل page option): the bio is
-            # fetched FRESH at compose. Edit 51 — shown AS-IS,
-            # including the bio-clock time prefix (Ali: ساعت بیو is
-            # on but its time did not show in the box because Edit
-            # 50 stripped it). Empty bio -> compose draws no box.
-            bio = None
-            if panel_option_is_on("panel_opt_bio"):
-                about = await self._get_current_about()
-                if about and about.strip():
-                    bio = about
-            # Edit 53 — قیمت ارز cards + مشخصات box data.
+            # Currency: last-known ONLY (never await the feed);
+            # a background task refreshes it for next time.
             currencies = None
             selected = panel_currencies()
             if selected:
-                data = await asyncio.to_thread(fetch_currency_data)
+                data, _ts = _currency_cache_read()
                 if data:
                     currencies = []
-                    for key, fa, en, code, _field in CURRENCIES:
+                    for key, fa, en, code, _f in CURRENCIES:
                         if key in selected and key in data:
                             currencies.append({
                                 "key": key, "fa": fa, "en": en,
@@ -5257,7 +6354,7 @@ class SelfBot:
                     currencies = currencies or None
             specs = None
             if panel_option_is_on("panel_opt_specs"):
-                ms = await self.measure_ping()
+                ms = self._last_ping_ms
                 specs = [
                     ("ساعت", "روشن"
                      if get_state("clock_on", "0") == "1"
@@ -5272,45 +6369,70 @@ class SelfBot:
                     ("ریسنت", "روشن" if recent_is_on()
                      else "خاموش"),
                 ]
+            # Background refresh (currency/ping/profile) — the
+            # summon never waits for it.
+            try:
+                asyncio.create_task(self._panel_bg_refresh())
+            except Exception:
+                pass
+            state_hash = self._panel_state_hash(
+                name, bio, currencies, specs, sub_value)
+            cached = self._panel_photo_cache.get(state_hash)
+            if cached and cached[0] \
+                    and time.time() - cached[1] < 120:
+                set_panel_state(
+                    self.owner_id,
+                    panel_photo_file_id=cached[0],
+                    panel_photo_pending=0)
+                return True
+            composed_path = os.path.join(
+                CACHE_DIR, "panel_home_%d_%s.jpg"
+                % (self.owner_id, state_hash[:10]))
             if not compose_panel_image(
-                    profile_path, self._panel_display_name(),
-                    composed_path, sub_value=sub_value,
-                    user_id=self.owner_id, self_on=self_is_on(),
-                    bio=bio, currencies=currencies, specs=specs):
+                    profile_path, name, composed_path,
+                    sub_value=sub_value, user_id=self.owner_id,
+                    self_on=self_is_on(), bio=bio,
+                    currencies=currencies, specs=specs):
                 return False
-            # Clear any stale file_id first: only the file_id of
-            # THIS summon's image may answer the inline query.
             set_panel_state(self.owner_id, panel_photo_file_id="",
                             panel_photo_pending=int(time.time()))
-            sent = await self.client.send_file(username, composed_path)
+            sent = await self.client.send_file(username,
+                                               composed_path)
             self._mark_own(sent)
-            deadline = time.time() + PANEL_PHOTO_WAIT_SECONDS
+            deadline = time.time() + min(
+                PANEL_PHOTO_WAIT_SECONDS, 4.0)
             while time.time() < deadline:
                 state = get_panel_state(self.owner_id)
-                if state.get("panel_photo_file_id"):
+                file_id = state.get("panel_photo_file_id")
+                if file_id:
+                    self._panel_photo_cache[state_hash] = (
+                        file_id, time.time())
+                    # Keep the cache tiny.
+                    if len(self._panel_photo_cache) > 8:
+                        oldest = min(
+                            self._panel_photo_cache.items(),
+                            key=lambda kv: kv[1][1])[0]
+                        self._panel_photo_cache.pop(oldest, None)
                     return True
-                await asyncio.sleep(0.1)
-            log("panel photo: helper did not store a file_id in time, "
-                "text fallback")
+                await asyncio.sleep(0.05)
+            log("panel photo: helper did not store a file_id in "
+                "time, text fallback")
             return False
         except Exception as e:
             log("panel photo handoff failed:", e)
             return False
         finally:
-            # Cleanup: the photo message in the helper chat and the
-            # temp files go away; the stored file_id stays valid.
             set_panel_state(self.owner_id, panel_photo_pending=0)
             if sent is not None:
                 try:
                     await sent.delete()
                 except Exception:
                     pass
-            for path in (profile_path, composed_path):
-                if path:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+            if composed_path:
+                try:
+                    os.remove(composed_path)
+                except OSError:
+                    pass
 
     async def _resolve_chat_entity(self, chat_id, hint=None):
         """The entity to click/delete in chat_id. Edit 48 — a bare
@@ -5360,7 +6482,8 @@ class SelfBot:
             data = {}
         data[token] = {"chat_id": int(chat_id or 0),
                        "message_id": int(msg_id or 0),
-                       "kind": kind, "ts": int(time.time())}
+                       "kind": kind, "ts": int(time.time()),
+                       "last_tap": int(time.time())}
         # Prune: keep the newest 20, drop anything over a week old.
         items = sorted(data.items(),
                        key=lambda kv: kv[1].get("ts", 0), reverse=True)
@@ -5468,7 +6591,8 @@ class SelfBot:
     async def _helper_inline_send(self, chat_id, text=None,
                                   keyboard=None, reply_to=None,
                                   register=None, photo_url=None,
-                                  caption=None, hint=None):
+                                  caption=None, hint=None,
+                                  file_id=None, kind=None):
         """Send one helper message INTO chat_id via inline summon
         (the پنل mechanism). Returns {'chat_id','msg_id',
         'inline_message_id','token'} or None on failure (caller
@@ -5495,6 +6619,8 @@ class SelfBot:
             "text": text or "", "keyboard": keyboard or [],
             "photo_url": photo_url or "",
             "caption": caption or "",
+            "file_id": file_id or "",
+            "kind": kind or "",
         })
         entity = await self._resolve_chat_entity(chat_id, hint)
         try:
@@ -5560,7 +6686,19 @@ class SelfBot:
         while time.time() < deadline:
             value = get_state(key, "")
             if value:
-                return value
+                # Edit 54 ROOT CAUSE: the helper stores JSON
+                # {inline_message_id, chat_id, msg_id, ts}; the
+                # old code returned the whole blob as the id, so
+                # every edit with it was rejected by Telegram
+                # (counter/proxy/autoclicker progress frozen).
+                try:
+                    parsed = json.loads(value)
+                    if isinstance(parsed, dict):
+                        return str(parsed.get(
+                            "inline_message_id") or "")
+                except Exception:
+                    pass
+                return value  # legacy plain-string form
             await asyncio.sleep(0.15)
         log("helper inline register: no inline_message_id for", key)
         return ""
@@ -5617,6 +6755,26 @@ class SelfBot:
             log("helper summon: panel record failed:", e)
 
     async def summon_helper_panel(self, event):
+        """Edit 54 — dedupe concurrent summons in the same chat:
+        a double-tap / double command shares ONE summon instead
+        of composing/sending twice and racing the panel state."""
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        task = self._panel_summon_tasks.get(chat_id)
+        if task is not None and not task.done():
+            try:
+                return await task
+            except Exception:
+                return False
+        task = asyncio.ensure_future(
+            self._summon_helper_panel_once(event))
+        self._panel_summon_tasks[chat_id] = task
+        try:
+            return await task
+        finally:
+            if self._panel_summon_tasks.get(chat_id) is task:
+                self._panel_summon_tasks.pop(chat_id, None)
+
+    async def _summon_helper_panel_once(self, event):
         """Edit 41 — summon the helper bot's panel into THIS chat
         via inline mode: inline_query the helper, click the panel
         result into event.chat_id. The clicked result is delivered
@@ -5710,6 +6868,130 @@ class SelfBot:
         log("panel delete: message %s in chat %s still present "
             "after retry" % (msg_id, chat_id))
         return False
+
+    async def _gdrive_action(self, op):
+        """گوگل درایو connect/disconnect/status/toggle.
+        Returns (text, data). Connect hands back the Google
+        consent URL (mini app opens data.auth_url; typed command
+        shows it as a link) — no password ever touches the bot."""
+        if op == "disconnect":
+            await asyncio.to_thread(
+                gdrive_revoke, self.owner_id)
+            return ("☁️ اتصال گوگل درایو قطع شد.", {
+                "connected": False, "email": ""})
+        if op == "status" or (op == "toggle"
+                              and gdrive_connected(
+                                  self.owner_id)):
+            row = gdrive_row(self.owner_id) or {}
+            connected = gdrive_connected(self.owner_id)
+            email = str(row.get("email") or get_state(
+                "gdrive_email", "") or "")
+            if connected:
+                return ("☁️ گوگل درایو وصله%s — تبدیل به لینک "
+                        "توی پوشه Teror درایوت آپلود می‌شه."
+                        % ((" (%s)" % email) if email else ""), {
+                            "connected": True, "email": email})
+            return ("☁️ گوگل درایو وصل نیست.", {
+                "connected": False, "email": ""})
+        # connect (or toggle while disconnected)
+        url = gdrive_auth_url(self.owner_id)
+        if not url:
+            domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+                      or "").strip().rstrip("/")
+            if domain and not domain.startswith("http"):
+                domain = "https://" + domain
+            return (GDRIVE_SETUP_TEXT
+                    % (domain or "https://<railway-domain>"), {
+                        "connected": False, "auth_url": ""})
+        return ("☁️ برای اتصال گوگل درایو روی لینک بزن و توی "
+                "صفحه گوگل تأیید کن (پسوردت رو به بات نمی‌دی):\n"
+                + url, {"connected": False, "auth_url": url})
+
+    async def _delete_account_core(self, confirmed):
+        """دیلیت اکانت after the double confirm. SAFEST design
+        (documented): with 2FA set we REFUSE in-bot deletion and
+        direct to my.telegram.org/delete — the mini app has no
+        password field, queueing a password through
+        helper_actions would persist it in the DB, and a typed
+        chat password is forbidden. Without 2FA the deletion is
+        immediate via DeleteAccountRequest. On success: wipe
+        local data + subscription so the supervisor never
+        respawns this account. STUBBED in tests only."""
+        if not confirmed:
+            return ("حذف اکانت تأیید نشده — از پنل یا مینی‌اپ "
+                    "مراحل تأیید رو کامل کن.")
+        if not self.client:
+            return "سلف وصل نیست — حذف اکانت انجام نشد."
+        try:
+            pwd = await self.client(GetPasswordRequest())
+        except Exception as e:
+            log("delete account: GetPassword failed:", e)
+            return ("نتونستم وضعیت رمز دومرحله‌ای رو چک کنم — "
+                    "حذف انجام نشد.")
+        if getattr(pwd, "has_password", False):
+            return ("🔐 اکانتت رمز دومرحله‌ای (2FA) داره. برای "
+                    "امنیت، حذف اکانت با 2FA از داخل بات انجام "
+                    "نمی‌شه (پسورد نباید توی چت یا دیتابیس بات "
+                    "بشینه). از my.telegram.org/delete با شماره‌ت "
+                    "وارد شو و اونجا حذفش کن.")
+        try:
+            await self.client(DeleteAccountRequest(
+                reason="", password=None))
+        except Exception as e:
+            name = type(e).__name__
+            if name in ("AuthKeyUnregisteredError",
+                        "UserDeactivatedBanError",
+                        "UserDeactivatedError",
+                        "SessionRevokedError",
+                        "ConnectionError", "TimeoutError"):
+                log("delete account: disconnect after delete "
+                    "(%s) — treating as success" % name)
+            else:
+                log("delete account failed:", name)
+                return ("حذف اکانت انجام نشد (%s) — از "
+                        "my.telegram.org/delete تلاش کن." % name)
+        # Success: wipe everything + subscription, stop respawn.
+        self._account_deleted = True
+        try:
+            await asyncio.to_thread(
+                gdrive_revoke, self.owner_id)
+        except Exception:
+            pass
+        try:
+            reset_all_user_data(self.owner_id)
+        except Exception as e:
+            log("delete account: local wipe failed:", e)
+        # Subscription row lives in the MAIN DB for subscribers
+        # (their own DB may not have it) — delete from both so
+        # the supervisor never respawns a deleted account.
+        for _path in {DB_PATH, MAIN_DB_PATH}:
+            try:
+                with db(_path) as c:
+                    c.execute(
+                        "DELETE FROM selfbot_accounts "
+                        "WHERE user_id = ?", (self.owner_id,))
+            except Exception:
+                pass
+        try:
+            await self.client.disconnect()
+        except Exception:
+            pass
+        self.client = None
+        return "اکانت تلگرامت حذف شد. خداحافظ 👋"
+
+    async def _send_spam_text(self, chat_id, text):
+        """One normal-spam message honouring انتخاب روش اسپم:
+        helper mode sends via the helper inline summon (5-by-5
+        pacing is the caller's); account mode / helper failure
+        falls back to the account so spam never silently dies."""
+        if spam_method() == "helper":
+            sent = await self._helper_inline_send(chat_id, text)
+            if sent:
+                return True
+            log("spam: helper send failed, account fallback")
+        msg = await self.client.send_message(chat_id, text)
+        self._mark_own(msg)
+        return True
 
     async def _exec_mini_action(self, name, payload):
         """Mini-app action -> nonce-matched result in
@@ -5826,10 +7108,38 @@ class SelfBot:
                               for r in rows) or "—"))
             elif name == "pv_clear_muted":
                 _pv_user_set_save("pv_muted", set())
+                set_state("pv_muted_exp", "{}")
                 done("لیست سکوت پیوی پاک شد")
             elif name == "pv_clear_banned":
                 _pv_user_set_save("pv_banned", set())
+                set_state("pv_banned_exp", "{}")
                 done("لیست بن پیوی پاک شد")
+            elif name in ("gdrive_connect", "gdrive_disconnect",
+                          "gdrive_status"):
+                op = name[len("gdrive_"):]
+                text, data = await self._gdrive_action(op)
+                done(plain(text), data)
+            elif name == "delete_account":
+                done(plain(await self._delete_account_core(
+                    bool(payload.get("confirmed")))))
+            elif name == "spam_method":
+                method = str(payload.get("method")
+                             or spam_method())
+                if method not in ("account", "helper"):
+                    method = "account"
+                set_state("spam_method", method)
+                done("روش اسپم: %s" % (
+                    "هلپر" if method == "helper" else "اکانت"),
+                    {"spam_method": method})
+            elif name == "lastseen_dest":
+                dest = str(payload.get("dest")
+                           or lastseen_dest())
+                if dest not in ("saved", "helper"):
+                    dest = "saved"
+                set_state("lastseen_dest", dest)
+                done("مقصد چک لست سین: %s" % (
+                    "هلپر بات" if dest == "helper"
+                    else "سیو مسیج"), {"lastseen_dest": dest})
             elif name == "id":
                 me = await self._refresh_me()
                 uname = getattr(me, "username", "") or ""
@@ -5955,9 +7265,9 @@ class SelfBot:
             elif name == "autoclicker":
                 link = str(payload.get("link") or "").strip()
                 if payload.get("on") is False:
-                    run = self._autoclicker
-                    if run:
-                        await self._autoclicker_leave(run)
+                    engine = self._autoclicker_engine
+                    if engine is not None:
+                        engine.cancel()
                         done("اتو کلیکر متوقف شد و از چنل‌ها لفت داد")
                     else:
                         done("اتو کلیکری در حال اجرا نیست")
@@ -5983,8 +7293,7 @@ class SelfBot:
             if not self_is_on():
                 break
             try:
-                msg = await self.client.send_message(chat_id, text)
-                self._mark_own(msg)
+                await self._send_spam_text(chat_id, text)
             except Exception as e:
                 log("mini spam failed:", e)
                 break
@@ -6034,6 +7343,7 @@ class SelfBot:
         set_state("lastseen_watch", json.dumps({
             "user_id": int(user.id), "username": username,
             "name": name, "online": online,
+            "last_change_ts": int(time.time()),
         }, ensure_ascii=False))
         self._lastseen_state = online
         return "چک لست سین @%s روشن شد — الان %sه" % (
@@ -6863,9 +8173,13 @@ class SelfBot:
                     log("downloader error notice failed:", e)
             return True  # a link was found (and already deleted)
         try:
-            sent = await self.client.send_file(
-                chat_id, out_path, caption=caption, thumb=thumb_path)
-            self._mark_own(sent)
+            # Edit 54 — downloads arrive via the helper inline.
+            if not await self._deliver_file_inline(
+                    chat_id, out_path, "video", caption=caption):
+                sent = await self.client.send_file(
+                    chat_id, out_path, caption=caption,
+                    thumb=thumb_path)
+                self._mark_own(sent)
         except Exception as e:
             log("downloader send failed:", e)
             if own:
@@ -6966,11 +8280,16 @@ class SelfBot:
             if not _download_url_to_file(thumb, thumb_path):
                 thumb_path = None
         try:
-            sent = await self.client.send_file(
-                chat_id, out_path,
-                caption=(title or picker.get("title") or None),
-                thumb=thumb_path)
-            self._mark_own(sent)
+            if not await self._deliver_file_inline(
+                    chat_id, out_path, "video",
+                    caption=(title or picker.get("title")
+                             or None)):
+                sent = await self.client.send_file(
+                    chat_id, out_path,
+                    caption=(title or picker.get("title")
+                             or None),
+                    thumb=thumb_path)
+                self._mark_own(sent)
         except Exception as e:
             log("shorts picker send failed:", e)
         finally:
@@ -7167,12 +8486,17 @@ class SelfBot:
             img = Image.open(src).convert("RGBA")
             img.thumbnail((512, 512), Image.LANCZOS)
             img.save(out, "WEBP")
-            sent = await self.client.send_file(
-                dest, out,
-                attributes=[DocumentAttributeSticker(alt="✨", stickerset=InputStickerSetEmpty())],
-                reply_to=(msg.id if msg is not None and not panel else None),
-            )
-            self._mark_own(sent)
+            # Edit 54 — the made sticker comes from the HELPER
+            # inline in this chat (not the account / GIFs).
+            if not await self._deliver_file_inline(
+                    dest, out, "sticker",
+                    reply_to=(msg.id if msg is not None
+                              and not panel else None)):
+                sent = await self.client.send_file(
+                    dest, out,
+                    attributes=[DocumentAttributeSticker(alt="✨", stickerset=InputStickerSetEmpty())],
+                    reply_to=(msg.id if msg is not None and not panel else None))
+                self._mark_own(sent)
             return True, "استیکر ساخته شد"
         except Exception as e:
             log("make_sticker failed:", e)
@@ -7247,10 +8571,14 @@ class SelfBot:
                 )
                 if res.returncode != 0 or not os.path.exists(out):
                     raise RuntimeError("ffmpeg failed")
-            sent = await self.client.send_file(
-                dest, out,
-                reply_to=(msg.id if msg is not None and not panel else None))
-            self._mark_own(sent)
+            if not await self._deliver_file_inline(
+                    dest, out, "gif",
+                    reply_to=(msg.id if msg is not None
+                              and not panel else None)):
+                sent = await self.client.send_file(
+                    dest, out,
+                    reply_to=(msg.id if msg is not None and not panel else None))
+                self._mark_own(sent)
             return True, "گیف ساخته شد"
         except Exception as e:
             log("make_gif failed:", e)
@@ -7365,26 +8693,37 @@ class SelfBot:
         elif key == "delete":
             # Edit 50 — حذف <n> / حذف as a reply (owner-only).
             asyncio.create_task(self.delete_command(payload, event))
+        elif key == "gdrive":
+            asyncio.create_task(self.gdrive_command(payload, event))
+        elif key == "spam_method":
+            set_state("spam_method", payload)
+            await self._notify(
+                event, "روش اسپم شد: %s" % (
+                    "هلپر" if payload == "helper" else "اکانت"))
+        elif key == "delete_account":
+            asyncio.create_task(
+                self.delete_account_command(event))
         elif key == "pv":
             # Edit 50 — پیوی guard typed commands (owner-only).
-            # Edit 52 — bare سکوت/حذف سکوت typed in a GROUP means
-            # the group mute (reply-based); in PV it stays پیوی.
+            # سکوت/حذف سکوت typed in a GROUP means the group
+            # mute (timed too, Edit 54); in PV it stays پیوی.
             if payload[0] in ("mute", "unmute") \
                     and getattr(event, "is_group", False):
                 asyncio.create_task(self.group_command(
-                    (payload[0], None, None), event))
+                    (payload[0], payload[1], None), event))
             else:
                 asyncio.create_task(self.pv_command(payload, event))
         elif key == "misc":
-            kind, arg, on = payload
+            kind, arg, on = payload[:3]
             if kind == "presence":
                 asyncio.create_task(
                     self.presence_command(arg, on, event))
             elif kind == "currency":
                 asyncio.create_task(self.currency_command(event))
             elif kind == "lastseen":
-                asyncio.create_task(
-                    self.lastseen_command(arg, on, event))
+                dest = payload[3] if len(payload) > 3 else None
+                asyncio.create_task(self.lastseen_command(
+                    arg, on, event, dest=dest))
             elif kind == "counter":
                 asyncio.create_task(self.counter_command(on, event))
         elif key == "proxy":
@@ -7392,7 +8731,15 @@ class SelfBot:
         elif key == "autoclicker":
             asyncio.create_task(self.autoclicker_start(event))
         elif key == "group":
-            asyncio.create_task(self.group_command(payload, event))
+            # Edit 54 — بن/سکوت typed in a PV is the PV ban/mute
+            # (block / auto-delete, timed with auto-unblock).
+            if payload[0] in ("ban", "unban", "mute", "unmute") \
+                    and getattr(event, "is_private", False):
+                asyncio.create_task(self.pv_command(
+                    (payload[0], payload[1]), event))
+            else:
+                asyncio.create_task(
+                    self.group_command(payload, event))
         elif key == "chat":
             asyncio.create_task(self.chat_command(payload, event))
         elif key == "game":
@@ -7490,7 +8837,8 @@ class SelfBot:
                 text = (getattr(event.message, "text", None)
                         or "").strip().lstrip("@")
                 set_panel_state(self.owner_id, awaiting="")
-                await self.lastseen_command(text, True, event)
+                await self.lastseen_command(
+                    text, True, event, ask_dest=True)
             elif awaiting == "filter_word":
                 text = (getattr(event.message, "text", None)
                         or "").strip()
@@ -7804,11 +9152,9 @@ class SelfBot:
         if msg is None or self._is_own(
                 getattr(event, "chat_id", None), getattr(msg, "id", 0) or 0):
             return
-        # Edit 53 — آفلاین mode: messaging someone in PV makes Ali
-        # online TO THEM only (privacy exception).
-        _cid = int(getattr(event, "chat_id", 0) or 0)
-        if _cid > 0 and _cid != int(self.owner_id or 0):
-            asyncio.create_task(self._presence_note_messaged(_cid))
+        # Edit 54 — آفلاین no longer adds messaged people to
+        # AllowUsers permanently; Telegram's native ~30s online
+        # leak after messaging is the mechanism.
         # Edit 42 — a reply to the recorded panel message is panel
         # input (handle_panel_reply), never a command and never a
         # media link. This runs BEFORE parse_command, and before the
@@ -8458,11 +9804,154 @@ class SelfBot:
             except Exception as e:
                 log("turn off features failed:", e)
 
+    # ----- Edit 54: deliveries via the helper bot -----
+    # Saved deleted messages, made stickers/GIFs and downloads
+    # used to land in Saved Messages / the GIFs section as the
+    # ACCOUNT's messages. Now: in-chat creations/downloads are
+    # summoned INLINE via the helper (cached file_id result);
+    # private files go to the helper bot's PV; Saved Messages is
+    # only the fallback when the helper cannot deliver.
+    _DELIVERY_KINDS = {
+        "photo": "photo", "video": "video", "ttl_video": "video",
+        "video_note": "video", "document": "document",
+        "sticker": "sticker", "gif": "mpeg4_gif",
+        "animation": "mpeg4_gif", "audio": "audio",
+        "voice": "voice",
+    }
+
+    async def _helper_file_id(self, path, kind):
+        """Upload a local file to the helper chat once to obtain
+        its Bot API file_id (caption token; helper parks it in
+        state). Serialized so file_ids never cross. Returns
+        (file_id, bot_kind) or ('', '')."""
+        if not self._helper_connected() or not self.client:
+            return "", ""
+        helper = get_helper(self.owner_id) or {}
+        username = helper.get("username") or ""
+        if not username or not os.path.exists(path):
+            return "", ""
+        if self._delivery_lock is None:
+            self._delivery_lock = asyncio.Lock()
+        async with self._delivery_lock:
+            import secrets
+            token = secrets.token_hex(6)
+            set_state("helper_delivery_file_" + token, "")
+            attrs = None
+            if kind == "sticker":
+                attrs = [DocumentAttributeSticker(
+                    alt="✨", stickerset=InputStickerSetEmpty())]
+            elif kind in ("gif", "animation"):
+                attrs = [DocumentAttributeAnimated()]
+            sent = None
+            try:
+                sent = await self.client.send_file(
+                    username, path,
+                    caption="delivery:" + token,
+                    attributes=attrs,
+                    voice_note=(kind == "voice"),
+                    video_note=(kind == "video_note"))
+                self._mark_own(sent)
+                deadline = time.time() + 8.0
+                while time.time() < deadline:
+                    raw = get_state(
+                        "helper_delivery_file_" + token, "")
+                    if raw:
+                        data = json.loads(raw)
+                        return (str(data.get("file_id") or ""),
+                                str(data.get("kind") or ""))
+                    await asyncio.sleep(0.1)
+                log("delivery: helper did not park a file_id")
+                return "", ""
+            except Exception as e:
+                log("delivery handoff failed:", e)
+                return "", ""
+            finally:
+                set_state("helper_delivery_file_" + token, "")
+                if sent is not None:
+                    try:
+                        await sent.delete()
+                    except Exception:
+                        pass
+
+    async def _deliver_file_inline(self, chat_id, path, kind,
+                                   caption=None, reply_to=None):
+        """Deliver a file INTO chat_id via the helper inline
+        summon. True on success."""
+        file_id, bot_kind = await self._helper_file_id(path, kind)
+        if not file_id:
+            return False
+        inline_kind = {
+            "animation": "mpeg4_gif", "sticker": "sticker",
+            "video": "video", "document": "document",
+            "photo": "photo", "audio": "audio",
+            "voice": "voice",
+        }.get(bot_kind, self._DELIVERY_KINDS.get(
+            kind, "document"))
+        sent = await self._helper_inline_send(
+            int(chat_id), caption=caption or "",
+            reply_to=reply_to, file_id=file_id, kind=inline_kind)
+        return sent is not None
+
+    async def _deliver_file_private(self, path, kind,
+                                    caption=None):
+        """Deliver a private file to the helper bot's PV (recent
+        saves, دانلود, آپدیت). True on success; caller falls
+        back to Saved Messages."""
+        file_id, bot_kind = await self._helper_file_id(path, kind)
+        if not file_id:
+            return False
+        method, field = {
+            "sticker": ("sendSticker", "sticker"),
+            "animation": ("sendAnimation", "animation"),
+            "video": ("sendVideo", "video"),
+            "document": ("sendDocument", "document"),
+            "photo": ("sendPhoto", "photo"),
+            "audio": ("sendAudio", "audio"),
+            "voice": ("sendVoice", "voice"),
+        }.get(bot_kind, ("sendDocument", "document"))
+        data = {"chat_id": self.owner_id, field: file_id}
+        if caption and method != "sendSticker":
+            data["caption"] = caption[:1024]
+            data["parse_mode"] = "HTML"
+        try:
+            res = self.helper_api(method, data)
+            return bool(res and res.get("ok"))
+        except Exception as e:
+            log("delivery helper PV failed:", e)
+            return False
+
+    async def _deliver_text_private(self, text):
+        """Private text (deleted-message notice) via helper PV,
+        Saved Messages fallback."""
+        if self._helper_connected():
+            try:
+                res = self.helper_api("sendMessage", {
+                    "chat_id": self.owner_id, "text": text,
+                    "parse_mode": "HTML"})
+                if res and res.get("ok"):
+                    return True
+            except Exception as e:
+                log("delivery text helper PV failed:", e)
+        sent = await self.client.send_message(
+            "me", text, parse_mode="html")
+        self._mark_own(sent)
+        return True
+
     async def save_media_to_saved_messages(self, path, kind, header, text):
-        """Send a media file to Saved Messages. Video messages
-        (round videos) cannot carry a visible caption, so the details
-        go in a reply under the saved video instead."""
+        """Deliver a saved media file: Edit 54 — via the HELPER
+        bot's PV (recent/timed/آپدیت saves no longer land in
+        Saved Messages); Saved Messages only as fallback. Video
+        messages cannot carry a visible caption, so the details
+        follow as a text."""
         caption = header + ("\n\n" + text if text else "")
+        if kind == "video_note":
+            if await self._deliver_file_private(
+                    path, kind, caption=None):
+                await self._deliver_text_private(caption)
+                return None
+        elif await self._deliver_file_private(
+                path, kind, caption=caption):
+            return None
         if kind == "video_note":
             sent = await self.client.send_file(
                 "me", path, video_note=True,
@@ -8567,16 +10056,15 @@ class SelfBot:
         # Edit 52 — a dice-emoji reply to a بازی match is a roll.
         if await self._game_roll_tick(event):
             return
-        # Edit 52 — اتو کلیکر: feed the target bot's messages.
-        if self._autoclicker is not None:
+        # Edit 54 — اتو کلیکر engine transport feed.
+        if self._autoclicker_engine is not None:
             sender_name = ""
             try:
                 sender = await event.get_sender()
                 sender_name = getattr(sender, "username", "") or ""
             except Exception:
                 pass
-            if sender_name.lower() == self._autoclicker["bot"].lower():
-                self._autoclicker["queue"].put_nowait(msg)
+            self._autoclicker_feed(sender_name, msg)
         text = (msg.text or "").strip()
         sender_id = getattr(event, "sender_id", None)
         # 1) A manager's dot-prefixed command (e.g. ".پینگ") — the dot
@@ -8602,15 +10090,14 @@ class SelfBot:
         # reach it now, via on_command_message.)
         if sender_id and await self.enemy_auto_reply(event):
             return
-        # 3) The recent cache. Edit 53 — PV always; group/channel
-        # only while ریسنت گروه/چنل is on (volume control).
-        if getattr(event, "is_private", False):
-            chat_kind = "pv"
-        elif getattr(event, "is_channel", False):
-            chat_kind = "channel"
-        elif getattr(event, "is_group", False):
-            chat_kind = "group"
-        else:
+        # 3) The recent cache. Edit 54 ROOT CAUSE: is_channel is
+        # True for SUPERGROUPS too and was checked before
+        # is_group, so supergroup messages were filed as
+        # 'channel' (ریسنت گروه looked broken; the channel
+        # toggle gated both). classify_chat_kind uses the
+        # entity's megagroup/broadcast flags.
+        chat_kind = classify_chat_kind(event)
+        if not chat_kind:
             return
         if chat_kind == "group" and not recent_group_is_on():
             return
@@ -8833,16 +10320,12 @@ class SelfBot:
                     except OSError:
                         pass
                 elif text:
-                    sent = await self.client.send_message(
-                        "me", header + "\n\n" + html.escape(text),
-                        parse_mode="html")
-                    self._mark_own(sent)
+                    await self._deliver_text_private(
+                        header + "\n\n" + html.escape(text))
                 else:
-                    sent = await self.client.send_message(
-                        "me",
-                        header + "\n<i>(رسانه قابل بازیابی نبود)</i>",
-                        parse_mode="html")
-                    self._mark_own(sent)
+                    await self._deliver_text_private(
+                        header
+                        + "\n<i>(رسانه قابل بازیابی نبود)</i>")
             except Exception as e:
                 log("recent save failed:", e)
 
@@ -8907,12 +10390,15 @@ class SelfBot:
                     except Exception as e:
                         log("download thumb/attrs failed:", e)
                         attrs, thumb_path = None, None
-                    sent = await self.client.send_file(
-                        "me", path, caption=text or None, parse_mode="html",
-                        voice_note=(kind == "voice"), video_note=(kind == "video_note"),
-                        attributes=attrs, thumb=thumb_path,
-                    )
-                    self._mark_own(sent)
+                    if not await self._deliver_file_private(
+                            path, kind, caption=text or None):
+                        sent = await self.client.send_file(
+                            "me", path, caption=text or None,
+                            parse_mode="html",
+                            voice_note=(kind == "voice"),
+                            video_note=(kind == "video_note"),
+                            attributes=attrs, thumb=thumb_path)
+                        self._mark_own(sent)
                     try:
                         os.remove(path)
                         if thumb_path:
@@ -8920,8 +10406,8 @@ class SelfBot:
                     except OSError:
                         pass
             elif text:
-                sent = await self.client.send_message("me", text)
-                self._mark_own(sent)
+                await self._deliver_text_private(
+                    html.escape(text))
             else:
                 # No text and no downloadable media (a poll, a dice,
                 # a bare link preview...): forward it as-is.
@@ -8930,7 +10416,7 @@ class SelfBot:
         except Exception as e:
             log("download save failed:", e)
             return False, "<b>❌ دانلود نشد</b> — " + str(e)[:100]
-        return True, "<b>✅ دانلود شد و توی سیو مسیج ذخیره شد</b>"
+        return True, "<b>✅ دانلود شد و از طریق هلپر فرستاده شد</b>"
 
     async def download_message(self, link, event):
         """دانلود <link>: the command path — save the linked message
@@ -8970,10 +10456,45 @@ class SelfBot:
             log("save: could not delete the command message:", e)
 
     async def _save_message(self, target_msg, dest="me"):
-        """Forward one message to dest (Saved Messages by default).
-        Returns (ok, note): the plain outcome line. A forward
-        failure is reported to Saved Messages, as before. The
-        command path and the panel path share it."""
+        """Save one message: Edit 54 — the default destination is
+        the HELPER bot's PV (download + deliver, no forward
+        header, nothing in Saved/GIFs); an explicit سیو <id>
+        still forwards to that id. Returns (ok, note)."""
+        if dest == "me" and self._helper_connected():
+            try:
+                kind = self._media_kind(target_msg)
+                text = (getattr(target_msg, "text", "") or "")
+                if kind:
+                    os.makedirs(CACHE_DIR, exist_ok=True)
+                    ext = ""
+                    try:
+                        ext = getattr(
+                            getattr(target_msg, "file", None),
+                            "ext", "") or ""
+                    except Exception:
+                        pass
+                    path = os.path.join(
+                        CACHE_DIR, "save_%d%s"
+                        % (int(time.time() * 1000), ext))
+                    got = await target_msg.download_media(file=path)
+                    if got and os.path.exists(path) \
+                            and os.path.getsize(path) > 0:
+                        try:
+                            if await self._deliver_file_private(
+                                    path, kind,
+                                    caption=text or None):
+                                return True, "سیو شد"
+                        finally:
+                            try:
+                                os.remove(path)
+                            except OSError:
+                                pass
+                elif text:
+                    await self._deliver_text_private(
+                        html.escape(text))
+                    return True, "سیو شد"
+            except Exception as e:
+                log("save via helper failed, forward fallback:", e)
         try:
             sent = await self.client.forward_messages(dest, target_msg)
             self._mark_own(sent)
@@ -9080,135 +10601,264 @@ class SelfBot:
 
     async def video_link_command(self, event, target=None, src_path=None,
                                  dest_chat_id=None, panel=False):
-        """تبدیل به لینک: reply to a video or a file/document
-        -> download it into dl/ (php -S serves it from the web root)
-        and reply with a copyable download link + the file size.
-        The link exposes the Railway public domain to whoever
-        receives it — inherent to the feature. Subscribers: 500 MB
-        per conversion; the main owner: no limit. Files live 7 days
-        (prune_dl_dir, hourly in run()). No reply -> silent.
-        Edit 42 — the panel params work as in make_sticker: the
-        target message + an already-downloaded file (moved into dl/
-        under its final name), the link + size is the returned
-        outcome text (the panel edits it in); the command path
-        still replies it itself."""
+        """تبدیل به لینک: reply to a video/file -> a copyable
+        download link + size. Edit 54: LIVE feedback in ONE
+        status message edited through در حال دانلود % / در حال
+        آپلود % / done+link / clean error; when گوگل درایو is
+        connected the file uploads to Drive (resumable, anyone-
+        reader) and the Drive link comes back, else the local
+        /dl/ link. Panel path edits the panel instead."""
         msg = event.message if event is not None else None
+        chat_id = int(dest_chat_id or getattr(event, "chat_id", 0)
+                      or 0)
+        status = {"inline_id": "", "msg_id": 0, "last": -10,
+                  "helper": False}
+
+        async def set_status(text, force=False):
+            if panel:
+                self.edit_panel(text)
+                return
+            now = time.time()
+            if not force and now - status["last"] < 1.5:
+                return
+            status["last"] = now
+            if status["inline_id"]:
+                self._helper_inline_edit(
+                    status["inline_id"], text, keyboard=[])
+                return
+            if status["helper"]:
+                return  # uneditable helper msg; finish() replies
+            if status["msg_id"] and self.client:
+                try:
+                    await self.client.edit_message(
+                        chat_id, status["msg_id"], text,
+                        parse_mode="html")
+                except Exception:
+                    pass
+                return
+            import secrets
+            reg = "hreg:videolink:" + secrets.token_hex(4)
+            sent = await self._helper_inline_send(
+                chat_id, text,
+                keyboard=[[{"text": "⏳",
+                            "callback_data": reg,
+                            "style": "primary"}]],
+                register=reg)
+            if sent is not None:
+                status["helper"] = True
+                status["msg_id"] = int(sent.get("msg_id") or 0)
+                status["inline_id"] = str(
+                    sent.get("inline_message_id") or "")
+                # Registration-free edits need the inline id;
+                # without it, replace-by-delete at the end.
+                return
+            if self.client and chat_id:
+                try:
+                    m = await self.client.send_message(
+                        chat_id, text, parse_mode="html")
+                    self._mark_own(m)
+                    status["msg_id"] = int(
+                        getattr(m, "id", 0) or 0)
+                except Exception:
+                    pass
+
+        async def finish(text):
+            if panel:
+                return
+            if status["inline_id"]:
+                await set_status(text, force=True)
+            elif status["helper"]:
+                # Helper status message we cannot edit (registration
+                # never arrived): delete it and reply the final
+                # text so the link is always visible.
+                if status["msg_id"] and self.client:
+                    try:
+                        await self.client.delete_messages(
+                            chat_id, [status["msg_id"]],
+                            revoke=True)
+                    except Exception:
+                        pass
+                await self._reply(event, text)
+            elif status["msg_id"]:
+                await set_status(text, force=True)
+            else:
+                await self._reply(event, text)
+
         if target is None:
-            reply_to = getattr(msg, "reply_to", None) if msg is not None else None
-            reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+            reply_to = getattr(msg, "reply_to", None) \
+                if msg is not None else None
+            reply_to_msg_id = getattr(
+                reply_to, "reply_to_msg_id", None)
             if not reply_to_msg_id:
                 return False, ""
             try:
-                target = await self.client.get_messages(event.chat_id, ids=reply_to_msg_id)
+                target = await self.client.get_messages(
+                    event.chat_id, ids=reply_to_msg_id)
             except Exception:
                 target = None
             if target is None:
                 err = "<b>❌ پیام ریپلای‌شده پیدا نشد</b>."
-                if not panel:
-                    await self._reply(event, err)
+                await finish(err)
                 return False, err
         kind = self._media_kind(target)
-        if kind not in ("video", "ttl_video", "video_note", "document"):
-            err = "<b>❌ روی یه ویدیو یا فایل ریپلای کن</b> — تبدیل به لینک روی ویدیو و فایل کار می‌کنه."
-            if not panel:
-                await self._reply(event, err)
+        if kind not in ("video", "ttl_video", "video_note",
+                        "document"):
+            err = ("<b>❌ روی یه ویدیو یا فایل ریپلای کن</b> — "
+                   "تبدیل به لینک روی ویدیو و فایل کار می‌کنه.")
+            await finish(err)
             return False, err
         size = 0
         try:
-            size = int(getattr(getattr(target, "file", None), "size", 0) or 0)
+            size = int(getattr(getattr(target, "file", None),
+                               "size", 0) or 0)
         except Exception:
             pass
         if not self.is_owner and size > VIDEO_LINK_MAX_BYTES:
             err = "حجم ویدیو بیشتر از ۵۰۰ مگابایته"
-            if not panel:
-                await self._reply(event, err)
+            await finish(err)
             return False, err
+        drive_on = gdrive_connected(self.owner_id)
         domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "") or ""
-        if not domain:
-            log("video_link: RAILWAY_PUBLIC_DOMAIN is not set — cannot build the link")
-            err = "<b>❌ لینک ساخته نشد</b> — دامین عمومی تنظیم نشده."
-            if not panel:
-                await self._reply(event, err)
+        if not drive_on and not domain:
+            log("video_link: no Drive and no RAILWAY_PUBLIC_DOMAIN")
+            err = ("<b>❌ لینک ساخته نشد</b> — دامین عمومی تنظیم "
+                   "نشده و گوگل درایو هم وصل نیست.")
+            await finish(err)
             return False, err
-        # Filename: a file keeps its ORIGINAL name; a video gets a
-        # clean name (video_<id>.mp4). Sanitized, and unique in dl/.
         raw_name = ""
         try:
-            raw_name = getattr(getattr(target, "file", None), "name", "") or ""
+            raw_name = getattr(getattr(target, "file", None),
+                               "name", "") or ""
         except Exception:
             pass
         if kind == "document" and raw_name:
             filename = sanitize_dl_filename(raw_name)
         else:
             filename = sanitize_dl_filename(
-                raw_name or "video_%d.mp4" % int(getattr(target, "id", 0)),
-                default_ext="mp4",
-            )
+                raw_name or "video_%d.mp4"
+                % int(getattr(target, "id", 0)),
+                default_ext="mp4")
         dl_dir = dl_dir_for()
         try:
             os.makedirs(dl_dir, exist_ok=True)
         except OSError as e:
             log("video_link: could not create dl/:", e)
-            err = "<b>❌ لینک ساخته نشد</b> — پوشه دانلود در دسترس نیست."
-            if not panel:
-                await self._reply(event, err)
+            err = ("<b>❌ لینک ساخته نشد</b> — پوشه دانلود در "
+                   "دسترس نیست.")
+            await finish(err)
             return False, err
         path = unique_dl_path(dl_dir, filename)
-        # Edit 51 — the volume filled up and a 282 MB conversion
-        # died with a raw «No space left on device [Errno 28]».
-        # Make room FIRST (cleanup + oldest-first eviction); a
-        # panel src_path already lives on the same volume, so a
-        # move needs no extra space. Truly out of space gets a
-        # clean Persian error, never the raw Errno.
-        required = 0
-        if src_path is None:
-            required = size or VIDEO_LINK_MAX_BYTES
+        required = 0 if src_path is not None else (
+            size or VIDEO_LINK_MAX_BYTES)
         if not ensure_storage_space(required):
             err = ("<b>❌ دانلود نشد</b> — فضای ذخیره‌سازی پره و "
-                   "با پاکسازی هم جا باز نشد. چند دقیقه دیگه دوباره تلاش کن.")
-            if not panel:
-                await self._reply(event, err)
+                   "با پاکسازی هم جا باز نشد. چند دقیقه دیگه "
+                   "دوباره تلاش کن.")
+            await finish(err)
             return False, err
+        await set_status("⏳ در حال آماده‌سازی…", force=True)
         try:
             if src_path is None:
-                got = await target.download_media(file=path)
-                if not got or not os.path.exists(path) or os.path.getsize(path) == 0:
+                loop = asyncio.get_event_loop()
+                last_pct = [-1]
+
+                def _progress(current, total):
+                    if not total:
+                        return
+                    pct = int(current * 100 / total)
+                    if pct >= last_pct[0] + 10:
+                        last_pct[0] = pct
+                        asyncio.run_coroutine_threadsafe(
+                            set_status(
+                                "⏳ در حال دانلود… %d%%\n%s"
+                                % (pct, video_link_bar(pct))),
+                            loop)
+                try:
+                    got = await target.download_media(
+                        file=path, progress_callback=_progress)
+                except TypeError:
+                    got = await target.download_media(file=path)
+                if not got or not os.path.exists(path) \
+                        or os.path.getsize(path) == 0:
                     raise RuntimeError("download failed")
             else:
-                # Already downloaded by the panel handler: move it
-                # into dl/ under its final name (no second download).
                 shutil.move(src_path, path)
-                if not os.path.exists(path) or os.path.getsize(path) == 0:
+                if not os.path.exists(path) \
+                        or os.path.getsize(path) == 0:
                     raise RuntimeError("download failed")
         except Exception as e:
             log("video_link download failed:", e)
             if isinstance(e, OSError) and e.errno == 28:
-                # ENOSPC mid-download: one cleanup + retry is the
-                # caller's next attempt; the user sees clean Persian.
                 cleanup_storage()
-                err = ("<b>❌ دانلود نشد</b> — فضای ذخیره‌سازی پره. "
-                       "پاکسازی انجام شد، دوباره تلاش کن.")
+                err = ("<b>❌ دانلود نشد</b> — فضای ذخیره‌سازی "
+                       "پره. پاکسازی انجام شد، دوباره تلاش کن.")
             else:
-                err = "<b>❌ دانلود نشد</b> — دانلود فایل کامل نشد، دوباره تلاش کن."
-            if not panel:
-                await self._reply(event, err)
+                err = ("<b>❌ دانلود نشد</b> — دانلود فایل کامل "
+                       "نشد، دوباره تلاش کن.")
+            await finish(err)
             try:
                 os.remove(path)
             except OSError:
                 pass
             return False, err
-        url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(os.path.basename(path))
-        # Edit 52 — ledger the file's owner (6h/24h retention +
-        # per-user پاکسازی فضای ذخیره).
-        record_dl_file(os.path.basename(path), self.owner_id)
-        # Edit 50 — ledger the real size for the مشخصات 500 MB bar
-        # (per account, expires with the dl/ file).
-        record_video_link_usage(os.path.getsize(path))
         size_text = format_file_size(os.path.getsize(path))
-        outcome = "<code>%s</code>\nحجم: %s" % (html.escape(url), size_text)
-        if not panel:
-            await self._reply(event, outcome)
+        if drive_on:
+            await set_status("☁️ در حال آپلود به گوگل درایو… 0%",
+                             force=True)
+            loop = asyncio.get_event_loop()
+            last_pct = [-1]
+
+            def _up_progress(pct):
+                if pct >= last_pct[0] + 10 or pct == 100:
+                    last_pct[0] = pct
+                    asyncio.run_coroutine_threadsafe(
+                        set_status(
+                            "☁️ در حال آپلود به گوگل درایو… "
+                            "%d%%\n%s"
+                            % (pct, video_link_bar(pct))),
+                        loop)
+            try:
+                web_content, web_view = await asyncio.to_thread(
+                    gdrive_upload, self.owner_id, path,
+                    filename, None, None, _up_progress)
+            except Exception as e:
+                log("gdrive upload failed:", e)
+                web_content = web_view = ""
+            if web_content or web_view:
+                url = web_content or web_view
+                record_video_link_usage(os.path.getsize(path))
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                outcome = ("☁️ <b>لینک گوگل درایو:</b>\n"
+                           "<code>%s</code>\nحجم: %s"
+                           % (html.escape(url), size_text))
+                await finish(outcome)
+                return True, outcome
+            log("video_link: Drive upload failed, local fallback")
+            if not domain:
+                err = ("<b>❌ آپلود به گوگل درایو نشد</b> — دوباره "
+                       "تلاش کن یا اتصال درایو رو چک کن.")
+                await finish(err)
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                return False, err
+            await set_status(
+                "⚠️ آپلود درایو نشد — لینک محلی می‌سازم…",
+                force=True)
+        await set_status("⏳ در حال آپلود… 100%", force=True)
+        url = domain.rstrip("/") + "/dl/" + urllib.parse.quote(
+            os.path.basename(path))
+        record_dl_file(os.path.basename(path), self.owner_id)
+        record_video_link_usage(os.path.getsize(path))
+        outcome = "<code>%s</code>\nحجم: %s" % (
+            html.escape(url), size_text)
+        await finish(outcome)
         return True, outcome
+
 
     # ----- spam: normal (5 msgs, 2s rest) or fast (no rest), max 1000 -----
     async def spam_messages(self, n, body, fast, event, quiet=False, reply_to=None):
@@ -9231,11 +10881,18 @@ class SelfBot:
             for i in range(n):
                 if not self_is_on():
                     break  # Edit 48 — turned off mid-spam: stop
-                if reply_to:
+                if not fast and not reply_to \
+                        and spam_method() == "helper":
+                    # Edit 54 — helper mode: normal 5-by-5 text
+                    # spam via the helper; fast/reply spam stays
+                    # on the account.
+                    await self._send_spam_text(chat_id, body)
+                elif reply_to:
                     msg = await self.client.send_message(chat_id, body, reply_to=reply_to)
+                    self._mark_own(msg)
                 else:
                     msg = await self.client.send_message(chat_id, body)
-                self._mark_own(msg)
+                    self._mark_own(msg)
                 sent_count += 1
                 if not fast and (i + 1) % batch == 0 and i + 1 < n:
                     await asyncio.sleep(rest)
@@ -9272,7 +10929,7 @@ class SelfBot:
         self._counter = None
         self._games = {}
         self._cleanup_scan = None
-        self._autoclicker = None
+        self._autoclicker_engine = None
         self._lastseen_state = None
         self._presence_chat = 0
         if self._panel_spam_stop is not None:
@@ -9369,7 +11026,7 @@ class SelfBot:
                     "panel_menu", "panel_home", "panel_close",
                     "spam_stop", "panel_overflow", "delete_stop",
                     "autoclicker_cancel", "cleanup_cancel",
-                    "counter"):
+                    "counter", "delete_account"):
                 log("helper action %s ignored: self is off" % action)
             elif action == "spam_start":
                 await self._exec_action_spam_start(payload, row)
@@ -9423,13 +11080,44 @@ class SelfBot:
             elif action == "cleanup_run":
                 await self.cleanup_run(payload)
             elif action == "storage_wipe":
-                # Edit 52 — پاکسازی فضای ذخیره confirmed.
+                # Edit 54 — پاکسازی فضای ذخیره confirmed: edit the
+                # مشخصات message that was tapped (payload inline
+                # id), NOT the recorded panel — that stale edit
+                # was «پنل آپدیت نشد».
                 files, freed = wipe_user_storage(self.owner_id)
-                self.edit_panel(
-                    "<b>✅ فضای ذخیره پاکسازی شد</b>\n"
-                    "%d فایل (%s) حذف شد."
-                    % (files, format_file_size(freed)),
-                    keyboard=panel_back_keyboard())
+                text = ("<b>✅ فضای ذخیره پاکسازی شد</b>\n"
+                        "%d فایل (%s) حذف شد."
+                        % (files, format_file_size(freed)))
+                inline_id = str(payload.get("inline_message_id")
+                                or "")
+                if not (inline_id and self._helper_inline_edit(
+                        inline_id, text,
+                        keyboard=panel_back_keyboard())):
+                    self.edit_panel(
+                        text, keyboard=panel_back_keyboard())
+            elif action == "delete_account":
+                text = await self._delete_account_core(
+                    bool(payload.get("confirmed")))
+                inline_id = str(payload.get("inline_message_id")
+                                or "")
+                if not (inline_id and self._helper_inline_edit(
+                        inline_id, "<b>%s</b>"
+                        % html.escape(text), keyboard=[])):
+                    self.edit_panel(
+                        "<b>%s</b>" % html.escape(text),
+                        keyboard=panel_back_keyboard())
+            elif action == "gdrive":
+                text, _data = await self._gdrive_action(
+                    str(payload.get("op") or "toggle"))
+                self.edit_panel(text,
+                                keyboard=panel_back_keyboard())
+                set_panel_state(self.owner_id, page="misc",
+                                awaiting="")
+            elif action == "lastseen_dest_choice":
+                # Destination already saved by the helper; the
+                # watch itself was started when the person was
+                # chosen (panel reply / typed flow).
+                pass
             elif action == "game_dice":
                 # Edit 52 — بازی rounds chosen in the panel.
                 await self.game_start_dice(
@@ -9472,10 +11160,12 @@ class SelfBot:
             elif action == "delete_stop":
                 self._delete_cancelled = True
             elif action == "autoclicker_cancel":
-                if self._autoclicker is not None:
-                    self._autoclicker["cancelled"] = True
-                    await self._autoclicker_leave(
-                        self._autoclicker)
+                if self._autoclicker_engine is not None:
+                    self._autoclicker_engine.cancel()
+            elif action == "autoclicker_choice":
+                if self._autoclicker_engine is not None:
+                    self._autoclicker_engine.choose(
+                        str(payload.get("choice") or ""))
             elif action == "cleanup_cancel":
                 self._cleanup_cancelled = True
             elif action.startswith("mini_"):
@@ -9490,62 +11180,37 @@ class SelfBot:
             return
         mark_helper_action(row_id, "done")
 
-    async def _fetch_working_proxies(self):
-        """Read @iMTProto + @mtpproxyirani, extract, dedupe and
-        CHECK proxies; returns up to 36 working proxy dicts,
-        newest first (panel + typed + mini app share this).
-        Edit 53 — Ali: 9 -> 36, older posts too: scan deeper
-        (30 -> 120 -> 300 messages per channel) and check in
-        batches until 36 handshake-valid proxies are collected
-        or the candidates run out (honest count in the render)."""
+    async def _fetch_working_proxies(self, on_progress=None):
+        """36 working proxies via proxy52.collect_working_proxies
+        (Edit 54): deep scan of @iMTProto + @mtpproxyirani,
+        proxies extracted from text, entities AND inline button
+        URLs (the old scan missed button URLs and stopped at
+        fixed depths). on_progress(info) fires as candidates are
+        checked so the wait message can show live counts."""
         import proxy52
-        seen = set()
-        candidates = []
-        checked_upto = 0
-        working = []
-        for depth in (30, 120, 300):
-            fresh = []
-            for channel in ("iMTProto", "mtpproxyirani"):
-                try:
-                    msgs = await self.client.get_messages(
-                        channel, limit=depth)
-                except Exception as e:
-                    log("proxy channel %s read failed:" % channel, e)
-                    continue
-                for msg in msgs or []:
-                    if msg is None:
-                        continue
-                    date = getattr(msg, "date", None)
-                    ts = date.timestamp() if date else 0
-                    for proxy in proxy52.extract_proxies(
-                            getattr(msg, "text", "") or "",
-                            getattr(msg, "entities", None)):
-                        fresh.append((ts, proxy))
-            # Newest first across both channels, deduped.
-            fresh.sort(key=lambda item: item[0], reverse=True)
-            for _ts, proxy in fresh:
-                key = (proxy["server"], proxy["port"],
-                       proxy["secret"])
-                if key not in seen:
-                    seen.add(key)
-                    candidates.append(proxy)
-            # Check the unchecked candidates in batches of 60.
-            while checked_upto < len(candidates) \
-                    and len(working) < 36:
-                batch = candidates[checked_upto:checked_upto + 60]
-                checked_upto += len(batch)
-                working.extend(await proxy52.check_proxies(
-                    batch, limit=36 - len(working)))
-            if len(working) >= 36:
-                break
-        return working[:36]
+
+        async def fetch_page(channel, offset_id, limit):
+            return await self.client.get_messages(
+                channel, limit=limit, offset_id=offset_id)
+
+        return await proxy52.collect_working_proxies(
+            fetch_page, on_progress=on_progress)
 
     async def _exec_action_proxy(self, payload):
         """پروکسی panel tap: checking note, then the linked list
         edits into the panel."""
         import proxy52
         self.edit_panel("⏳ در حال پیدا کردن پروکسی‌های سالم...")
-        working = await self._fetch_working_proxies()
+
+        def _progress(info):
+            self.edit_panel(
+                "⏳ در حال پیدا کردن پروکسی‌های سالم... "
+                "(%d سالم از %d بررسی‌شده)"
+                % (int(info.get("working") or 0),
+                   int(info.get("checked") or 0)))
+
+        working = await self._fetch_working_proxies(
+            on_progress=_progress)
         self.edit_panel(proxy52.render_proxy_message(working),
                         keyboard=panel_back_keyboard())
         set_panel_state(self.owner_id, page="proxy", awaiting="")
@@ -9588,6 +11253,7 @@ class SelfBot:
         counter_state_save(self._counter)
         text = "<b>🔢 شمارش پیام: 0</b>"
         reg = "hreg:counter:" + secrets.token_hex(4)
+        self._counter["reg"] = reg
         sent = await self._helper_inline_send(
             int(chat_id), text,
             keyboard=[[{"text": "توقف شمارش",
@@ -9667,6 +11333,12 @@ class SelfBot:
         # so no flood of dice can remain (msg.delete() alone left
         # attempts behind on Ali's phone).
         losers = []
+        # Edit 54 ROOT CAUSE: delete_messages(bare chat_id) does
+        # not resolve for PV/group peers the client has not
+        # cached — it worked in Saved Messages («me») and silently
+        # failed elsewhere. Resolve the entity once and use it
+        # for sends AND deletes.
+        entity = await self._resolve_chat_entity(chat_id)
 
         async def sweep():
             if not losers:
@@ -9676,7 +11348,7 @@ class SelfBot:
             for _try in range(3):
                 try:
                     await self.client.delete_messages(
-                        chat_id, ids, revoke=True)
+                        entity, ids, revoke=True)
                     for mid in ids:
                         self._note_self_deleted(chat_id, mid)
                     return
@@ -9689,12 +11361,14 @@ class SelfBot:
         for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
             try:
                 msg = await self.client.send_file(
-                    chat_id, InputMediaDice(emoji))
+                    entity, InputMediaDice(emoji))
             except FloodWaitError as e:
                 log("fun emoji flood-wait:", e.seconds)
+                await sweep()
                 return last
             except Exception as e:
                 log("fun emoji send failed:", e)
+                await sweep()
                 return last
             self._mark_own(msg)
             last = msg
@@ -9705,11 +11379,12 @@ class SelfBot:
             if attempt >= self.FUN_CHEAT_MAX_ATTEMPTS:
                 log("fun cheat: %s never rolled %d in %d tries (last %d)"
                     % (emoji, best, attempt, value))
+                await sweep()
                 return msg
             losers.append(int(getattr(msg, "id", 0) or 0))
             try:
                 await self.client.delete_messages(
-                    chat_id, [int(msg.id)], revoke=True)
+                    entity, [int(msg.id)], revoke=True)
                 self._note_self_deleted(chat_id, msg.id)
                 losers.remove(int(msg.id))
             except Exception as e:
@@ -9733,7 +11408,13 @@ class SelfBot:
             self._presence_chat = int(
                 getattr(event, "chat_id", 0) or 0)
             set_state("presence_chat", str(self._presence_chat))
-        await self._apply_presence()
+        applied = await self._apply_presence()
+        if applied is False and key in ("presence_online",
+                                        "presence_offline") and on:
+            await self._notify(
+                event, "نشد — استثناهای حریم خصوصی قابل خوندن "
+                       "نبودن و برای اینکه پاک نشن، تغییری ندادم")
+            return
         labels = {v: k for k, v in PRESENCE_COMMANDS.items()}
         await self._notify(
             event, "%s %s شد" % (labels.get(key, key),
@@ -9752,75 +11433,130 @@ class SelfBot:
         for extra in actions[1:]:
             set_state(extra, "0")
 
-    async def _presence_backup_rules(self):
-        """Save the user's own last-seen privacy rules once, so
-        turning presence off restores exactly what they had."""
-        if get_state("presence_privacy_backup", ""):
-            return
-        try:
-            res = await self.client(GetPrivacyRequest(
-                key=InputPrivacyKeyStatusTimestamp()))
-            rules = []
-            for rule in (getattr(res, "rules", None) or []):
-                entry = {"kind": type(rule).__name__}
-                users = getattr(rule, "users", None)
-                if users:
-                    entry["users"] = [
-                        [int(getattr(u, "user_id", 0) or 0),
-                         int(getattr(u, "access_hash", 0) or 0)]
-                        for u in users]
-                rules.append(entry)
-            set_state("presence_privacy_backup",
-                      json.dumps(rules))
-        except Exception as e:
-            log("presence privacy backup failed:", e)
+    async def _presence_current(self):
+        """(base_kind, exceptions, unresolved) from getPrivacy."""
+        res = await self.client(GetPrivacyRequest(
+            key=InputPrivacyKeyStatusTimestamp()))
+        return classify_privacy_rules(
+            getattr(res, "rules", None) or [],
+            getattr(res, "users", None) or [],
+            getattr(res, "chats", None) or [])
 
-    async def _presence_restore_rules(self):
+    def _presence_stored_exceptions(self):
+        try:
+            data = json.loads(
+                get_state("presence_exceptions", "") or "[]")
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _presence_heal_exceptions(self):
+        """Edit 54 HEAL: an Edit 53 presence_privacy_backup holds
+        Ali's ORIGINAL rules (incl. the allow-list آفلاین wiped).
+        Convert it to (base_kind, exceptions) once so the first
+        Edit 54 apply merges those exceptions back."""
         raw = get_state("presence_privacy_backup", "")
         if not raw:
-            return
-        set_state("presence_privacy_backup", "")
-        set_state("presence_allowed", "")
-        self._presence_allowed = set()
+            return "", []
         try:
             saved = json.loads(raw or "[]")
         except Exception:
-            saved = []
-        kinds = {
-            "PrivacyValueAllowAll": InputPrivacyValueAllowAll,
-            "PrivacyValueDisallowAll": InputPrivacyValueDisallowAll,
-            "PrivacyValueAllowContacts":
-                InputPrivacyValueAllowContacts,
-            "PrivacyValueDisallowContacts":
-                InputPrivacyValueDisallowContacts,
-            "PrivacyValueAllowPremium":
-                InputPrivacyValueAllowPremium,
+            return "", []
+        base = ""
+        exceptions = []
+        kind_map = {
+            "PrivacyValueAllowUsers": "allow_users",
+            "PrivacyValueDisallowUsers": "disallow_users",
+            "PrivacyValueAllowChatParticipants": "allow_chats",
+            "PrivacyValueDisallowChatParticipants":
+                "disallow_chats",
         }
-        rules = []
-        for entry in saved:
-            kind = entry.get("kind")
-            if kind in kinds:
-                rules.append(kinds[kind]())
-            elif kind in ("PrivacyValueAllowUsers",
-                          "PrivacyValueDisallowUsers"):
-                users = [InputUser(user_id=int(u[0]),
-                                   access_hash=int(u[1]))
-                         for u in (entry.get("users") or [])
-                         if int(u[0] or 0)]
-                cls = (InputPrivacyValueAllowUsers
-                       if kind == "PrivacyValueAllowUsers"
-                       else InputPrivacyValueDisallowUsers)
-                if users:
-                    rules.append(cls(users=users))
-        if not rules:
-            rules = [InputPrivacyValueAllowContacts()]
+        for entry in saved if isinstance(saved, list) else []:
+            kind = (entry or {}).get("kind") or ""
+            if kind in _PRESENCE_BASE_KINDS and not base:
+                base = _PRESENCE_BASE_KINDS[kind]
+            elif kind in kind_map:
+                exceptions.append({
+                    "kind": kind_map[kind],
+                    "users": entry.get("users") or [],
+                    "chats": entry.get("chats") or [],
+                })
+        return base, exceptions
+
+    async def _presence_backup_rules(self):
+        """Snapshot the ORIGINAL base rule only (exceptions are
+        preserved live on every apply). Returns False when an
+        exception cannot be resolved — the toggle then aborts
+        rather than dropping someone's exception."""
+        if get_state("presence_original_base", ""):
+            return True
+        heal_base, heal_exc = self._presence_heal_exceptions()
+        try:
+            base, exceptions, unresolved = \
+                await self._presence_current()
+        except Exception as e:
+            log("presence privacy read failed:", e)
+            return False
+        if unresolved and not heal_exc:
+            log("presence: unresolved exception access_hash — "
+                "aborting toggle to avoid dropping exceptions")
+            return False
+        merged = merge_presence_exceptions(
+            exceptions, heal_exc,
+            self._presence_stored_exceptions())
+        set_state("presence_original_base",
+                  heal_base or base or "allow_contacts")
+        set_state("presence_exceptions",
+                  json.dumps(merged, ensure_ascii=False))
+        return True
+
+    async def _presence_restore_rules(self):
+        """Both off / reset: restore the original base merged
+        with CURRENT exceptions (changes Ali made meanwhile are
+        kept), then clear the snapshot."""
+        base = get_state("presence_original_base", "")
+        heal_base, heal_exc = self._presence_heal_exceptions()
+        if not base and not heal_base \
+                and not get_state("presence_privacy_backup", ""):
+            set_state("presence_allowed", "")
+            self._presence_allowed = set()
+            return True
+        try:
+            _cur_base, cur_exc, unresolved = \
+                await self._presence_current()
+        except Exception as e:
+            log("presence restore read failed:", e)
+            return False
+        merged = merge_presence_exceptions(
+            cur_exc, heal_exc,
+            self._presence_stored_exceptions())
+        if unresolved and any(
+                not int(item[1] or 0)
+                for entry in merged
+                for item in (entry.get("users") or [])
+                + (entry.get("chats") or [])):
+            log("presence restore: unresolved exception — "
+                "keeping snapshot, not applying")
+            return False
+        rules = build_presence_rules(
+            "restore", base or heal_base or "allow_contacts",
+            merged)
         try:
             await self.client(SetPrivacyRequest(
                 key=InputPrivacyKeyStatusTimestamp(), rules=rules))
         except Exception as e:
             log("presence privacy restore failed:", e)
+            return False
+        set_state("presence_original_base", "")
+        set_state("presence_exceptions", "")
+        set_state("presence_privacy_backup", "")
+        set_state("presence_allowed", "")
+        self._presence_allowed = set()
+        return True
 
     def _presence_allowed_users(self):
+        # Legacy reader (Edit 53 state); Edit 54 never adds
+        # messaged people to AllowUsers permanently.
         try:
             raw = json.loads(
                 get_state("presence_allowed", "") or "[]")
@@ -9835,77 +11571,76 @@ class SelfBot:
         return out
 
     async def _apply_presence(self):
-        """Edit 53 — real presence semantics, as far as Telegram
-        allows:
-        آنلاین: last-seen privacy = همه (AllowAll) + status kept
-        online — everyone sees آنلاین, even people who normally
-        cannot see last-seen.
-        آفلاین: privacy = هیچکس (DisallowAll) except people
-        messaged since enabling (AllowUsers exceptions) + status
-        kept online, so ONLY those exceptions see آنلاین; every
-        one else sees no last-seen («اخیراً» style) until Ali
-        messages them. Telegram has no per-person fake-offline:
-        disallowed viewers get the hidden-last-seen treatment,
-        not an exact «آفلاین» timestamp — honest limit.
-        Both off: the user's original privacy rules are restored.
-        The self never sends read receipts itself; ticks come
-        from Ali's phone app opening a chat."""
+        """Edit 54 — presence WITHOUT wiping exceptions.
+        setPrivacy replaces the whole rule list (that is why
+        Edit 53's آفلاین erased Ali's allow-list), so every
+        apply reads the current rules, classifies base vs
+        exceptions, and rebuilds:
+        آنلاین  = [AllowAll] + preserved DISALLOW exceptions,
+                  periodic UpdateStatusRequest(offline=False).
+        آفلاین  = [DisallowAll] + preserved ALLOW exceptions,
+                  ticker stopped, one offline=True. Messaged
+                  people are NOT added to AllowUsers: Telegram's
+                  native ~30s online leak after messaging /
+                  reading / typing is the mechanism. Honest
+                  limit: disallowed viewers see hidden last-seen
+                  («اخیراً»), never an exact fake offline time.
+        Both off = original base + current exceptions merged.
+        An unresolvable exception aborts the toggle (returns
+        False) instead of dropping it."""
         if not self.client or not self.me:
-            return
+            return False
         self._presence_normalize()
         online = presence_is_on("presence_online")
         offline = presence_is_on("presence_offline")
         try:
             if online or offline:
-                await self._presence_backup_rules()
-            if online:
-                await self.client(SetPrivacyRequest(
-                    key=InputPrivacyKeyStatusTimestamp(),
-                    rules=[InputPrivacyValueAllowAll()]))
-                await self.client(
-                    UpdateStatusRequest(offline=False))
-            elif offline:
-                rules = [InputPrivacyValueDisallowAll()]
-                allowed = self._presence_allowed_users()
-                if allowed:
-                    rules.append(InputPrivacyValueAllowUsers(
-                        users=[InputUser(user_id=uid,
-                                         access_hash=ah)
-                               for uid, ah in allowed]))
+                if not await self._presence_backup_rules():
+                    # Abort: revert the toggle state so the panel
+                    # never claims a mode that was not applied.
+                    set_state("presence_online", "0")
+                    set_state("presence_offline", "0")
+                    return False
+                _base, cur_exc, unresolved = \
+                    await self._presence_current()
+                _hb, heal_exc = self._presence_heal_exceptions()
+                merged = merge_presence_exceptions(
+                    cur_exc, heal_exc,
+                    self._presence_stored_exceptions())
+                if unresolved or any(
+                        not int(item[1] or 0)
+                        for entry in merged
+                        for item in (entry.get("users") or [])
+                        + (entry.get("chats") or [])):
+                    log("presence: unresolved exception — "
+                        "toggle aborted, rules untouched")
+                    set_state("presence_online", "0")
+                    set_state("presence_offline", "0")
+                    return False
+                set_state("presence_exceptions",
+                          json.dumps(merged, ensure_ascii=False))
+                mode = "online" if online else "offline"
+                rules = build_presence_rules(mode, "", merged)
                 await self.client(SetPrivacyRequest(
                     key=InputPrivacyKeyStatusTimestamp(),
                     rules=rules))
-                await self.client(
-                    UpdateStatusRequest(offline=False))
+                await self.client(UpdateStatusRequest(
+                    offline=not online))
             else:
                 await self._presence_restore_rules()
         except Exception as e:
             log("presence apply failed:", e)
+            await self._presence_action_once()
+            return False
         await self._presence_action_once()
+        return True
 
     async def _presence_note_messaged(self, peer_id):
-        """آفلاین mode: messaging someone makes Ali online TO
-        THEM (privacy exception), nobody else."""
-        if not presence_is_on("presence_offline"):
-            return
-        peer_id = int(peer_id or 0)
-        if not peer_id or peer_id == int(self.owner_id or 0):
-            return
-        allowed = self._presence_allowed_users()
-        if any(uid == peer_id for uid, _ah in allowed):
-            return
-        access_hash = 0
-        try:
-            entity = await self.client.get_entity(peer_id)
-            access_hash = int(
-                getattr(entity, "access_hash", 0) or 0)
-        except Exception:
-            pass
-        allowed.append((peer_id, access_hash))
-        set_state("presence_allowed",
-                  json.dumps([list(x) for x in allowed[-200:]]))
-        self._presence_allowed = {uid for uid, _ah in allowed}
-        await self._apply_presence()
+        """Edit 54: NO permanent AllowUsers exception for people
+        Ali messages (Edit 53 added them forever). Telegram's
+        native short online leak after messaging is the
+        mechanism; this is now a deliberate no-op."""
+        return None
 
     async def _presence_action_once(self):
         if not self.client or not self.me:
@@ -9932,14 +11667,14 @@ class SelfBot:
 
     async def presence_loop(self):
         """Sustain presence: chat actions expire in ~5s (refresh
-        4s); online status in ~minutes (refresh ~50s) while
-        آنلاین OR آفلاین (exceptions must see آنلاین) is on."""
+        4s); the online ticker runs ONLY for آنلاین (Edit 54 —
+        آفلاین stops it; exceptions see last-seen per privacy,
+        and the native messaging leak does the rest)."""
         last_status = 0.0
         while True:
             try:
                 if self.me and self_is_on():
-                    if presence_is_on("presence_online") or \
-                            presence_is_on("presence_offline"):
+                    if presence_is_on("presence_online"):
                         now = time.time()
                         if now - last_status >= 50:
                             last_status = now
@@ -9952,7 +11687,7 @@ class SelfBot:
 
     async def currency_command(self, event):
         """نرخ ارز: current USD/EUR/gold/coin rates (free source,
-        cached 10 min in state). Helper answers when connected."""
+        fetched live, cache only as labelled fallback). Helper answers when connected."""
         text = await asyncio.to_thread(fetch_currency_text)
         sent = await self._helper_inline_send(
             getattr(event, "chat_id", 0) or 0, text)
@@ -9967,15 +11702,22 @@ class SelfBot:
             return
         await self._reply(event, text)
 
-    async def lastseen_command(self, username, on, event):
-        """چک لست سین @user / خاموش: monitor one person's
-        online/offline changes into Saved Messages with exact
-        Tehran times. Their last-seen must be visible to us."""
+    async def lastseen_command(self, username, on, event,
+                               dest=None, ask_dest=False):
+        """چک لست سین @user [سیو مسیج|هلپر بات] / خاموش: monitor
+        one person's online/offline changes with exact Tehran
+        times + duration since the last change. Destination
+        (Edit 54): سیو مسیج (default) or هلپر بات PV — the one
+        place helper-PV delivery is wanted. The panel flow asks
+        after the person is chosen (ask_dest)."""
         if not on:
             set_state("lastseen_watch", "")
             self._lastseen_state = None
             await self._notify(event, "چک لست سین خاموش شد")
             return
+        if dest in ("saved", "helper"):
+            set_state("lastseen_dest", dest)
+        username = str(username or "").strip().lstrip("@")
         try:
             user = await self.client.get_entity(username)
         except Exception:
@@ -9993,17 +11735,67 @@ class SelfBot:
         set_state("lastseen_watch", json.dumps({
             "user_id": int(user.id), "username": username,
             "name": name, "online": online,
+            "last_change_ts": int(time.time()),
         }, ensure_ascii=False))
         self._lastseen_state = online
+        if ask_dest:
+            chat_id = int(getattr(event, "chat_id", 0) or 0)
+            keyboard = [[
+                {"text": "سیو مسیج",
+                 "callback_data": "hls:dest:saved",
+                 "style": "primary"},
+                {"text": "هلپر بات",
+                 "callback_data": "hls:dest:helper",
+                 "style": "primary"},
+            ]]
+            sent = await self._helper_inline_send(
+                chat_id,
+                "<b>👁️ چک لست سین @%s روشن شد</b>\n"
+                "گزارش‌ها کجا بیان؟" % html.escape(username),
+                keyboard=keyboard)
+            if sent is not None:
+                return
         await self._notify(
-            event, "چک لست سین @%s روشن شد — الان %sه"
-            % (username, "آنلاین" if online else "آفلاین"))
+            event, "چک لست سین @%s روشن شد — الان %sه، گزارش‌ها "
+                   "میان توی %s" % (
+                       username,
+                       "آنلاین" if online else "آفلاین",
+                       "هلپر بات" if lastseen_dest() == "helper"
+                       else "سیو مسیج"))
 
     async def _lastseen_note(self, watch, online):
+        """Report a change with exact Tehran time + how long the
+        previous state lasted («بعد از چه مدت آنلاین شد» —
+        seconds under a minute). Destination = the current
+        lastseen_dest setting."""
         who = watch.get("name") or ("@" + watch.get("username", ""))
-        stamp = tehran_stamp(int(time.time()))
+        now = int(time.time())
+        stamp = tehran_stamp(now)
+        prev_ts = int(watch.get("last_change_ts") or 0)
+        duration = ""
+        if prev_ts and now > prev_ts:
+            secs = now - prev_ts
+            if secs < 60:
+                duration = "%d ثانیه" % secs
+            else:
+                duration = format_duration_fa(secs)
         text = "<b>%s %s شد</b>\n🕐 %s" % (
-            html.escape(who), "آنلاین" if online else "آفلاین", stamp)
+            html.escape(who), "آنلاین" if online else "آفلاین",
+            stamp)
+        if duration:
+            text += "\n⏱ بعد از %s %s شد" % (
+                duration, "آنلاین" if online else "آفلاین")
+        if lastseen_dest() == "helper" and \
+                self._helper_connected():
+            try:
+                res = self.helper_api("sendMessage", {
+                    "chat_id": self.owner_id, "text": text,
+                    "parse_mode": "HTML"})
+                if res and res.get("ok"):
+                    return
+                log("lastseen helper PV failed, saved fallback")
+            except Exception as e:
+                log("lastseen helper PV failed:", e)
         try:
             sent = await self.client.send_message(
                 "me", text, parse_mode="html")
@@ -10029,10 +11821,11 @@ class SelfBot:
                 self._lastseen_state = bool(watch.get("online"))
             if online != self._lastseen_state:
                 self._lastseen_state = online
+                await self._lastseen_note(watch, online)
                 watch["online"] = online
+                watch["last_change_ts"] = int(time.time())
                 set_state("lastseen_watch",
                           json.dumps(watch, ensure_ascii=False))
-                await self._lastseen_note(watch, online)
         except Exception as e:
             log("user update failed:", e)
 
@@ -10053,11 +11846,13 @@ class SelfBot:
                                 watch.get("online"))
                         if online != self._lastseen_state:
                             self._lastseen_state = online
+                            await self._lastseen_note(watch, online)
                             watch["online"] = online
+                            watch["last_change_ts"] = int(
+                                time.time())
                             set_state(
                                 "lastseen_watch",
                                 json.dumps(watch, ensure_ascii=False))
-                            await self._lastseen_note(watch, online)
             except Exception as e:
                 log("lastseen loop failed:", e)
             await asyncio.sleep(30)
@@ -10100,19 +11895,60 @@ class SelfBot:
         counter["count"] += 1
         counter_state_save(counter)
         text = "<b>🔢 شمارش پیام: %d</b>" % counter["count"]
+        # Edit 54 — شمارش پیام counts until turned off (no
+        # expiry, persisted across restart/deploy). If the edit
+        # target died (message deleted / stale inline id from an
+        # aged state), recreate the counter message in the same
+        # chat WITHOUT losing the count, instead of counting
+        # silently into a dead message forever.
+        edited = False
         try:
             if counter.get("inline_message_id"):
-                # Edit 53 — helper edits its inline counter
-                # message in this chat (never bot PV).
-                if not self._helper_inline_edit(
-                        counter["inline_message_id"], text):
-                    log("counter inline edit rejected")
+                edited = self._helper_inline_edit(
+                    counter["inline_message_id"], text,
+                    keyboard=[[{"text": "توقف شمارش",
+                                "callback_data":
+                                    counter.get("reg") or "hreg:counter:x",
+                                "style": "danger"}]]
+                    if counter.get("reg") else None)
             elif counter["msg_id"]:
                 await self.client.edit_message(
                     counter["chat_id"], counter["msg_id"], text,
                     parse_mode="html")
+                edited = True
         except Exception as e:
             log("counter edit failed:", e)
+        if not edited and not counter.get("_recreating"):
+            counter["_recreating"] = True
+            try:
+                import secrets
+                reg = "hreg:counter:" + secrets.token_hex(4)
+                sent = await self._helper_inline_send(
+                    counter["chat_id"], text,
+                    keyboard=[[{"text": "توقف شمارش",
+                                "callback_data": reg,
+                                "style": "danger"}]],
+                    register=reg)
+                if sent is not None:
+                    counter["msg_id"] = int(
+                        sent.get("msg_id") or 0)
+                    counter["via_helper"] = True
+                    counter["inline_message_id"] = str(
+                        sent.get("inline_message_id") or "")
+                    counter["reg"] = reg
+                elif self.client:
+                    msg = await self.client.send_message(
+                        counter["chat_id"], text,
+                        parse_mode="html")
+                    self._mark_own(msg)
+                    counter["msg_id"] = int(
+                        getattr(msg, "id", 0) or 0)
+                    counter["inline_message_id"] = ""
+                counter_state_save(counter)
+            except Exception as e:
+                log("counter recreate failed:", e)
+            finally:
+                counter.pop("_recreating", None)
 
     # ----- Edit 52: پروکسی -----
     async def proxy_command(self, event):
@@ -10140,7 +11976,17 @@ class SelfBot:
                 keyboard=[[{"text": "⏳", "callback_data": reg,
                             "style": "primary"}]],
                 register=reg)
-        working = await self._fetch_working_proxies()
+        def _progress(info):
+            if wait and wait.get("inline_message_id"):
+                self._helper_inline_edit(
+                    wait["inline_message_id"],
+                    "⏳ در حال پیدا کردن پروکسی‌های سالم... "
+                    "(%d سالم از %d بررسی‌شده)"
+                    % (int(info.get("working") or 0),
+                       int(info.get("checked") or 0)))
+
+        working = await self._fetch_working_proxies(
+            on_progress=_progress)
         text = proxy52.render_proxy_message(working)
         if wait and wait.get("inline_message_id"):
             if self._helper_inline_edit(
@@ -10557,9 +12403,9 @@ class SelfBot:
         host_name = (getattr(me, "first_name", "") or "بازیکن")
         game = games52.TicTacToe(self.owner_id, host_name)
         token = secrets.token_hex(5)
-        text = "<b>❌⭕ دوز</b>\n" + game.status_text()
+        text, kb = games52.ttt_message(game, token)
         sent = await self._helper_inline_send(
-            chat_id, text, keyboard=_ttt_keyboard(game, token))
+            chat_id, text, keyboard=kb)
         if sent is None:
             await self._notify(
                 event, "هلپر نتونست توی این چت پیام بده")
@@ -10593,17 +12439,8 @@ class SelfBot:
         host_name = (getattr(me, "first_name", "") or "بازیکن")
         match = games52.DiceMatch(game_key, int(rounds),
                                   self.owner_id, host_name)
-        spec = games52.GAMES[game_key]
         token = secrets.token_hex(5)
-        text = ("<b>%s %s — %d دست</b>\n%s\n\n"
-                "بازیکن دوم روی «پیوستن» بزنه، بعد هر بازیکن به "
-                "نوبت ایموجی %s رو روی همین پیام ریپلای کنه."
-                % (spec["emoji"], spec["fa_name"], int(rounds),
-                   match.status_text(), spec["emoji"]))
-        keyboard = [[{
-            "text": "🎮 پیوستن به بازی",
-            "callback_data": "hg2:join:" + token,
-            "style": "primary"}]]
+        text, keyboard = games52.dice_message(match, token)
         msg_id = int(panel_msg_id or 0)
         if inline_message_id:
             if not self._helper_inline_edit(
@@ -10677,13 +12514,10 @@ class SelfBot:
             return True  # a game reply, just not a valid roll
         data["game"] = match.to_dict()
         self._save_game(token, data)
-        text = ("<b>%s %s — %d دست</b>\n%s"
-                % (spec["emoji"], spec["fa_name"], match.rounds,
-                   match.status_text()))
-        keyboard = [] if match.finished else [[{
-            "text": "🎮 پیوستن به بازی",
-            "callback_data": "hg2:join:" + token,
-            "style": "primary"}]]
+        # Edit 54 — dice_message is the single source: پیوستن
+        # only while waiting (the old rebuild brought it back
+        # after the guest joined).
+        text, keyboard = games52.dice_message(match, token)
         inline_id = str(data.get("inline_message_id") or "")
         if inline_id:
             self._helper_inline_edit(inline_id, text,
@@ -10921,52 +12755,26 @@ class SelfBot:
         return finish(
             "<b>✅ پاکسازی تموم شد</b> — %d تا پاک شد." % done)
 
-    # ----- Edit 52: اتو کلیکر (شناسایی جوین اجباری) -----
-    AUTOCLICKER_STEPS = (
-        "استارت کردن ربات",
-        "شناسایی چنل ها",
-        "جوین شدن چنل ها",
-        "کلیک روی «جوین شدم»",
-        "صبر برای پیام بازدید / ری اکشن",
-        "کلیک روی «ری اکشن زدم» / «بازدید کردم»",
-        "گرفتن فایل و سیو کردن",
-    )
-
-    def _autoclicker_text(self, run):
-        lines = ["<b>🤖 شناسایی جوین اجباری</b>", ""]
-        for i, label in enumerate(self.AUTOCLICKER_STEPS):
-            mark = run["steps"][i]
-            extra = run.get("notes", {}).get(str(i), "")
-            lines.append("%s %s%s" % (mark, label,
-                                      (" — " + extra) if extra else ""))
-        done = sum(1 for s in run["steps"] if s == "✓")
-        pct = int(done * 100 / len(self.AUTOCLICKER_STEPS))
-        lines.append("")
-        lines.append("%s %d%%" % (video_link_bar(pct), pct))
-        return "\n".join(lines)
-
-    async def _autoclicker_edit(self, run):
-        text = self._autoclicker_text(run)
-        kb = [[{"text": "لغو", "style": "danger",
-                "callback_data": "hreg:autoclicker:"
-                                 + run.get("reg_token", "")}]] \
-            if not run.get("finished") else []
-        if run.get("inline_message_id"):
-            if self._helper_inline_edit(
-                    run["inline_message_id"], text, kb):
-                return
-        try:
-            await self.client.edit_message(
-                run["chat_id"], run["msg_id"], text,
-                parse_mode="html")
-        except Exception as e:
-            log("autoclicker checklist edit failed:", e)
+    # ----- Edit 54: اتو کلیکر engine wiring -----
+    # Root cause of the frozen 0% checklist: autoclicker_start
+    # sent the helper inline message WITHOUT register= and then
+    # called _register_inline_message with wrong arguments, so
+    # inline_message_id was always empty and every checklist
+    # edit silently failed (the self cannot edit a helper inline
+    # message via Telethon); Ali's لغو tap was eaten as the
+    # registration tap. The engine (autoclicker54.py) now owns
+    # the flow; this is only its Telethon transport + checklist
+    # edit path, with register= passed correctly.
+    def _autoclicker_feed(self, sender_username, msg):
+        transport = getattr(self, "_autoclicker_transport", None)
+        if transport is not None and sender_username:
+            transport.feed(sender_username, msg)
 
     async def autoclicker_start(self, event, link=""):
-        """شناسایی جوین اجباری on a bot link/message. Edit 53 —
-        the checklist is a helper INLINE message in this chat
-        (never the bot PV, never quoting a possibly-deleted
-        target message)."""
+        """شناسایی جوین اجباری on a bot link/message: helper
+        inline checklist (registered, so edits land) + engine."""
+        import autoclicker54
+        import secrets
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         reply_to = getattr(getattr(event.message, "reply_to", None),
                            "reply_to_msg_id", None)
@@ -10984,373 +12792,79 @@ class SelfBot:
                 log("autoclicker target read failed:", e)
         if not link:
             link = _extract_bot_link(event.message)
-        bot_username, start_param = _parse_bot_link(link)
+        bot_username, _start = _parse_bot_link(link)
         if not bot_username:
             await self._notify(
                 event, "لینک ربات پیدا نشد — روی پیامش ریپلای کن "
                        "یا لینکش رو بده")
             return
-        run = {
-            "chat_id": chat_id, "msg_id": 0,
-            "inline_message_id": "", "reg_token": "",
-            "bot": bot_username, "start": start_param,
-            "steps": ["✗"] * len(self.AUTOCLICKER_STEPS),
-            "notes": {}, "joined": [], "queue": asyncio.Queue(),
-            "kept_link": "", "saved": False, "cancelled": False,
-            "finished": False, "started_at": time.time(),
-        }
-        text = self._autoclicker_text(run)
-        reg_token = secrets.token_hex(6)
-        run["reg_token"] = reg_token
-        kb = [[{"text": "لغو", "style": "danger",
-                "callback_data": "hreg:autoclicker:" + reg_token}]]
+        if self._autoclicker_engine is not None:
+            self._autoclicker_engine.cancel()
+        reg_token = secrets.token_hex(4)
+        holder = {"inline_message_id": "", "msg_id": 0,
+                  "chat_id": chat_id}
+
+        async def edit_checklist(snapshot):
+            text = snapshot.get("text") or ""
+            kb = snapshot.get("keyboard") or []
+            if holder["inline_message_id"]:
+                if self._helper_inline_edit(
+                        holder["inline_message_id"], text, kb):
+                    return
+            if holder["msg_id"] and self.client:
+                try:
+                    await self.client.edit_message(
+                        holder["chat_id"], holder["msg_id"], text,
+                        parse_mode="html")
+                except Exception as e:
+                    log("autoclicker checklist edit failed:", e)
+
+        transport = _AutoclickerTransport(self)
+        engine = autoclicker54.AutoclickerEngine(
+            transport, on_update=edit_checklist,
+            run_id=reg_token)
+        self._autoclicker_engine = engine
+        self._autoclicker_transport = transport
+        snapshot = engine.snapshot()
+        reg = "hreg:autoclicker:" + reg_token
+        keyboard = list(snapshot.get("keyboard") or []) + [[{
+            "text": "⏳", "callback_data": reg, "style": "primary"}]]
         sent = await self._helper_inline_send(
-            chat_id, text, keyboard=kb)
+            chat_id, snapshot.get("text") or "",
+            keyboard=keyboard, register=reg)
         if sent is not None:
-            run["msg_id"] = sent["msg_id"]
-            run["inline_message_id"] = \
-                await self._register_inline_message(
-                    "autoclicker", reg_token, chat_id,
-                    sent["msg_id"])
+            holder["msg_id"] = int(sent.get("msg_id") or 0)
+            holder["inline_message_id"] = str(
+                sent.get("inline_message_id") or "")
+            # First real edit removes the ⏳ registration row.
+            await edit_checklist(engine.snapshot())
         else:
             msg = await self.client.send_message(
-                chat_id, text, parse_mode="html")
+                chat_id, snapshot.get("text") or "",
+                parse_mode="html")
             self._mark_own(msg)
-            run["msg_id"] = int(getattr(msg, "id", 0) or 0)
-        self._autoclicker = run
+            holder["msg_id"] = int(getattr(msg, "id", 0) or 0)
         self._note_self_deleted(
             chat_id, getattr(event.message, "id", 0))
         try:
             await event.message.delete()
         except Exception:
             pass
-        asyncio.create_task(self._autoclicker_run(run))
+        task = asyncio.create_task(engine.run(link))
+        self._autoclicker_task = task
 
-    async def _autoclicker_wait(self, run, timeout=60):
-        """Next message from the target bot (or None on timeout /
-        cancel)."""
-        if run.get("cancelled"):
-            return None
-        try:
-            return await asyncio.wait_for(run["queue"].get(), timeout)
-        except asyncio.TimeoutError:
-            return None
-
-    def _ac_fresh(self, run, msg):
-        """True when a history message belongs to THIS run (not
-        an old burst from a previous run with the same bot).
-        Messages without a date (fakes) pass."""
-        date = getattr(msg, "date", None)
-        if date is None:
-            return True
-        try:
-            ts = date.timestamp()
-        except Exception:
-            return True
-        return ts >= float(run.get("started_at") or 0) - 5
-
-    async def _autoclicker_collect(self, run, first, window=10,
-                                   quiet=3.0):
-        """Gather the bot's opening burst: the first message plus
-        everything arriving within `window`s (quiet `quiet`s ends
-        it), then re-fetch the bot chat history and merge — the
-        channel buttons may sit on a later message or arrive by
-        EDIT (the Morphin case: channels ONLY in URL buttons)."""
-        msgs = [first] if first is not None else []
-        deadline = time.time() + window
-        while time.time() < deadline and not run.get("cancelled"):
-            msg = await self._autoclicker_wait(
-                run, min(quiet, max(0.1, deadline - time.time())))
-            if msg is None:
-                break
-            msgs.append(msg)
-        try:
-            history = await self.client.get_messages(
-                run["bot"], limit=10)
-            seen = {int(getattr(m, "id", 0) or 0) for m in msgs}
-            for m in history or []:
-                if m is not None and int(
-                        getattr(m, "id", 0) or 0) not in seen \
-                        and self._ac_fresh(run, m):
-                    msgs.append(m)
-        except Exception as e:
-            log("autoclicker history merge failed:", e)
-        return msgs
-
-    def _autoclicker_confirm_button(self, msgs):
-        """(msg, button_text) of the confirm callback button —
-        تایید عضویت/عضوم شدم/جوین شدم/دانلود/بررسی عضویت... —
-        URL buttons are channels, never the confirm."""
-        for msg in msgs:
-            markup = getattr(msg, "reply_markup", None)
-            for row in getattr(markup, "rows", None) or []:
-                for btn in getattr(row, "buttons", None) or []:
-                    if getattr(btn, "url", None):
-                        continue
-                    text = getattr(btn, "text", "") or ""
-                    if is_confirm_button(text) and not \
-                            is_reaction_button(text):
-                        return msg, text
-        return None, None
-
-    async def _autoclicker_run(self, run):
-        """The forced-join flow. Every step marks ✓/✗(failed note)
-        and the checklist edits; failures report, never hang."""
-        try:
-            cmd = "/start" + ((" " + run["start"]) if run["start"]
-                              else "")
-            await self.client.send_message(run["bot"], cmd)
-            msg = await self._autoclicker_wait(run, 30)
-            if msg is None:
-                run["notes"]["0"] = "ربات جواب نداد"
-                run["finished"] = True
-                await self._autoclicker_edit(run)
-                return
-            run["steps"][0] = "✓"
-            await self._autoclicker_edit(run)
-            msgs = await self._autoclicker_collect(run, msg)
-            await self._autoclicker_round(run, msgs)
-        except Exception as e:
-            log("autoclicker run failed:", e)
-            run["notes"]["0"] = "خطا: %s" % e
-            run["finished"] = True
-            await self._autoclicker_edit(run)
-
-    async def _autoclicker_round(self, run, msgs):
-        # ۲ شناسایی چنل ها — text + entities + ALL URL buttons.
-        channels = []
-        for m in msgs:
-            for chan in _extract_channel_links(m):
-                if chan not in channels:
-                    channels.append(chan)
-        if channels:
-            run["steps"][1] = "✓"
-            run["notes"]["1"] = "%d چنل: %s" % (
-                len(channels),
-                " ".join("@" + c.lstrip("@") for c in channels[:5]))
-        else:
-            run["notes"]["1"] = "چنلی پیدا نشد"
-        await self._autoclicker_edit(run)
-        # ۳ جوین دونه‌دونه با تاخیر ۳ ثانیه
-        for chan in channels:
-            if run.get("cancelled"):
-                break
-            try:
-                await self._join_channel(chan)
-                run["joined"].append(chan)
-            except Exception as e:
-                log("autoclicker join %s failed:" % chan, e)
-            await asyncio.sleep(3)
-        if channels and len(run["joined"]) == len(channels):
-            run["steps"][2] = "✓"
-        elif channels:
-            run["notes"]["2"] = "%d از %d جوین شد" % (
-                len(run["joined"]), len(channels))
-        await self._autoclicker_edit(run)
-        # ۴ کلیک دکمه تایید — even when no channel was found
-        # (the bot may only want the confirm tap).
-        clicked = False
-        cmsg, ctext = self._autoclicker_confirm_button(msgs)
-        if cmsg is not None:
-            try:
-                await cmsg.click(text=ctext)
-                clicked = True
-            except Exception as e:
-                log("autoclicker confirm click failed:", e)
-        if not clicked:
-            more = await self._autoclicker_collect(
-                run, await self._autoclicker_wait(run, 10),
-                window=6, quiet=2.0)
-            cmsg, ctext = self._autoclicker_confirm_button(more)
-            if cmsg is not None:
-                try:
-                    await cmsg.click(text=ctext)
-                    clicked = True
-                except Exception as e:
-                    log("autoclicker confirm click failed:", e)
-            msgs = msgs + more
-        run["steps"][3] = "✓" if clicked else "✗"
-        if not clicked:
-            run["notes"]["3"] = "دکمه تایید پیدا نشد"
-        await self._autoclicker_edit(run)
-        # ۵-۷ collect the file burst: EVERY album item + media
-        # until the timer message / quiet period. Timer seconds
-        # ([30] ثانیه) cap the wait so files are saved BEFORE
-        # the bot deletes them.
-        media_msgs = []
-        timer_deadline = None
-        deadline = time.time() + 120
-        last_media = 0.0
-        while time.time() < deadline and not run.get("cancelled"):
-            wait = 20
-            if timer_deadline:
-                wait = min(wait, max(0.5, timer_deadline
-                                     - time.time()))
-            elif media_msgs:
-                wait = min(wait, 6)
-            msg = await self._autoclicker_wait(run, wait)
-            if msg is None:
-                if media_msgs or timer_deadline:
-                    break
-                continue
-            text = (getattr(msg, "text", None) or "")
-            secs = parse_timer_seconds(text)
-            if secs:
-                timer_deadline = time.time() + max(2, secs - 2)
-                deadline = min(deadline, timer_deadline + 5)
-                continue
-            if getattr(msg, "media", None):
-                if int(getattr(msg, "id", 0) or 0) not in {
-                        int(getattr(m, "id", 0) or 0)
-                        for m in media_msgs}:
-                    media_msgs.append(msg)
-                last_media = time.time()
-                continue
-            link = _extract_bot_link(msg)
-            if link and _parse_bot_link(link)[0] and \
-                    not media_msgs:
-                run["kept_link"] = link
-                run["steps"][4] = "✓"
-                run["notes"]["4"] = "لینک بعدی نگه داشته شد"
-                await self._autoclicker_edit(run)
-                await self._autoclicker_ask_continue(run)
-                return
-            if any(k in text for k in ("بازدید", "ری اکشن",
-                                       "ری‌اکشن", "ویو")) \
-                    or _find_button(msg, ("ری اکشن زدم",
-                                          "بازدید کردم")):
-                run["steps"][4] = "✓"
-                await self._autoclicker_edit(run)
-                await asyncio.sleep(7)
-                clicked2 = await self._click_button(
-                    msg, ("ری اکشن زدم", "بازدید کردم", "انجام شد"))
-                run["steps"][5] = "✓" if clicked2 else "✗"
-                if not clicked2:
-                    run["notes"]["5"] = "دکمه پیدا نشد"
-                await self._autoclicker_edit(run)
-                deadline = time.time() + 120
-                continue
-            # A fresh confirm button mid-flow (second gate).
-            cmsg, ctext = self._autoclicker_confirm_button([msg])
-            if cmsg is not None and not media_msgs:
-                try:
-                    await cmsg.click(text=ctext)
-                except Exception as e:
-                    log("autoclicker re-confirm failed:", e)
-        if not media_msgs:
-            # History sweep: album items may have arrived while
-            # we were clicking (queue only feeds live events).
-            try:
-                history = await self.client.get_messages(
-                    run["bot"], limit=15)
-                for m in history or []:
-                    if m is not None and getattr(m, "media", None) \
-                            and not getattr(m, "out", False) \
-                            and self._ac_fresh(run, m):
-                        media_msgs.append(m)
-            except Exception as e:
-                log("autoclicker media sweep failed:", e)
-        if not media_msgs:
-            run["notes"]["6"] = "فایل نیومد"
-            run["finished"] = True
-            await self._autoclicker_edit(run)
-            await self._autoclicker_leave(run)
-            return
-        # ۷ سیو همه فایل‌ها (آلبوم کامل) — forward, else
-        # download + reupload (forwarding-restricted bots).
-        saved = 0
-        for m in media_msgs:
-            try:
-                sent = await self.client.forward_messages("me", m)
-                self._mark_own(sent)
-                saved += 1
-                continue
-            except Exception as e:
-                log("autoclicker forward failed, downloading:", e)
-            try:
-                os.makedirs(CACHE_DIR, exist_ok=True)
-                ext = getattr(getattr(m, "file", None), "ext", "") \
-                    or ""
-                path = os.path.join(
-                    CACHE_DIR, "ac_%s_%s%s" % (
-                        int(time.time()),
-                        getattr(m, "id", 0), ext))
-                got = await m.download_media(file=path)
-                if got and os.path.exists(path) \
-                        and os.path.getsize(path) > 0:
-                    sent = await self.client.send_file(
-                        "me", path,
-                        caption=(getattr(m, "text", None)
-                                 or None))
-                    self._mark_own(sent)
-                    saved += 1
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
-            except Exception as e:
-                log("autoclicker save one failed:", e)
-        run["saved"] = saved > 0
-        if saved:
-            run["steps"][4] = run["steps"][5] = "✓"
-            run["steps"][6] = "✓"
-            run["notes"]["6"] = "%d فایل سیو شد" % saved
-        else:
-            run["notes"]["6"] = "سیو نشد"
-        run["finished"] = True
-        await self._autoclicker_edit(run)
-        await self._autoclicker_leave(run)
-
-    async def _autoclicker_ask_continue(self, run):
-        """Saved Messages: continue with the kept link or leave?
-        Inline helper message INTO Saved Messages (Edit 53)."""
-        text = ("<b>🤖 ربات یه لینک دیگه داد</b>\n"
-                "لینک رو نگه داشتم. ادامه بدم؟")
-        keyboard = [
-            [{"text": "اره، ادامه بده",
-              "callback_data": "hac:continue", "style": "success"}],
-            [{"text": "نه، از چنل ها لفت بده",
-              "callback_data": "hac:leave", "style": "danger"}],
-        ]
-        sent = await self._helper_inline_send(
-            int(self.owner_id or 0), text, keyboard=keyboard)
-        if sent is not None:
-            return
-        msg = await self.client.send_message(
-            "me", text + "\n(هلپر وصل نیست — برای ادامه دستور "
-                         "شناسایی جوین اجباری رو دوباره بزن)",
-            parse_mode="html")
-        self._mark_own(msg)
+        def _done(_t, _engine=engine):
+            if self._autoclicker_engine is _engine:
+                self._autoclicker_engine = None
+                self._autoclicker_transport = None
+        task.add_done_callback(_done)
+        return task
 
     async def autoclicker_decide(self, continue_run):
-        run = self._autoclicker
-        if not run:
-            return
-        if continue_run and run.get("kept_link"):
-            bot, param = _parse_bot_link(run["kept_link"])
-            if bot:
-                run["bot"] = bot
-                run["start"] = param
-                run["kept_link"] = ""
-                run["steps"] = ["✗"] * len(self.AUTOCLICKER_STEPS)
-                run["notes"] = {}
-                await self._autoclicker_edit(run)
-                asyncio.create_task(self._autoclicker_run(run))
-                return
-        await self._autoclicker_leave(run)
-
-    async def _autoclicker_leave(self, run):
-        """Leave the joined channels one by one, slowly."""
-        for chan in run.get("joined") or []:
-            try:
-                entity = await self.client.get_entity(chan)
-                await self.client(LeaveChannelRequest(entity))
-            except Exception as e:
-                log("autoclicker leave %s failed:" % chan, e)
-            await asyncio.sleep(2)
-        run["joined"] = []
-        if self._autoclicker is run:
-            self._autoclicker = None
+        """Legacy hac:continue/leave taps -> engine choice."""
+        if self._autoclicker_engine is not None:
+            self._autoclicker_engine.choose(
+                "continue" if continue_run else "leave")
 
     async def _join_channel(self, chan):
         from telethon.tl.functions.channels import JoinChannelRequest
@@ -11373,6 +12887,7 @@ class SelfBot:
         except Exception as e:
             log("autoclicker click failed:", e)
             return False
+
 
     # ----- Edit 50: حذف (delete own messages) -----
     # Semantics (reported to Ali): ONLY the account's OWN messages
@@ -11531,6 +13046,50 @@ class SelfBot:
         banned.add(int(user_id))
         _pv_user_set_save("pv_banned", banned)
 
+    async def gdrive_command(self, op, event):
+        """گوگل درایو [اتصال/قطع اتصال/وضعیت] typed command."""
+        text, _data = await self._gdrive_action(op)
+        sent = await self._helper_inline_send(
+            getattr(event, "chat_id", 0) or 0, text)
+        if sent is not None:
+            self._note_self_deleted(
+                getattr(event, "chat_id", 0),
+                getattr(event.message, "id", 0))
+            try:
+                await event.message.delete()
+            except Exception:
+                pass
+            return
+        await self._reply(event, text)
+
+    async def delete_account_command(self, event):
+        """دیلیت اکانت typed: NEVER deletes directly — opens the
+        helper double-confirm inline in this chat (exact texts);
+        without a helper it explains where to confirm."""
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        keyboard = [[
+            {"text": "ادامه بده", "callback_data": "hdel:confirm2",
+             "style": "success"},
+            {"text": "پشیمون شدم", "callback_data": "hdel:cancel",
+             "style": "danger"},
+        ]]
+        sent = await self._helper_inline_send(
+            chat_id,
+            "کاربر عزیز، علاوه بر اشتراک سلف تمامی اطلاعات "
+            "حسابتون از تلگرام حذف خواهد شد",
+            keyboard=keyboard)
+        if sent is not None:
+            self._note_self_deleted(
+                chat_id, getattr(event.message, "id", 0))
+            try:
+                await event.message.delete()
+            except Exception:
+                pass
+            return
+        await self._notify(
+            event, "برای دیلیت اکانت از پنل هلپر یا مینی‌اپ "
+                   "مراحل تأیید رو کامل کن")
+
     async def pv_command(self, payload, event):
         """Typed پیوی commands. lock/block flip the persisted state
         (the panel toggles mirror it) and confirm in the command
@@ -11558,23 +13117,55 @@ class SelfBot:
         if username:
             who += " (@" + username + ")"
         who = who or str(target_id)
+        seconds = on if isinstance(on, int) else None
         if action == "mute":
-            muted = pv_muted_users()
+            muted = _pv_user_set("pv_muted")
             muted.add(int(target_id))
             _pv_user_set_save("pv_muted", muted)
-            note = "%s سکوت شد — پیام‌های پیویش خودکار حذف میشن" % who
+            exp = _pv_expiry_map("pv_muted_exp")
+            exp[int(target_id)] = (int(time.time()) + seconds
+                                   if seconds else 0)
+            _pv_expiry_save("pv_muted_exp", exp)
+            note = ("%s سکوت شد (%s) — پیام‌های پیویش خودکار "
+                    "حذف میشن" % (who, format_duration_fa(seconds)))
         elif action == "unmute":
-            muted = pv_muted_users()
+            muted = _pv_user_set("pv_muted")
             muted.discard(int(target_id))
             _pv_user_set_save("pv_muted", muted)
+            exp = _pv_expiry_map("pv_muted_exp")
+            exp.pop(int(target_id), None)
+            _pv_expiry_save("pv_muted_exp", exp)
             note = "سکوت %s برداشته شد" % who
         elif action == "ban":
             try:
                 await self._pv_block_user(target_id)
-                note = "%s بن شد (بلاک)" % who
+                exp = _pv_expiry_map("pv_banned_exp")
+                exp[int(target_id)] = (
+                    int(time.time()) + seconds if seconds else 0)
+                _pv_expiry_save("pv_banned_exp", exp)
+                note = "%s بن شد (بلاک، %s)%s" % (
+                    who, format_duration_fa(seconds),
+                    " — خودش آنبلاک می‌شه" if seconds else "")
             except Exception as e:
                 log("pv ban failed:", e)
                 note = "بن %s نشد" % who
+        elif action == "unban":
+            try:
+                entity = await self.client.get_entity(
+                    int(target_id))
+            except Exception:
+                entity = int(target_id)
+            try:
+                await self.client(UnblockRequest(entity))
+            except Exception as e:
+                log("pv unban failed:", e)
+            banned = _pv_user_set("pv_banned")
+            banned.discard(int(target_id))
+            _pv_user_set_save("pv_banned", banned)
+            exp = _pv_expiry_map("pv_banned_exp")
+            exp.pop(int(target_id), None)
+            _pv_expiry_save("pv_banned_exp", exp)
+            note = "بن %s برداشته شد (آنبلاک)" % who
         else:
             return
         try:
@@ -11587,6 +13178,47 @@ class SelfBot:
             self._mark_own(sent)
         except Exception as e:
             log("pv: saved-messages note failed:", e)
+
+    async def pv_expiry_loop(self):
+        """Edit 54 — timed بن پیوی auto-unblock + timed سکوت
+        pruning (every 30s). Legacy forever entries (no expiry)
+        are never touched."""
+        while True:
+            try:
+                now = int(time.time())
+                exp = _pv_expiry_map("pv_banned_exp")
+                due = [uid for uid, ts in exp.items()
+                       if ts and ts <= now]
+                for uid in due:
+                    try:
+                        entity = await self.client.get_entity(uid)
+                    except Exception:
+                        entity = uid
+                    try:
+                        await self.client(UnblockRequest(entity))
+                        banned = _pv_user_set("pv_banned")
+                        banned.discard(uid)
+                        _pv_user_set_save("pv_banned", banned)
+                        exp.pop(uid, None)
+                        log("pv timed ban expired, unblocked %d"
+                            % uid)
+                    except Exception as e:
+                        log("pv auto-unblock failed:", e)
+                if due:
+                    _pv_expiry_save("pv_banned_exp", exp)
+                mexp = _pv_expiry_map("pv_muted_exp")
+                mdue = [uid for uid, ts in mexp.items()
+                        if ts and ts <= now]
+                if mdue:
+                    muted = _pv_user_set("pv_muted")
+                    for uid in mdue:
+                        muted.discard(uid)
+                        mexp.pop(uid, None)
+                    _pv_user_set_save("pv_muted", muted)
+                    _pv_expiry_save("pv_muted_exp", mexp)
+            except Exception as e:
+                log("pv expiry loop failed:", e)
+            await asyncio.sleep(30)
 
     async def _pv_guard(self, event):
         """Incoming PV guard. Returns True when the message was
@@ -11737,12 +13369,19 @@ class SelfBot:
                         msg = await self.client.send_file(
                             chat_id, media_path,
                             attributes=[DocumentAttributeAnimated()])
+                    elif not fast and spam_method() == "helper":
+                        # Edit 54 — helper mode is ONLY normal
+                        # 5-by-5 text spam; fast + sticker/gif
+                        # always go through the account.
+                        await self._send_spam_text(chat_id, text)
+                        msg = None
                     else:
                         msg = await self.client.send_message(chat_id, text)
                 except FloodWaitError as e:
                     outcome = ("flood", int(getattr(e, "seconds", 0) or 0))
                     break
-                self._mark_own(msg)
+                if msg is not None:
+                    self._mark_own(msg)
                 sent_count += 1
                 if not fast and (i + 1) % batch == 0 and i + 1 < count:
                     stop_ev = self._panel_spam_stop
@@ -12315,6 +13954,65 @@ class SelfBot:
                 log("subscription renewed; reconnected with the kept session")
             # else: stay expired and retry on the next poll.
 
+    async def panel_idle_loop(self):
+        """Edit 54 — panel auto-closes after 5 minutes unused;
+        stale instances are pruned so old panels cannot degrade
+        the recorded identity. A panel with a running job or a
+        pending reply-capture counts as in use."""
+        while True:
+            try:
+                await self._panel_idle_once()
+            except Exception as e:
+                log("panel idle loop failed:", e)
+            await asyncio.sleep(30)
+
+    async def _panel_idle_once(self, now=None):
+        now = int(time.time()) if now is None else int(now)
+        try:
+            data = json.loads(
+                get_state("panel_instances", "") or "{}")
+        except Exception:
+            data = {}
+        if not isinstance(data, dict) or not data:
+            return 0
+        state = get_panel_state(self.owner_id)
+        busy = bool(state.get("awaiting")) or (
+            self._panel_spam_task is not None
+            and not self._panel_spam_task.done())
+        closed = 0
+        keep = {}
+        for token, inst in data.items():
+            inst = inst or {}
+            last = int(inst.get("last_tap")
+                       or inst.get("ts") or 0)
+            if busy or now - last < 300:
+                keep[token] = inst
+                continue
+            chat_id = int(inst.get("chat_id") or 0)
+            msg_id = int(inst.get("message_id") or 0)
+            if chat_id and msg_id and self.client:
+                try:
+                    entity = await self._resolve_chat_entity(
+                        chat_id)
+                    await self.client.delete_messages(
+                        entity, [msg_id])
+                    self._note_self_deleted(chat_id, msg_id)
+                    closed += 1
+                except Exception as e:
+                    log("panel idle close failed:", e)
+                    keep[token] = inst
+                    continue
+            if int(state.get("panel_chat_id") or 0) == chat_id \
+                    and int(state.get("panel_message_id")
+                            or 0) == msg_id:
+                set_panel_state(
+                    self.owner_id, panel_chat_id=0,
+                    panel_message_id=0, inline_message_id="",
+                    awaiting="")
+        if keep != data:
+            set_state("panel_instances", json.dumps(keep))
+        return closed
+
     async def run(self):
         # Edit 51 — storage cleanup FIRST, before any DB write: a
         # full /data volume must self-heal on deploy even if the
@@ -12391,6 +14089,9 @@ class SelfBot:
         # Edit 52 — متفرقه presence sustain + چک لست سین poll.
         asyncio.create_task(self.presence_loop())
         asyncio.create_task(self.lastseen_loop())
+        # Edit 54 — timed PV ban auto-unblock + panel idle close.
+        asyncio.create_task(self.pv_expiry_loop())
+        asyncio.create_task(self.panel_idle_loop())
         last_beat = 0
         last_prune = time.time()
         last_supervise = 0
@@ -12444,7 +14145,8 @@ class SelfBot:
             # manual login or an expired subscription.
             if not self.me and now - last_reconnect_check >= 30 \
                     and now >= self._auth_retry_after \
-                    and not self.expired:
+                    and not self.expired \
+                    and not self._account_deleted:
                 login_state = ((get_login_row() or {}).get("state")
                                or "idle")
                 if login_state not in (

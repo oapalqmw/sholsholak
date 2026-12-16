@@ -38,7 +38,11 @@ winner is whoever won more rounds; if rounds are level, the higher
 total score wins; still level = draw.
 """
 
-__all__ = ["TicTacToe", "DiceMatch", "GAMES", "GAME_ALIASES"]
+__all__ = [
+    "TicTacToe", "DiceMatch", "GAMES", "GAME_ALIASES",
+    "EMPTY_CELL_LABEL", "ttt_keyboard", "ttt_message",
+    "dice_keyboard", "dice_message", "remove_buttons",
+]
 
 
 # ----------------------------------------------------------------------
@@ -85,7 +89,11 @@ _WIN_LINES = (
 )
 
 _SYMBOL_EMOJI = {"X": "❌", "O": "⭕"}
-_EMPTY_LABEL = "▫️"
+# Edit 54 (Ali): empty دوز cells show NOTHING (no emoji).  Telegram
+# rejects a truly empty button text, so the label is one BRAILLE
+# BLANK (U+2800): a real, non-empty string that renders blank.
+EMPTY_CELL_LABEL = "\u2800"
+_EMPTY_LABEL = EMPTY_CELL_LABEL
 
 
 class TicTacToe:
@@ -112,6 +120,7 @@ class TicTacToe:
         self.turn = "X"
         self.winner = None
         self.finished = False
+        self.cancelled = False
 
     # -- introspection -------------------------------------------------
     @property
@@ -162,6 +171,8 @@ class TicTacToe:
         pid = _norm_id(player_id)
         if pid is None:
             return False, "بازیکن نامعتبره"
+        if self.cancelled:
+            return False, "این بازی لغو شده"
         if self.finished:
             return False, "این بازی تموم شده"
         if self.is_player(pid):
@@ -177,6 +188,8 @@ class TicTacToe:
         Returns (ok, reason); on success the turn passes to the other
         player unless the move ended the game.
         """
+        if self.cancelled:
+            return False, "این بازی لغو شده"
         if self.finished:
             return False, "این بازی تموم شده"
         if not self.started:
@@ -203,13 +216,29 @@ class TicTacToe:
             self.turn = "O" if symbol == "X" else "X"
         return True, ""
 
+    def cancel(self, player_id=None):
+        """Cancel the game (either player, or the panel owner when
+        ``player_id`` is None).  Returns (ok, reason).  A cancelled
+        game accepts no joins/moves and its keyboard drops every
+        action button (see :func:`ttt_keyboard`)."""
+        if self.cancelled:
+            return False, "این بازی قبلا لغو شده"
+        if self.finished:
+            return False, "این بازی تموم شده"
+        if player_id is not None and not self.is_player(player_id):
+            return False, "تو توی این بازی نیستی"
+        self.cancelled = True
+        return True, ""
+
     # -- rendering -----------------------------------------------------
     def board_labels(self):
-        """9 button labels: ❌/⭕ for taken cells, ▫️ for free ones."""
+        """9 button labels: ❌/⭕ taken, EMPTY_CELL_LABEL (blank) free."""
         return [_SYMBOL_EMOJI.get(cell, _EMPTY_LABEL) for cell in self.board]
 
     def status_text(self):
         """One Persian status line for the panel/message."""
+        if self.cancelled:
+            return "🚫 بازی لغو شد"
         if self.finished:
             if self.winner == "draw":
                 return "🤝 بازی مساوی شد!"
@@ -233,6 +262,7 @@ class TicTacToe:
             "turn": self.turn,
             "winner": self.winner,
             "finished": self.finished,
+            "cancelled": self.cancelled,
         }
 
     @classmethod
@@ -255,6 +285,7 @@ class TicTacToe:
         game.turn = d.get("turn") if d.get("turn") in ("X", "O") else "X"
         game.winner = d.get("winner") if d.get("winner") in ("X", "O", "draw") else None
         game.finished = bool(d.get("finished")) or game.winner is not None
+        game.cancelled = bool(d.get("cancelled"))
         return game
 
 
@@ -377,6 +408,7 @@ class DiceMatch:
         self.history = []
         self.winner = None
         self.finished = False
+        self.cancelled = False
 
     # -- introspection -------------------------------------------------
     @property
@@ -429,6 +461,8 @@ class DiceMatch:
         pid = _norm_id(player_id)
         if pid is None:
             return False, "بازیکن نامعتبره"
+        if self.cancelled:
+            return False, "این بازی لغو شده"
         if self.finished:
             return False, "این بازی تموم شده"
         if self.is_player(pid):
@@ -447,6 +481,8 @@ class DiceMatch:
         round it is that round's history dict plus ``finished`` and
         ``match_winner`` (None until the match ends).
         """
+        if self.cancelled:
+            return False, "این بازی لغو شده", None
         if self.finished:
             return False, "این بازی تموم شده", None
         if not self.started:
@@ -506,6 +542,20 @@ class DiceMatch:
         result["match_winner"] = self.winner
         return True, "", result
 
+    def cancel(self, player_id=None):
+        """Cancel the match (either player, or owner when None).
+        (ok, reason).  Cancelled matches accept no join/roll and
+        :func:`dice_keyboard` returns no buttons for them."""
+        if self.cancelled:
+            return False, "این بازی قبلا لغو شده"
+        if self.finished:
+            return False, "این بازی تموم شده"
+        if player_id is not None and not self.is_player(player_id):
+            return False, "تو توی این بازی نیستی"
+        self.cancelled = True
+        self.turn = None
+        return True, ""
+
     def _decide_winner(self):
         if self.round_wins["host"] != self.round_wins["guest"]:
             return "host" if self.round_wins["host"] > self.round_wins["guest"] else "guest"
@@ -523,6 +573,8 @@ class DiceMatch:
     def status_text(self):
         """Persian status: waiting / round+turn+score / final winner."""
         head = "%s %s" % (self.emoji, self.fa_name)
+        if self.cancelled:
+            return "%s — 🚫 بازی لغو شد" % head
         if self.finished:
             if self.winner == "draw":
                 first = "%s — 🤝 بازی مساوی شد!" % head
@@ -555,6 +607,7 @@ class DiceMatch:
             "history": [dict(h) for h in self.history],
             "winner": self.winner,
             "finished": self.finished,
+            "cancelled": self.cancelled,
         }
 
     @classmethod
@@ -588,6 +641,116 @@ class DiceMatch:
         match.history = [dict(h) for h in (d.get("history") or [])]
         match.winner = d.get("winner") if d.get("winner") in ("host", "guest", "draw") else None
         match.finished = bool(d.get("finished")) or match.winner is not None
-        if match.finished:
+        match.cancelled = bool(d.get("cancelled"))
+        if match.finished or match.cancelled:
             match.turn = None
         return match
+
+
+# ----------------------------------------------------------------------
+# 3) Message building — keyboards/text the helper edits in (Edit 54)
+# ----------------------------------------------------------------------
+# Button dicts are Bot-API inline-keyboard shape
+# {"text", "callback_data", "style"?} — the same shape helper.py's
+# btn() and main.py's _ttt_keyboard already produce.
+#
+# Ali's general rule (Edit 54): a join/confirm/cancel button is
+# REMOVED as soon as its action is done — it must never linger or
+# come back on a later edit.  (Root cause of the dice join button
+# reappearing: main.py _game_roll_tick rebuilt
+# ``[] if match.finished else [join]`` on every roll edit, so the
+# پیوستن button returned after the guest had already joined.
+# dice_keyboard() below is the single source of truth instead.)
+
+def remove_buttons(keyboard, *callback_prefixes):
+    """Copy of ``keyboard`` without buttons whose callback_data
+    starts with any of ``callback_prefixes``; empty rows dropped.
+    The general «action done -> its button disappears» helper for
+    join/confirm/cancel buttons anywhere in the panel."""
+    prefixes = tuple(str(p) for p in callback_prefixes if p)
+    rows = []
+    for row in keyboard or []:
+        kept = [dict(btn) for btn in row or []
+                if not str(btn.get("callback_data") or "")
+                .startswith(prefixes)] if prefixes else \
+            [dict(btn) for btn in row or []]
+        if kept:
+            rows.append(kept)
+    return rows
+
+
+def ttt_keyboard(game, token, back_callback="hm:games"):
+    """دوز board keyboard (Edit 54, Ali's spec):
+
+    - 9 glass cells, 3x3; empty cells are BLANK (EMPTY_CELL_LABEL,
+      no emoji — Telegram rejects a truly empty button text);
+    - ⭕ cells carry style "primary", ❌ cells style "danger",
+      empty cells unstyled;
+    - one «بازگشت» row BELOW the board, style "danger",
+      callback ``back_callback`` (default "hm:games");
+    - cell callbacks keep the Edit 53 shape "hg:move:<token>:<i>";
+    - a CANCELLED game keeps the marks visible but its cells are
+      inert (callback "hg:noop:<token>") — no action button of a
+      finished/cancelled action stays tappable.  A finished game
+      keeps cell callbacks (move() rejects them with a toast) so
+      the final board renders identically; only بازگشت remains
+      actionable either way.
+    """
+    labels = game.board_labels()
+    rows = []
+    for r in range(3):
+        row = []
+        for c in range(3):
+            i = r * 3 + c
+            btn = {"text": labels[i],
+                   "callback_data": ("hg:noop:%s" % token
+                                     if game.cancelled else
+                                     "hg:move:%s:%d" % (token, i))}
+            if game.board[i] == "O":
+                btn["style"] = "primary"
+            elif game.board[i] == "X":
+                btn["style"] = "danger"
+            row.append(btn)
+        rows.append(row)
+    rows.append([{"text": "بازگشت", "callback_data": back_callback,
+                  "style": "danger"}])
+    return rows
+
+
+def ttt_message(game, token, back_callback="hm:games"):
+    """(text, keyboard) for the دوز board message."""
+    return ("<b>❌⭕ دوز</b>\n" + game.status_text(),
+            ttt_keyboard(game, token, back_callback=back_callback))
+
+
+def dice_keyboard(match, token):
+    """Dice-match keyboard: the «🎮 پیوستن به بازی» join button
+    (style primary, callback "hg2:join:<token>") ONLY while the
+    match is still waiting for its guest.  Once the guest joined —
+    and after cancel/finish — there are NO buttons at all, on
+    every later edit too (Ali's rule)."""
+    if match.started or match.finished or match.cancelled:
+        return []
+    return [[{"text": "🎮 پیوستن به بازی",
+              "callback_data": "hg2:join:" + str(token),
+              "style": "primary"}]]
+
+
+def dice_message(match, token):
+    """(text, keyboard) for a dice match in any state.
+
+    Waiting: invite line + join button.  Playing/finished/
+    cancelled: status only, keyboard [] (join button gone)."""
+    spec = GAMES[match.game_key]
+    if not match.started and not match.finished \
+            and not match.cancelled:
+        text = ("<b>%s %s — %d دست</b>\n%s\n\n"
+                "بازیکن دوم روی «پیوستن» بزنه، بعد هر بازیکن به "
+                "نوبت ایموجی %s رو روی همین پیام ریپلای کنه."
+                % (spec["emoji"], spec["fa_name"], match.rounds,
+                   match.status_text(), spec["emoji"]))
+    else:
+        text = ("<b>%s %s — %d دست</b>\n%s"
+                % (spec["emoji"], spec["fa_name"], match.rounds,
+                   match.status_text()))
+    return text, dice_keyboard(match, token)

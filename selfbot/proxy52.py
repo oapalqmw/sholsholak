@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-"""MTProto proxy extraction + checking (Edit 52).
+"""MTProto proxy extraction + checking (Edit 52; Edit 54 scan).
+
+Edit 54 — why Ali still got 9, then 8, instead of 36, and the fix:
+(1) extraction never looked at inline URL BUTTONS (main.py promised
+«button URLs» in a docstring but passed only text+entities), so
+button-only proxy posts were invisible; (2) the scan depth capped
+at 300 messages/channel in main.py with batches of 60 checked at
+concurrency 10 / timeout 4s, and stopped with whatever that shallow
+window yielded.  ``collect_working_proxies`` now pages backward up
+to 1000 messages/channel, extracts text+entities+buttons, checks
+newest-first in concurrent batches (24-way, 3s), retries failures
+once at 8s, and only reports a short count when history is truly
+exhausted.
 
 Stdlib only, plus ``pyaes`` when available (it ships as a Telethon
 dependency, so it is present in the Railway image).  Without pyaes the
@@ -96,11 +108,20 @@ __all__ = [
     "HAS_PYAES",
     "CHECK_LEVEL",
     "EMPTY_MESSAGE",
+    "DEFAULT_CHANNELS",
+    "TARGET_COUNT",
     "extract_proxies",
+    "extract_proxies_from_message",
     "check_proxy",
     "check_proxies",
+    "collect_working_proxies",
     "render_proxy_message",
 ]
+
+# Edit 54: Ali asked for 36 working proxies (6x6); the two source
+# channels are fixed by his spec — ONLY these two, ever.
+DEFAULT_CHANNELS = ("iMTProto", "mtpproxyirani")
+TARGET_COUNT = 36
 
 EMPTY_MESSAGE = "پروکسی سالمی پیدا نشد"
 
@@ -283,11 +304,108 @@ def _entity_offset(entity):
     return offset if isinstance(offset, int) and offset >= 0 else None
 
 
-def extract_proxies(text, entities=None):
-    """Extract MTProto proxies from message text + entities.
+
+def _button_urls(buttons):
+    """Flatten inline-button rows into their URL strings.
+
+    Accepts nested lists/tuples of: URL strings, Bot-API dicts
+    (``{'url': ...}``), Telethon-like objects (``.url``), and
+    Telethon ``KeyboardButtonRow``-likes (``.buttons``)."""
+    urls = []
+    if buttons is None:
+        return urls
+    if isinstance(buttons, str):
+        return [buttons]
+    if isinstance(buttons, dict):
+        url = buttons.get("url")
+        if isinstance(url, str) and url:
+            urls.append(url)
+        for key in ("inline_keyboard", "rows", "buttons"):
+            urls.extend(_button_urls(buttons.get(key)))
+        return urls
+    url = getattr(buttons, "url", None)
+    if isinstance(url, str) and url:
+        urls.append(url)
+    rows = getattr(buttons, "rows", None)
+    if rows:
+        urls.extend(_button_urls(list(rows)))
+    inner = getattr(buttons, "buttons", None)
+    if inner:
+        urls.extend(_button_urls(list(inner)))
+    if isinstance(buttons, (list, tuple)):
+        for item in buttons:
+            urls.extend(_button_urls(item))
+    return urls
+
+
+def _msg_attr(msg, *names):
+    for name in names:
+        if isinstance(msg, dict):
+            value = msg.get(name)
+        else:
+            value = getattr(msg, name, None)
+        if value:
+            return value
+    return None
+
+
+def extract_proxies_from_message(msg):
+    """All proxies in one message (Edit 54): visible text, hidden
+    text_link entities AND inline URL buttons.
+
+    Works on Telethon messages (``.text``/``.message``,
+    ``.entities``, ``.reply_markup.rows[].buttons[].url``,
+    ``.buttons``) and Bot-API dicts (``text``/``caption``,
+    ``entities``, ``reply_markup.inline_keyboard``)."""
+    if msg is None:
+        return []
+    text = _msg_attr(msg, "text", "message", "caption", "raw_text") or ""
+    entities = _msg_attr(msg, "entities", "caption_entities")
+    buttons = []
+    markup = _msg_attr(msg, "reply_markup")
+    if markup is not None:
+        buttons.append(markup)
+    msg_buttons = _msg_attr(msg, "buttons")
+    if msg_buttons:
+        buttons.append(msg_buttons)
+    return extract_proxies(text, entities, buttons=buttons)
+
+
+def _message_ts(msg):
+    """Message timestamp (float seconds) or 0 when unknown."""
+    date = _msg_attr(msg, "date", "ts", "timestamp")
+    if date is None:
+        return 0.0
+    if isinstance(date, (int, float)):
+        return float(date)
+    try:
+        return float(date.timestamp())
+    except Exception:
+        return 0.0
+
+
+def _message_id(msg):
+    raw = _msg_attr(msg, "id", "message_id")
+    try:
+        return int(raw) if raw else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def extract_proxies(text, entities=None, buttons=None):
+    """Extract MTProto proxies from text + entities + buttons.
+
+    ``buttons`` (Edit 54) is any nesting of inline-button rows:
+    URL strings, Bot-API dicts ``{'text':…, 'url':…}``, or
+    Telethon-like button objects with a ``.url`` attribute.  This
+    was the Edit 53 hole: main.py's docstring promised «button
+    URLs» but nothing ever passed them, so every proxy posted
+    ONLY as an inline URL button was invisible to the scan and
+    the candidate pool ran dry at 8-9 working proxies.
 
     Returns a list of ``{'server', 'port', 'secret', 'url'}`` dicts,
-    de-duplicated by (server, port, secret), order preserved.
+    de-duplicated by (server, port, secret), order preserved
+    (text/entity matches by position, then buttons in row order).
     """
     if not isinstance(text, str):
         text = ""
@@ -309,6 +427,13 @@ def extract_proxies(text, entities=None):
         offset = _entity_offset(entity)
         position = offset if offset is not None else len(text) + seq
         found.append((position, seq, proxy))
+        seq += 1
+    for url in _button_urls(buttons):
+        match = _LINK_RE.search(url)
+        proxy = _parse_candidate(match.group(0)) if match else None
+        if proxy is None:
+            continue
+        found.append((len(text) + seq, seq, proxy))
         seq += 1
     found.sort(key=lambda item: (item[0], item[1]))
     seen = set()
@@ -474,10 +599,21 @@ async def _read_some(reader, deadline):
     return await asyncio.wait_for(reader.read(4096), remaining)
 
 
-async def _check_connected(reader, writer, secret, deadline):
+async def _check_connected(reader, writer, secret, deadline,
+                           server=""):
     kind = _secret_kind(secret)
     if kind == "ee":
-        writer.write(_build_client_hello(_ee_domain(secret)))
+        # SNI: the secret's domain; when the secret carries none,
+        # fall back to the server hostname itself (fake-TLS fronts
+        # commonly require SOME plausible SNI and stay silent
+        # without one — a false "dead" in Edit 53).
+        sni = _ee_domain(secret)
+        if not sni and server and _valid_hostname(str(server).lower()):
+            try:
+                ipaddress.ip_address(str(server))
+            except ValueError:
+                sni = str(server).lower()
+        writer.write(_build_client_hello(sni))
         await writer.drain()
         data = b""
         while len(data) < 2:
@@ -532,7 +668,8 @@ async def check_proxy(server, port, secret, timeout=4.0):
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(server, port), remaining
         )
-        return bool(await _check_connected(reader, writer, secret, deadline))
+        return bool(await _check_connected(reader, writer, secret,
+                                           deadline, server=server))
     except Exception:
         return False
     finally:
@@ -544,38 +681,239 @@ async def check_proxy(server, port, secret, timeout=4.0):
                 pass
 
 
-async def check_proxies(proxies, limit=36, timeout=4.0, concurrency=10):
-    """Check all given proxies; return the working ones (max ``limit``).
-
-    Input order is preserved among the working proxies.  Every given
-    proxy is checked (the caller caps the input); ``concurrency``
-    bounds how many checks run at once.
-    """
-    proxies = list(proxies or [])
+async def _check_batch(proxies, timeout, concurrency, checker=None):
+    """Check one batch concurrently; returns a list of bools in
+    input order.  ``checker(proxy, timeout)`` (sync or async) is
+    injectable for tests; default is the real handshake check.
+    Every check is bounded by ``timeout`` (the real checker) or
+    by the injected checker's own contract, and at most
+    ``concurrency`` run at once, so slow/dead proxies cannot
+    stall the scan beyond ceil(n/concurrency) * timeout."""
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
 
     async def _one(proxy):
         if not isinstance(proxy, dict):
             return False
         async with semaphore:
-            return await check_proxy(
-                proxy.get("server", ""),
-                proxy.get("port", 0),
-                proxy.get("secret", ""),
-                timeout=timeout,
-            )
+            try:
+                if checker is not None:
+                    result = checker(proxy, timeout)
+                    if asyncio.iscoroutine(result):
+                        result = await result
+                    return bool(result)
+                return await check_proxy(
+                    proxy.get("server", ""),
+                    proxy.get("port", 0),
+                    proxy.get("secret", ""),
+                    timeout=timeout,
+                )
+            except Exception:
+                return False
 
     results = await asyncio.gather(
-        *(_one(proxy) for proxy in proxies), return_exceptions=True
-    )
+        *(_one(proxy) for proxy in proxies), return_exceptions=True)
+    return [result is True for result in results]
+
+
+async def check_proxies(proxies, limit=36, timeout=3.0, concurrency=24,
+                        retry_timeout=None, checker=None):
+    """Check all given proxies; return the working ones (max ``limit``).
+
+    Input order is preserved among the working proxies.  Every given
+    proxy is checked (the caller caps the input); ``concurrency``
+    bounds how many checks run at once.  Edit 54 defaults:
+    timeout 3.0s (was 4.0) with concurrency 24 (was 10) — a batch
+    of silent proxies now costs ~3s per 24 instead of ~4s per 10.
+    When ``retry_timeout`` is set, first-pass failures are
+    re-checked once with that longer timeout (slow-but-alive
+    proxies on filtered routes) before giving up on them.
+    """
+    proxies = list(proxies or [])
+    verdicts = await _check_batch(proxies, timeout, concurrency,
+                                  checker=checker)
+    if retry_timeout:
+        failed = [proxy for proxy, ok in zip(proxies, verdicts)
+                  if not ok]
+        if failed:
+            retry = await _check_batch(failed, retry_timeout,
+                                       concurrency, checker=checker)
+            retry_iter = iter(retry)
+            verdicts = [ok or next(retry_iter) for ok in verdicts]
     working = [
         proxy
-        for proxy, ok in zip(proxies, results)
-        if ok is True
+        for proxy, ok in zip(proxies, verdicts)
+        if ok
     ]
     if limit is not None:
         working = working[:max(0, int(limit))]
     return working
+
+
+async def collect_working_proxies(
+        fetch_page, channels=DEFAULT_CHANNELS, target=TARGET_COUNT,
+        max_messages_per_channel=1000, page_size=100, batch_size=72,
+        timeout=3.0, retry_timeout=8.0, concurrency=24,
+        checker=None, on_progress=None):
+    """Scan channel history backward until ``target`` WORKING
+    proxies are collected (Edit 54 — the 36 fix).
+
+    ``fetch_page(channel, offset_id, limit)`` (sync or async)
+    returns up to ``limit`` messages NEWEST FIRST, older than
+    ``offset_id`` (0 = from the latest).  Integrator wiring with
+    Telethon::
+
+        async def fetch_page(channel, offset_id, limit):
+            return await client.get_messages(
+                channel, limit=limit, offset_id=offset_id)
+
+    The scan interleaves the channels page by page, extracts
+    proxies from text + hidden entities + inline URL BUTTONS
+    (extract_proxies_from_message), de-duplicates by
+    (server, port, secret), and checks candidates newest-first
+    in concurrent batches.  It keeps paging deeper (up to
+    ``max_messages_per_channel`` per channel) until ``target``
+    valid proxies are in hand or both histories are exhausted;
+    only then is the count honest-but-short.  First-pass failures
+    get ONE retry pass at ``retry_timeout`` before the scan
+    admits defeat.  A channel whose fetch raises is marked
+    exhausted and the other channel keeps going.
+
+    Returns working proxy dicts NEWEST FIRST, at most ``target``.
+    ``on_progress(dict)`` (sync or async) fires after every page
+    and batch with {phase, working, checked, candidates,
+    fetched: {channel: n}, exhausted: [channel, ...]}.
+    """
+    target = max(0, int(target))
+    if target == 0:
+        return []
+    page_size = max(1, int(page_size))
+    batch_size = max(1, int(batch_size))
+    max_per = max(0, int(max_messages_per_channel))
+    state = {
+        channel: {"offset_id": 0, "fetched": 0,
+                  "seen_ids": set(), "exhausted": max_per == 0}
+        for channel in channels
+    }
+    seen_keys = set()
+    pending = []        # (ts, order, proxy) unchecked, newest first
+    failed = []         # (ts, order, proxy) first-pass failures
+    working = []        # (ts, order, proxy)
+    order = 0
+    checked = 0
+
+    async def progress(phase):
+        if on_progress is None:
+            return
+        info = {
+            "phase": phase,
+            "working": len(working),
+            "checked": checked,
+            "candidates": len(seen_keys),
+            "fetched": {c: state[c]["fetched"] for c in channels},
+            "exhausted": [c for c in channels
+                          if state[c]["exhausted"]],
+        }
+        try:
+            result = on_progress(info)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            pass
+
+    def sort_key(entry):
+        return (-entry[0], entry[1])
+
+    while len(working) < target:
+        if not pending:
+            if all(state[c]["exhausted"] for c in channels):
+                break
+            # One deeper page from every channel that still has
+            # history, merged newest-first.
+            fresh = []
+            for channel in channels:
+                chan = state[channel]
+                if chan["exhausted"]:
+                    continue
+                limit = min(page_size, max_per - chan["fetched"])
+                if limit <= 0:
+                    chan["exhausted"] = True
+                    continue
+                try:
+                    page = fetch_page(channel, chan["offset_id"],
+                                      limit)
+                    if asyncio.iscoroutine(page):
+                        page = await page
+                    page = list(page or [])
+                except Exception:
+                    chan["exhausted"] = True
+                    continue
+                new_msgs = []
+                for msg in page:
+                    mid = _message_id(msg)
+                    if mid and mid in chan["seen_ids"]:
+                        continue
+                    if mid:
+                        chan["seen_ids"].add(mid)
+                    new_msgs.append(msg)
+                chan["fetched"] += len(new_msgs)
+                if page:
+                    last_id = _message_id(page[-1])
+                    if last_id:
+                        chan["offset_id"] = last_id
+                if len(page) < limit or not new_msgs \
+                        or chan["fetched"] >= max_per:
+                    chan["exhausted"] = True
+                for msg in new_msgs:
+                    ts = _message_ts(msg)
+                    for proxy in extract_proxies_from_message(msg):
+                        key = (proxy["server"], proxy["port"],
+                               proxy["secret"])
+                        if key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                        fresh.append((ts, order, proxy))
+                        order += 1
+            fresh.sort(key=sort_key)
+            pending.extend(fresh)
+            await progress("page")
+            if not pending and all(state[c]["exhausted"]
+                                   for c in channels):
+                break
+            continue
+        batch = pending[:batch_size]
+        del pending[:batch_size]
+        verdicts = await _check_batch(
+            [entry[2] for entry in batch], timeout, concurrency,
+            checker=checker)
+        checked += len(batch)
+        for entry, ok in zip(batch, verdicts):
+            if ok:
+                working.append(entry)
+            else:
+                failed.append(entry)
+        working.sort(key=sort_key)
+        await progress("batch")
+
+    if len(working) < target and retry_timeout and failed:
+        # Slow-but-alive second chance, newest failures first.
+        failed.sort(key=sort_key)
+        index = 0
+        while len(working) < target and index < len(failed):
+            batch = failed[index:index + batch_size]
+            index += len(batch)
+            verdicts = await _check_batch(
+                [entry[2] for entry in batch], retry_timeout,
+                concurrency, checker=checker)
+            checked += len(batch)
+            for entry, ok in zip(batch, verdicts):
+                if ok:
+                    working.append(entry)
+            working.sort(key=sort_key)
+            await progress("retry")
+
+    working.sort(key=sort_key)
+    await progress("done")
+    return [proxy for _ts, _order, proxy in working[:target]]
 
 
 # ---------------------------------------------------------------------------

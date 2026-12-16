@@ -577,9 +577,13 @@ def parse_pv_command(text):
     """The پیوی (PV guard) typed commands, exact match only:
     'قفل پیوی روشن/خاموش' -> (True, ('lock', on));
     'پیوی بلاک روشن/خاموش' -> (True, ('block', on));
-    'سکوت' -> (True, ('mute', None)) — mute that user (reply or
-    inside their PV); 'حذف سکوت' -> (True, ('unmute', None));
-    'بن پیوی' -> (True, ('ban', None)) — block that user."""
+    'سکوت' / 'سکوت ۱۰ دقیقه' -> (True, ('mute', seconds|None))
+    — mute that user (reply or inside their PV), timed or
+    forever (Edit 54; None = دائمی);
+    'حذف سکوت' -> (True, ('unmute', None));
+    'بن پیوی' / 'بن پیوی ۱ روز' -> (True, ('ban', seconds|None))
+    — block that user (timed = auto-unblock, Edit 54);
+    'حذف بن پیوی' -> (True, ('unban', None))."""
     if not isinstance(text, str):
         return (False, None)
     t = text.strip()
@@ -591,9 +595,19 @@ def parse_pv_command(text):
         "سکوت": ("mute", None),
         "حذف سکوت": ("unmute", None),
         "بن پیوی": ("ban", None),
+        "حذف بن پیوی": ("unban", None),
     }
     if t in table:
         return (True, table[t])
+    for base, action in (("بن پیوی", "ban"), ("سکوت", "mute")):
+        if t.startswith(base + " "):
+            rest = t[len(base):].strip()
+            if rest in ("دائمی", "همیشگی", "برای همیشه"):
+                return (True, (action, None))
+            seconds = parse_duration_seconds(rest)
+            if seconds is not None:
+                return (True, (action, seconds))
+            return (False, None)
     return (False, None)
 
 
@@ -680,8 +694,12 @@ def parse_misc_command(text):
         return (True, ("currency", None, None))
     if t == "چک لست سین خاموش":
         return (True, ("lastseen", None, False))
-    m = re.match(r"^چک لست سین\s+@([\w]{3,32})$", t)
+    m = re.match(r"^چک لست سین\s+@([\w]{3,32})"
+                 r"(?:\s+(سیو مسیج|هلپر بات|هلپر))?$", t)
     if m:
+        if m.group(2):
+            dest = "saved" if m.group(2) == "سیو مسیج" else "helper"
+            return (True, ("lastseen", m.group(1), True, dest))
         return (True, ("lastseen", m.group(1), True))
     on = _on_off(t, "شمارش پیام")
     if on is not None:
@@ -711,19 +729,95 @@ _DURATION_UNITS = {
 }
 
 
+_DURATION_WORDS = {"یک": 1, "دو": 2, "سه": 3, "چهار": 4,
+                   "پنج": 5, "شش": 6, "هفت": 7, "هشت": 8,
+                   "نه": 9, "ده": 10, "نیم": 0}
+
+
 def parse_duration_seconds(text):
-    """'۱۰ دقیقه' / '1 روز' / '۲ ساعت' -> seconds (int), else None.
-    Persian/Arabic digits fine. Zero/negative -> None."""
+    """'۱۰ دقیقه' / '1 روز' / '۲ ساعت' / 'یک روز' /
+    '۱ روز و ۱۲ ساعت' -> seconds (int), else None.
+    Persian/Arabic digits fine. Zero/negative -> None.
+    'نیم ساعت' = 30 minutes."""
     if not isinstance(text, str):
         return None
-    m = re.match(r"^(\d+)\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه)$",
-                 text.strip().translate(_PANEL_DIGITS))
-    if not m:
+    t = text.strip().translate(_PANEL_DIGITS)
+    if t == "نیم ساعت":
+        return 1800
+    total = 0
+    parts = [p.strip() for p in re.split(r"\s+و\s+", t) if p.strip()]
+    if not parts or len(parts) > 3:
         return None
-    n = int(m.group(1))
-    if n <= 0:
-        return None
-    return n * _DURATION_UNITS[m.group(2)]
+    for part in parts:
+        m = re.match(
+            r"^(\d+|یک|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده)"
+            r"\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه)$", part)
+        if not m:
+            return None
+        n = (int(m.group(1)) if m.group(1).isdigit()
+             else _DURATION_WORDS[m.group(1)])
+        if n <= 0:
+            return None
+        total += n * _DURATION_UNITS[m.group(2)]
+    return total or None
+
+
+def format_duration_fa(seconds):
+    """Seconds -> a human Persian duration with the day
+    equivalent spelled out (Edit 54: «۲۴ ساعت = یک روز»):
+    86400 -> '1 روز (24 ساعت)'; 172800 -> '2 روز (48 ساعت)';
+    5400 -> '1 ساعت و 30 دقیقه'; 45 -> '45 ثانیه';
+    None/0 -> 'دائمی' (forever)."""
+    try:
+        seconds = int(seconds or 0)
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds <= 0:
+        return "دائمی"
+    if seconds < 60:
+        return "%d ثانیه" % seconds
+    units = ((30 * 86400, "ماه"), (7 * 86400, "هفته"),
+             (86400, "روز"), (3600, "ساعت"), (60, "دقیقه"),
+             (1, "ثانیه"))
+    pieces = []
+    rest = seconds
+    for unit, name in units:
+        if rest >= unit:
+            pieces.append("%d %s" % (rest // unit, name))
+            rest %= unit
+        if len(pieces) == 2:
+            break
+    out = " و ".join(pieces)
+    if seconds % 86400 == 0 and seconds >= 86400:
+        out += " (%d ساعت)" % (seconds // 3600)
+    return out
+
+
+def parse_edit54_command(text):
+    """Edit 54 typed commands:
+    'گوگل درایو' / 'گوگل درایو اتصال' -> ('gdrive', 'connect');
+    'گوگل درایو قطع اتصال' -> ('gdrive', 'disconnect');
+    'گوگل درایو وضعیت' -> ('gdrive', 'status');
+    'اسپم با اکانت' -> ('spam_method', 'account');
+    'اسپم با هلپر' -> ('spam_method', 'helper');
+    'دیلیت اکانت' -> ('delete_account', None) — the double
+    confirm flow runs in the helper panel / mini app, never
+    a bare typed delete."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip()
+    table = {
+        "گوگل درایو": ("gdrive", "connect"),
+        "گوگل درایو اتصال": ("gdrive", "connect"),
+        "گوگل درایو قطع اتصال": ("gdrive", "disconnect"),
+        "گوگل درایو وضعیت": ("gdrive", "status"),
+        "اسپم با اکانت": ("spam_method", "account"),
+        "اسپم با هلپر": ("spam_method", "helper"),
+        "دیلیت اکانت": ("delete_account", None),
+    }
+    if t in table:
+        return (True, table[t])
+    return (False, None)
 
 
 def parse_group_command(text):
@@ -780,7 +874,7 @@ def parse_group_command(text):
             target = m.group(1)
             rest = (m.group(2) or "").strip()
         seconds = None
-        if rest:
+        if rest and rest not in ("دائمی", "همیشگی", "برای همیشه"):
             seconds = parse_duration_seconds(rest)
             if seconds is None:
                 return (False, None)
@@ -1289,6 +1383,10 @@ def parse_command(text):
     ok, _none = parse_video_link_command(t)
     if ok:
         return ("video_link", None)
+    # Edit 54 — گوگل درایو / اسپم با اکانت|هلپر / دیلیت اکانت.
+    ok, e54 = parse_edit54_command(t)
+    if ok:
+        return e54
     # Edit 50 — پیوی guard + حذف. These run AFTER enemy/manager/save
     # so «حذف دشمن» / «حذف مدیر» keep their own meaning; «حذف سکوت»
     # (unmute) is claimed by the PV parser before bare حذف sees it.
