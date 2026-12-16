@@ -13489,23 +13489,91 @@ class SelfBot:
         if self._autoclicker_engine is not None:
             self._autoclicker_engine.cancel()
         reg_token = secrets.token_hex(4)
+        reg = "hreg:autoclicker:" + reg_token
         holder = {"inline_message_id": "", "msg_id": 0,
-                  "chat_id": chat_id}
+                  "chat_id": chat_id, "last_text": "",
+                  "edit_fails": 0}
 
         async def edit_checklist(snapshot):
+            """Edit the checklist in place; Edit 59: when the
+            edit fails (flood / inline-callback rejection —
+            Ali's last AniPlus episode froze at 0% with only
+            لغو and the leave-ask never showed), send a FRESH
+            checklist message with the same text/buttons and
+            move the holder to it, so success + «میخوای ازشون
+            لفت بدم؟» always reach Ali.  Returns True when the
+            snapshot is visible somewhere."""
             text = snapshot.get("text") or ""
             kb = snapshot.get("keyboard") or []
+            if text == holder["last_text"] and kb == \
+                    holder.get("last_kb"):
+                return True
             if holder["inline_message_id"]:
                 if self._helper_inline_edit(
                         holder["inline_message_id"], text, kb):
-                    return
-            if holder["msg_id"] and self.client:
+                    holder["last_text"] = text
+                    holder["last_kb"] = kb
+                    holder["edit_fails"] = 0
+                    return True
+                holder["edit_fails"] += 1
+            elif holder["msg_id"] and self.client:
+                # Self-sent fallback message (no helper): the
+                # self CAN edit its own message.
                 try:
                     await self.client.edit_message(
                         holder["chat_id"], holder["msg_id"], text,
                         parse_mode="html")
+                    holder["last_text"] = text
+                    holder["last_kb"] = kb
+                    holder["edit_fails"] = 0
+                    return True
                 except Exception as e:
                     log("autoclicker checklist edit failed:", e)
+                    holder["edit_fails"] += 1
+            # Edit failed.  Prompts (leave-ask / problem) and
+            # final states must ALWAYS be visible; a running
+            # snapshot gets one retry on the next emit before
+            # we spend a fresh message on it.
+            important = bool(snapshot.get("prompt")) or \
+                snapshot.get("status") != "running" or \
+                holder["edit_fails"] >= 2
+            if not important:
+                return False
+            keyboard = list(kb) + [[{
+                "text": "⏳", "callback_data": reg,
+                "style": "primary"}]]
+            sent = await self._helper_inline_send(
+                chat_id, text, keyboard=keyboard, register=reg)
+            if sent is not None and (
+                    sent.get("inline_message_id")
+                    or sent.get("msg_id")):
+                holder["msg_id"] = int(sent.get("msg_id") or 0)
+                holder["inline_message_id"] = str(
+                    sent.get("inline_message_id") or "")
+                holder["last_text"] = text
+                holder["last_kb"] = kb
+                holder["edit_fails"] = 0
+                # Remove the ⏳ registration row from the fresh
+                # message (best effort; buttons already work).
+                if holder["inline_message_id"]:
+                    self._helper_inline_edit(
+                        holder["inline_message_id"], text, kb)
+                return True
+            if self.client:
+                try:
+                    msg = await self.client.send_message(
+                        chat_id, text, parse_mode="html")
+                    self._mark_own(msg)
+                    holder["msg_id"] = int(
+                        getattr(msg, "id", 0) or 0)
+                    holder["inline_message_id"] = ""
+                    holder["last_text"] = text
+                    holder["last_kb"] = kb
+                    holder["edit_fails"] = 0
+                    return True
+                except Exception as e:
+                    log("autoclicker checklist resend failed:", e)
+            return False
 
         transport = _AutoclickerTransport(self)
         engine = autoclicker54.AutoclickerEngine(
@@ -13514,7 +13582,6 @@ class SelfBot:
         self._autoclicker_engine = engine
         self._autoclicker_transport = transport
         snapshot = engine.snapshot()
-        reg = "hreg:autoclicker:" + reg_token
         keyboard = list(snapshot.get("keyboard") or []) + [[{
             "text": "⏳", "callback_data": reg, "style": "primary"}]]
         sent = await self._helper_inline_send(

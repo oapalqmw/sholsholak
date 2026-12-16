@@ -970,12 +970,52 @@ _STRONG_CONFIRM_WORDS = (
     "joined", "i joined", "check membership", "verify",
 )
 # Promo/ad buttons and channel-join buttons are never delivery.
+# Edit 59: «عضویت 🔗» (TeenMovix_bot) is a JOIN target, never a
+# nested delivery bot — it pointed at a referral VPN bot and
+# the engine wandered into it instead of clicking
+# «بررسی عضویت».  Bare «عضویت»/«عضو شوید» must be here, not
+# only «عضویت در».
 _NEVER_DELIVERY = (
     "تبلیغ", "اشتراک ویژه", "خرید", "قیمت", "کلیک کنید", "فروش",
-    "vpn", "فیلترشکن", "عضویت در",
+    "vpn", "فیلترشکن", "عضویت در", "عضویت", "عضو شوید",
     "عضو شو", "جوین شو", "join channel", "لغو", "بازگشت",
     "cancel", "back",
 )
+
+_JOIN_BUTTON_WORDS = (
+    "عضویت", "عضو شوید", "عضو شو", "جوین", "join",
+)
+
+
+def is_join_button(text):
+    """True for a JOIN-target button («عضویت 🔗», «عضو شوید»,
+    «جوین») — Edit 59.  Confirm buttons («بررسی عضویت»,
+    «تایید عضویت», «جوین شدم») are NOT join targets."""
+    t = _btn_norm(text)
+    if not t or is_strong_confirm_button(text) \
+            or is_confirm_button(text):
+        return False
+    return any(word in t for word in _JOIN_BUTTON_WORDS)
+
+
+def find_join_bot_targets(msgs):
+    """[(bot, param, url, button_text)] for join-labeled URL
+    buttons pointing at a BOT (Edit 59).  A join target that
+    is a channel/invite is joined as a channel (see
+    extract_channels); a join target that is a bot with a
+    ref_ param is a referral/ad — never started silently,
+    only after Ali chooses it in the recovery ask."""
+    targets = []
+    seen = set()
+    for msg in msgs or []:
+        for text, url, _data in message_buttons(msg):
+            if not url or not is_join_button(text):
+                continue
+            bot, param = parse_bot_link(url)
+            if bot and (bot.lower(), param) not in seen:
+                seen.add((bot.lower(), param))
+                targets.append((bot, param, url, text))
+    return targets
 _TEXT_LINK_CONTEXT = (
     "دریافت", "دانلود", "ادامه", "فایل", "لینک بعدی", "اینجا بزن",
     "start", "download", "get file", "continue",
@@ -1444,13 +1484,24 @@ class AutoclickerEngine:
         return "\n".join(lines)
 
     async def _emit(self, phase=None):
+        """Push a checklist snapshot.  Edit 59: a failing
+        checklist edit (flood / inline-callback rejection on
+        the last episode) must never kill the flow or swallow
+        the success + leave-ask — the integrator re-sends a
+        fresh message when its edit fails; here we just never
+        raise.  Returns the integrator's verdict (False =
+        edit failed) or True."""
         if phase:
             self.phase = phase
         if self.on_update is None:
-            return
-        result = self.on_update(self.snapshot())
-        if asyncio.iscoroutine(result):
-            await result
+            return True
+        try:
+            result = self.on_update(self.snapshot())
+            if asyncio.iscoroutine(result):
+                result = await result
+        except Exception:
+            return False
+        return result is not False
 
     # -- step helpers ----------------------------------------------------
     async def _step(self, index, state, note="", phase=None):
@@ -2305,6 +2356,35 @@ class AutoclickerEngine:
     # Edit 57 name; same check.
     _check_download_box = _check_episode_box
 
+    async def _ask_join_ref_bot(self, join_bots):
+        """Edit 59: the «عضویت» button points at a bot (usually
+        a referral/ad bot, ref_ param).  Never start it
+        silently — diagnose and let Ali choose.  Returns a
+        gate outcome ('nested'/'collect'/'restart') or None
+        when he picks «ردش کن» (caller continues its flow)."""
+        bot, param, url, text = join_bots[0]
+        choice = await self._ask(
+            "join_ref_bot", "دکمه عضویت به یه ربات وصله",
+            "دکمه «%s» به چنل وصل نیست، به ربات @%s وصله%s — "
+            "معمولاً ربات تبلیغی/رفراله. خودم استارتش نمی‌کنم؛ "
+            "چیکار کنم؟" % (
+                text, bot,
+                (" با پارامتر " + param) if param else ""),
+            [("start_ref_bot", "با این حال استارتش کن",
+              "success"),
+             ("wait_file", "بدون اون صبر کن فایل بیاد",
+              "primary"),
+             ("restart", "از اول استارت بزن", "primary")])
+        if choice == "restart":
+            return "restart"
+        if choice == "wait_file":
+            await self._step(3, "skipped", "ربات عضویت رد شد")
+            return "collect"
+        return await self._follow_candidate({
+            "rank": 2, "kind": "nested", "bot": bot,
+            "param": param, "url": url, "msg": None,
+            "button_text": text})
+
     async def _gate(self, msgs):
         """Steps 2-4: channels -> join -> confirm / delivery.
         Returns 'collect', 'saved', 'nested' or 'restart'.
@@ -2332,6 +2412,9 @@ class AutoclickerEngine:
                 msgs, self.bot, self.start_param)
             strong_msg, _strong = find_strong_confirm_button(msgs)
             confirm_msg, _text = find_confirm_button(msgs)
+            # Edit 59: «عضویت» URL button to a bot = referral/ad
+            # join target, never a nested delivery bot.
+            join_bots = find_join_bot_targets(msgs)
             joined_this_gate = False
             if channels:
                 await self._step(
@@ -2347,7 +2430,28 @@ class AutoclickerEngine:
                     "%d از %d چنل جوین شد" % (
                         len([c for c in channels
                              if c in self.joined]), len(channels)))
-            elif candidate is not None and strong_msg is None:
+            elif strong_msg is not None:
+                # Edit 59: no channel to join (the «عضویت»
+                # button pointed at a referral bot, not a
+                # channel) but «بررسی عضویت» is right there —
+                # click IT, never wander into the ref bot.
+                # If the check does not deliver, _collect_file
+                # still follows a real delivery candidate, and
+                # a not-joined answer asks Ali about the ref
+                # bot instead of starting it silently.
+                await self._step(1, "skipped", "چنلی نبود")
+                await self._step(2, "skipped", "لازم نبود")
+                if await self._click_confirm(msgs):
+                    return "collect"
+                if join_bots:
+                    outcome = await self._ask_join_ref_bot(
+                        join_bots)
+                    if outcome is not None:
+                        return outcome
+                if candidate is not None:
+                    return await self._follow_candidate(candidate)
+                return "collect"
+            elif candidate is not None:
                 await self._step(1, "skipped", "چنلی نبود")
                 await self._step(2, "skipped", "لازم نبود")
                 return await self._follow_candidate(candidate)
@@ -2397,15 +2501,30 @@ class AutoclickerEngine:
             if await self._click_confirm(msgs):
                 return "collect"
             await self._step(3, "failed", "دکمه تایید پیدا نشد")
+            choices = [("recheck", "دوباره بررسی کن", "success"),
+                       ("wait_file", "بدون کلیک صبر کن فایل بیاد",
+                        "primary"),
+                       ("restart", "از اول استارت بزن", "primary")]
+            join_bots = find_join_bot_targets(msgs)
+            if join_bots:
+                # Edit 59: offer the ref bot explicitly, never
+                # start it on our own.
+                choices.insert(0, (
+                    "start_ref_bot",
+                    "ربات «عضویت» (@%s) رو استارت کن"
+                    % join_bots[0][0], "success"))
             choice = await self._ask(
                 "confirm_not_found", "دکمه تایید پیدا نشد",
                 "چنل‌ها جوین شدن ولی دکمه‌ای برای تایید عضویت "
                 "پیدا نکردم. آخرین پیام ربات: %s"
                 % (self._last_bot_text[:200] or "—"),
-                [("recheck", "دوباره بررسی کن", "success"),
-                 ("wait_file", "بدون کلیک صبر کن فایل بیاد",
-                  "primary"),
-                 ("restart", "از اول استارت بزن", "primary")])
+                choices)
+            if choice == "start_ref_bot" and join_bots:
+                bot, param, url, text = join_bots[0]
+                return await self._follow_candidate({
+                    "rank": 2, "kind": "nested", "bot": bot,
+                    "param": param, "url": url, "msg": None,
+                    "button_text": text})
             if choice == "restart":
                 return "restart"
             if choice == "wait_file":
@@ -2651,12 +2770,33 @@ class AutoclickerEngine:
             if any(word in text for word in
                    ("عضو نیست", "عضو نشد", "هنوز عضو", "جوین نشد",
                     "not joined")) and not self._round_saved:
+                join_bots = find_join_bot_targets(
+                    list(self._seen_msgs.values()))
+                choices = [("rejoin_confirm",
+                            "دوباره جوین + تایید", "success"),
+                           ("restart", "از اول استارت بزن",
+                            "primary")]
+                if join_bots:
+                    # Edit 59: «عضویت» pointed at a ref bot and
+                    # the check failed — ask, never wander in.
+                    choices.insert(0, (
+                        "start_ref_bot",
+                        "ربات «عضویت» (@%s) رو استارت کن"
+                        % join_bots[0][0], "success"))
                 choice = await self._ask(
                     "not_joined", "ربات میگه هنوز عضو نشدی",
-                    "پیام ربات: %s" % text[:200],
-                    [("rejoin_confirm", "دوباره جوین + تایید",
-                      "success"),
-                     ("restart", "از اول استارت بزن", "primary")])
+                    "پیام ربات: %s" % text[:200], choices)
+                if choice == "start_ref_bot" and join_bots:
+                    bot, param, url, btn_text = join_bots[0]
+                    outcome = await self._follow_candidate({
+                        "rank": 2, "kind": "nested", "bot": bot,
+                        "param": param, "url": url, "msg": None,
+                        "button_text": btn_text})
+                    if outcome in ("nested", "restart"):
+                        return outcome
+                    deadline = self.clock.now() \
+                        + self.file_timeout
+                    continue
                 if choice == "restart":
                     return "restart"
                 # Force re-join: forget joined state for these.
@@ -3092,9 +3232,15 @@ class AutoclickerEngine:
             self._current_episode = ""
             if not self.saved_count:
                 raise _Failed("no file saved")
-            # Success: untouched steps were not needed.
+            # Success: untouched steps were not needed, and a
+            # step that failed on the way (confirm click, view
+            # prompt) but still delivered must not leave the
+            # final checklist under 100% (Edit 59: Ali's last
+            # episode sat at 0% with only لغو after every file
+            # had arrived).  Notes are preserved.
             for index, step in enumerate(self.steps):
-                if step["state"] in ("pending", "running"):
+                if step["state"] in ("pending", "running",
+                                     "failed"):
                     step["state"] = "skipped"
                     step["note"] = step["note"] or "لازم نبود"
             self.steps[6]["state"] = "done"
