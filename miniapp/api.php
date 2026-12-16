@@ -365,6 +365,7 @@ function apiSelfOptionsPayload($uid)
         "lastseen_dest" => $lastseenDest,
         "group_cmds" => apiGroupCmdsState($uid),
         "panel_color" => panelColorValue($state["panel_color"] ?? ""),
+        "global_disabled" => globalDisabledFeatures(),
     ];
 }
 /* Edit 54 — دریافت سشن: the caller's OWN Telethon StringSession
@@ -954,6 +955,9 @@ switch ($action) {
     case "self_toggle":
         if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $key = (string)($input["key"] ?? "");
+        $feat57 = ["recent_on" => "recent", "downloader_on" => "downloader",
+            "video_link_on" => "videolink"][$key] ?? $key;
+        if (!globalFeatureEnabled($feat57)) apiOut(["ok" => false, "error" => "این گزینه توسط مالک اصلی غیرفعال شده."], 403);
         $on = !empty($input["on"]);
         if (!selfSetToggle($key, $on)) apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
         apiOut(["ok" => true, "toggles" => selfToggles()]);
@@ -974,6 +978,13 @@ switch ($action) {
     case "self_option_set":
         if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $key = (string)($input["key"] ?? "");
+        $feat57 = ["recent_on" => "recent", "downloader_on" => "downloader",
+            "video_link_on" => "videolink",
+            "panel_specs" => "panel_specs"][$key] ?? $key;
+        if (isset(globalFeatures()[$feat57])
+                && !globalFeatureEnabled($feat57)) {
+            apiOut(["ok" => false, "error" => "این گزینه توسط مالک اصلی غیرفعال شده."], 403);
+        }
         $on = !empty($input["on"]);
         // Edit 54/56 — choices + per-group guard status.
         // panel_color (رنگ پنل): state key is the contract,
@@ -1179,6 +1190,18 @@ switch ($action) {
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
 
+    case "global_features_get":
+        // Edit 57 — global switches page (main owner only).
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        apiOut(["ok" => true, "features" => globalFeaturesPayload()]);
+
+    case "global_feature_set":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        if (!globalFeatureSet($input["key"] ?? "", !empty($input["enabled"]))) {
+            apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
+        }
+        apiOut(["ok" => true, "features" => globalFeaturesPayload()]);
+
     case "attacker_speed_get":
         // Edit 55 — تنظیمات پیشرفته / سرعت اتکر (main owner only;
         // the backend reads the attacker_speed table directly).
@@ -1194,7 +1217,11 @@ switch ($action) {
     case "anon_groups":
     case "anon_history":
     case "anon_send":
-        // Edit 56 — چت ناشناس direct actions (main bot side,
+        // Edit 56/57 — چت ناشناس direct actions (main bot side,
+        // incl. mode=cancel/delete/photo/sticker/enemy_repeat
+        // inside anon_send; photo/sticker media_data is base64
+        // in the JSON body, so the mini-app photo cap is 5 MB
+        // to stay under PHP's post size limit),
         // synchronous). Same grant gate as the panel-action path.
         if (!anonChatHasAccess($callerUid)) {
             apiOut(["ok" => false,

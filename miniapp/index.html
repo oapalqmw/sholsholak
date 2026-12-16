@@ -1196,6 +1196,40 @@
   .anon-count-row{display:flex;align-items:center;gap:9px;margin-bottom:10px}
   .anon-count-row label{margin:0;white-space:nowrap}
   .anon-count-row input{flex:1;min-width:0}
+  /* Edit 57: real sender profile photo inside the avatar
+     circle (initial letter stays behind it as the no-photo /
+     load-error fallback), delete-own + cancel + attach. */
+  .anon-msg-row .anon-ava{position:relative}
+  .anon-ava-img{
+    position:absolute;inset:0;width:34px;height:34px;
+    border-radius:50%;object-fit:cover;display:block;
+    /* Edit 16 long-press rule: no image menu / URL leak. */
+    pointer-events:none;-webkit-touch-callout:none;
+    -webkit-user-drag:none;user-select:none;
+  }
+  .anon-del{
+    display:block;margin-top:4px;cursor:pointer;padding:2px 9px;
+    border-radius:99px;font-family:inherit;font-size:11px;
+    font-weight:800;color:#fecaca;
+    border:1px solid rgba(248,113,113,.75);
+    background:rgba(248,113,113,.14);
+  }
+  .anon-del:active{transform:scale(.94)}
+  .anon-op-bar{display:flex;margin-bottom:9px}
+  .anon-cancel{
+    flex:1;cursor:pointer;padding:11px;border-radius:13px;
+    font-family:inherit;font-size:14px;font-weight:900;color:#fff;
+    border:1.5px solid rgba(248,113,113,.9);
+    background:linear-gradient(135deg,#b91c1c,#ef4444);
+    box-shadow:0 0 15px rgba(248,113,113,.45);
+  }
+  .anon-cancel:active{transform:scale(.97)}
+  .anon-attach{
+    width:42px;height:48px;border-radius:14px;flex-shrink:0;
+    cursor:pointer;border:1px solid rgba(255,255,255,.16);
+    background:#17212b;color:#fff;font-size:18px;font-family:inherit;
+  }
+  .anon-attach:active{transform:scale(.92)}
 </style>
 </head>
 <body>
@@ -1593,7 +1627,7 @@
       g_owners: "⚙️ تنظیمات پیشرفته", g_setowner: "تنظیم مالک", g_delowner: "حذف مالک", g_owners_list: "لیست مالک‌ها",
       g_admins: "👑 مدیران", g_setadmin: "تنظیم مدیر", g_deladmin: "حذف مدیر", g_admins_list: "لیست مدیران", g_deladmins: "حذف همه مدیران",
       g_tokens: "🤖 توکن‌ها", g_settoken: "ست توکن", g_tokens_list: "لیست توکن‌ها", g_testtokens: "تست توکن‌ها", g_deltoken: "حذف توکن",
-      g_spam: "🔁 اسپم", g_spam_text: "اسپم متن", g_spam_sticker: "اسپم استیکر", g_spam_gif: "اسپم گیف", g_spam_saved: "اسپم متن سیو‌شده", g_spam_enemy: "اسپم دشمن", g_for: "فور اتکر اصلی — روی مدیا ریپلای کن، همون پیام X بار کپی می‌شه (با @یوزرنیم یا لینک پیام هم می‌شه)",
+      g_spam: "🔁 اسپم", g_spam_text: "اسپم متن", g_spam_sticker: "اسپم استیکر", g_spam_gif: "اسپم گیف", g_spam_saved: "اسپم متن سیو‌شده", g_spam_enemy: "اسپم دشمن", g_for: "فور همه اتکرها — روی مدیا ریپلای کن، همه اتکرها همون مدیا رو X بار می‌فرستن (با @یوزرنیم، لینک چت یا لینک پیام هم می‌شه)",
       g_repeat: "🔂 تکرار", g_repeat_tag: "تکرار تگ", g_repeat_enemy: "تکرار دشمن",
       g_enemies: "👥 دشمنان", g_setenemy: "تنظیم دشمن", g_unenemy: "حذف دشمن", g_enemy_list: "لیست دشمنان", g_enemy_on: "روشن کردن دشمن", g_enemy_off: "خاموش کردن دشمن",
       g_texts: "📝 متن‌ها", g_text_add: "اضافه کردن متن", g_text_list: "لیست متن‌ها", g_text_del: "حذف متن",
@@ -1800,7 +1834,7 @@
       g_owners: "⚙️ Advanced settings", g_setowner: "Set owner", g_delowner: "Delete owner", g_owners_list: "Owner list",
       g_admins: "👑 Admins", g_setadmin: "Set admin", g_deladmin: "Delete admin", g_admins_list: "Admin list", g_deladmins: "Delete all admins",
       g_tokens: "🤖 Tokens", g_settoken: "Set token", g_tokens_list: "Token list", g_testtokens: "Test tokens", g_deltoken: "Delete token",
-      g_spam: "🔁 Spam", g_spam_text: "Text spam", g_spam_sticker: "Sticker spam", g_spam_gif: "GIF spam", g_spam_saved: "Saved-text spam", g_spam_enemy: "Enemy spam", g_for: "Main-attacker forward — reply to media, it is copied X times (@username / message link too)",
+      g_spam: "🔁 Spam", g_spam_text: "Text spam", g_spam_sticker: "Sticker spam", g_spam_gif: "GIF spam", g_spam_saved: "Saved-text spam", g_spam_enemy: "Enemy spam", g_for: "All-attacker forward — reply to media, every attacker re-sends it X times (@username / chat link / message link too)",
       g_repeat: "🔂 Repeat", g_repeat_tag: "Tag repeat", g_repeat_enemy: "Enemy repeat",
       g_enemies: "👥 Enemies", g_setenemy: "Set enemy", g_unenemy: "Remove enemy", g_enemy_list: "Enemy list", g_enemy_on: "Turn enemy on", g_enemy_off: "Turn enemy off",
       g_texts: "📝 Texts", g_text_add: "Add text", g_text_list: "Text list", g_text_del: "Delete text",
@@ -3105,17 +3139,24 @@
     anonGen++;
     if (anonPollTimer) { clearInterval(anonPollTimer); anonPollTimer = null; }
   }
-  function anonAvatar(name, photo){
+  function anonAvatar(name, photo, senderId){
     var av = document.createElement("span");
     av.className = "anon-ava";
     av.textContent = (name || "?").trim().charAt(0) || "?";
-    if (photo) {
-      var im = new Image();
-      im.onload = function(){
-        av.textContent = "";
-        av.style.backgroundImage = 'url("' + photo + '")';
-      };
-      im.src = photo;
+    // Edit 57: the profile photo is a real img element (34px circle,
+    // from the main-bot photo.php proxy; the initial letter
+    // behind it shows only when there is truly no photo or it
+    // fails to load. sender_photo comes from the server; the
+    // sender_id fallback covers older cached payloads.
+    var src = photo || (senderId ? "photo.php?user=" + senderId : null);
+    if (src) {
+      var im = document.createElement("img");
+      im.className = "anon-ava-img";
+      im.alt = name || "";
+      im.loading = "lazy";
+      im.onerror = function(){ im.remove(); };
+      im.src = src;
+      av.appendChild(im);
     }
     return av;
   }
@@ -3203,7 +3244,7 @@
         var row = document.createElement("div");
         row.className = "list-row anon-group-row";
         row.setAttribute("data-anon-group-id", String(g.id));
-        row.appendChild(avatarEl(g.title || "?", g.photo || null));
+        row.appendChild(avatarEl(g.title || "?", g.photo || ("photo.php?chat=" + g.id)));
         var main = document.createElement("div");
         main.className = "lr-main";
         var nm = document.createElement("div");
@@ -3233,11 +3274,12 @@
     body.innerHTML = "";
     var state = {
       group: group, lastId: 0, seen: {}, byId: {},
-      replyTo: null, mode: "chat", polling: false
+      replyTo: null, mode: "chat", polling: false,
+      opLocal: false, opSeenRunning: false
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
-    head.appendChild(avatarEl(group.title || "?", group.photo || null));
+    head.appendChild(avatarEl(group.title || "?", group.photo || ("photo.php?chat=" + group.id)));
     var ht = document.createElement("div");
     var hn = document.createElement("div");
     hn.className = "anon-chat-title";
@@ -3290,7 +3332,48 @@
     replyBar.appendChild(replyTxt);
     replyBar.appendChild(replyX);
     body.appendChild(replyBar);
-    // Mode switcher: چت معمولی | اسپم | تکرار | دشمن | فور
+    // Edit 57: لغو عملیات — same cancel flow as the normal
+    // command (per-chat stop flag), from inside چت ناشناس.
+    // Shown while a long operation runs in this group
+    // (history op_running, or just started from here).
+    var opBar = document.createElement("div");
+    opBar.className = "anon-op-bar";
+    opBar.id = "anonOpBar";
+    opBar.style.display = "none";
+    var cancelBtn = document.createElement("button");
+    cancelBtn.className = "anon-cancel";
+    cancelBtn.id = "anonCancelBtn";
+    cancelBtn.textContent = "⛔ لغو عملیات";
+    cancelBtn.addEventListener("click", function(){
+      cancelBtn.disabled = true;
+      anonApi("anon_send",
+        {group_id: group.id, mode: "cancel"},
+        function(err, data, text2){
+          cancelBtn.disabled = false;
+          if (gen !== anonGen) return;
+          if (err) { showErr(err); return; }
+          state.opLocal = false;
+          state.opSeenRunning = false;
+          opBar.style.display = "none";
+          haptic("success");
+          toast("⛔ " + (text2 || "عملیات لغو شد"));
+        });
+    });
+    opBar.appendChild(cancelBtn);
+    body.appendChild(opBar);
+    function syncOpBar(running){
+      if (running) {
+        state.opSeenRunning = true;
+        opBar.style.display = "";
+      } else if (state.opSeenRunning) {
+        state.opLocal = false;
+        state.opSeenRunning = false;
+        opBar.style.display = "none";
+      } else if (state.opLocal) {
+        opBar.style.display = "";
+      }
+    }
+    // Mode switcher: چت معمولی | اسپم | تکرار | دشمن | تکرار دشمن | فور
     var modes = document.createElement("div");
     modes.className = "anon-modes";
     modes.id = "anonModes";
@@ -3310,6 +3393,7 @@
       ["spam", "اسپم", "تعداد اسپم (۵ تا ۱۰۰۰)"],
       ["repeat", "تکرار", "تعداد تکرار (۵ تا ۱۰۰۰)"],
       ["enemy", "دشمن", "تعداد اسپم دشمن (۵ تا ۱۰۰۰)"],
+      ["enemy_repeat", "تکرار دشمن", "تعداد تکرار دشمن (۵ تا ۱۰۰۰)"],
       ["for", "فور", "تعداد فور (۵ تا ۱۰۰۰)"]
     ];
     MODES.forEach(function(it){
@@ -3342,9 +3426,89 @@
     sendBtn.id = "anonSendBtn";
     sendBtn.textContent = "➤";
     sendBtn.setAttribute("aria-label", "ارسال");
+    // Edit 57: photo + sticker attach (single main-bot
+    // message, caption = composer text, reply honoured).
+    var photoBtn = document.createElement("button");
+    photoBtn.className = "anon-attach";
+    photoBtn.id = "anonPhotoBtn";
+    photoBtn.textContent = "🖼";
+    photoBtn.setAttribute("aria-label", "ارسال عکس");
+    var stickerBtn = document.createElement("button");
+    stickerBtn.className = "anon-attach";
+    stickerBtn.id = "anonStickerBtn";
+    stickerBtn.textContent = "🎭";
+    stickerBtn.setAttribute("aria-label", "ارسال استیکر");
+    var photoFile = document.createElement("input");
+    photoFile.type = "file";
+    photoFile.id = "anonPhotoFile";
+    photoFile.accept = "image/jpeg,image/png,image/webp";
+    photoFile.style.display = "none";
+    var stickerFile = document.createElement("input");
+    stickerFile.type = "file";
+    stickerFile.id = "anonStickerFile";
+    stickerFile.accept = ".webp,.tgs,.webm,image/webp";
+    stickerFile.style.display = "none";
+    photoBtn.addEventListener("click", function(){ photoFile.click(); });
+    stickerBtn.addEventListener("click", function(){ stickerFile.click(); });
+    function sendMediaFile(kind, file){
+      if (!file) return;
+      var max = kind === "photo" ? 5 * 1024 * 1024 : 1024 * 1024;
+      if (file.size > max) {
+        toast(kind === "photo" ? "❌ عکس بزرگه — حداکثر ۵ مگابایت"
+          : "❌ استیکر بزرگه — حداکثر ۱ مگابایت", true);
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function(){
+        var payload = {
+          group_id: group.id, mode: kind,
+          text: (textInput.value || "").trim(),
+          reply_to_id: state.replyTo ? Number(state.replyTo.id || 0) : 0,
+          media_data: String(reader.result || ""),
+          media_name: file.name || ""
+        };
+        showErr("");
+        anonApi("anon_send", payload, function(err, data, text2){
+          if (gen !== anonGen) return;
+          if (err) { showErr(err); return; }
+          haptic("success");
+          textInput.value = "";
+          var sentReply = state.replyTo;
+          state.replyTo = null;
+          replyBar.style.display = "none";
+          var sm = (data && data.message) || {};
+          appendMessage({
+            id: sm.id != null ? sm.id : ("local-" + Date.now()),
+            sender_id: sm.sender_id || 0,
+            sender_name: sm.sender_name || "اتکر اصلی",
+            sender_photo: sm.sender_photo || null,
+            text: payload.text,
+            media_kind: sm.media_kind || kind,
+            time: sm.time != null ? sm.time
+              : Math.floor(Date.now() / 1000),
+            reply_to_id: sentReply ? sentReply.id : 0,
+            out: true
+          }, true);
+          scrollBottom();
+        });
+      };
+      reader.readAsDataURL(file);
+    }
+    photoFile.addEventListener("change", function(){
+      sendMediaFile("photo", photoFile.files && photoFile.files[0]);
+      photoFile.value = "";
+    });
+    stickerFile.addEventListener("change", function(){
+      sendMediaFile("sticker", stickerFile.files && stickerFile.files[0]);
+      stickerFile.value = "";
+    });
+    composer.appendChild(photoBtn);
+    composer.appendChild(stickerBtn);
     composer.appendChild(textInput);
     composer.appendChild(sendBtn);
     body.appendChild(composer);
+    body.appendChild(photoFile);
+    body.appendChild(stickerFile);
 
     function nearBottom(){
       return msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 140;
@@ -3363,7 +3527,7 @@
       row.className = "anon-msg-row" + (m.out ? " out" : "") +
         (isNew ? " anon-new" : "");
       if (m.id != null) row.setAttribute("data-anon-msg-id", String(m.id));
-      row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null));
+      row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null, m.sender_id || 0));
       var bubble = document.createElement("div");
       bubble.className = "anon-bubble";
       var nameEl = document.createElement("div");
@@ -3404,6 +3568,31 @@
         meta.appendChild(ticks);
       }
       bubble.appendChild(meta);
+      if (m.out && m.id != null && Number(m.id) > 0) {
+        // Edit 57: delete the attacker's own message.
+        var delBtn = document.createElement("button");
+        delBtn.className = "anon-del";
+        delBtn.textContent = "🗑 حذف";
+        delBtn.setAttribute("data-anon-delete-id", String(m.id));
+        delBtn.addEventListener("click", function(e){
+          e.stopPropagation();
+          confirmDelete("این پیام اتکر از گروه حذف بشه؟", function(){
+            anonApi("anon_send",
+              {group_id: group.id, mode: "delete",
+               message_id: Number(m.id)},
+              function(err, data, text2){
+                if (gen !== anonGen) return;
+                if (err) { showErr(err); return; }
+                row.remove();
+                delete state.seen[m.id];
+                delete state.byId[m.id];
+                haptic("success");
+                toast("🗑 " + (text2 || "پیام حذف شد"));
+              });
+          });
+        });
+        bubble.appendChild(delBtn);
+      }
       bubble.addEventListener("click", function(){
         state.replyTo = m;
         replyTxt.textContent = "↩ " + (m.sender_name || "") + ": " +
@@ -3451,6 +3640,7 @@
               Number(data.last_id) > state.lastId) {
             state.lastId = Number(data.last_id);
           }
+          syncOpBar(!!(data && data.op_running));
           if (!isPoll || stick) scrollBottom();
         });
     }
@@ -3466,11 +3656,15 @@
       var text = (textInput.value || "").trim();
       var mode = state.mode;
       var count = parseInt(countInput.value, 10);
-      if (mode !== "enemy" && !text) {
+      if ((mode === "chat" || mode === "spam") && !text) {
         toast("❌ اول پیام رو بنویس", true); return;
       }
-      if (mode === "enemy" && !state.replyTo) {
-        toast("❌ اول روی پیام دشمن بزن تا انتخاب بشه", true); return;
+      if (mode === "for" && !text && !state.replyTo) {
+        toast("❌ برای فور روی یه پیام بزن تا انتخاب بشه، یا متن رو بنویس", true); return;
+      }
+      if ((mode === "enemy" || mode === "enemy_repeat"
+          || mode === "repeat") && !state.replyTo) {
+        toast("❌ اول روی پیام طرف بزن تا انتخاب بشه", true); return;
       }
       if (mode !== "chat" && (isNaN(count) || count < 5 || count > 1000)) {
         toast(t("count_err"), true); return;
@@ -3513,6 +3707,8 @@
           }, true);
           scrollBottom();
         } else {
+          state.opLocal = true;
+          syncOpBar(false);
           toast("✅ " + (text2 || "شروع شد"));
           setTimeout(function(){
             if (gen === anonGen) loadHistory(state.lastId, true);
@@ -3559,6 +3755,43 @@
       });
     });
     return row;
+  }
+  function loadGlobalFeatures(host){
+    host.innerHTML = "";
+    api("global_features_get", {}).then(function(res){
+      if (!res || !res.ok) {
+        host.textContent = (res && res.error) || t("err_generic");
+        return;
+      }
+      var grid = document.createElement("div");
+      grid.className = "perm-grid";
+      grid.id = "globalFeaturesGrid";
+      (res.features || []).forEach(function(f){
+        var chip = document.createElement("button");
+        chip.className = "perm-chip " + (f.enabled ? "on" : "off");
+        chip.setAttribute("data-global-feature", f.key);
+        chip.textContent = f.label + (f.enabled ? " ✓" : " ✗");
+        chip.addEventListener("click", function(){
+          chip.disabled = true;
+          api("global_feature_set",
+            {key: f.key, enabled: !f.enabled}).then(function(r2){
+            chip.disabled = false;
+            if (r2 && r2.ok) {
+              f.enabled = !f.enabled;
+              chip.className = "perm-chip " + (f.enabled ? "on" : "off");
+              chip.textContent = f.label + (f.enabled ? " ✓" : " ✗");
+              haptic("success");
+              toast(f.enabled ? "✅ فعال شد" : "⛔ برای همه غیرفعال شد");
+            } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+          }).catch(function(){
+            chip.disabled = false;
+            toast("❌ " + t("err_conn"), true);
+          });
+        });
+        grid.appendChild(chip);
+      });
+      host.appendChild(grid);
+    }).catch(function(){ host.textContent = t("err_conn"); });
   }
   function buildSelfMaker(host){
     var box = manageBox(t("selfmaker_title"));
@@ -3620,6 +3853,27 @@
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
+    // Edit 57 — گزینه‌های سراسری: main-owner kill-switches for
+    // every panel/mini-app option, for ALL users.
+    var gBox = manageBox("گزینه‌های سراسری");
+    gBox.id = "globalFeaturesBox";
+    var gHint = document.createElement("div");
+    gHint.className = "list-empty";
+    gHint.textContent = "روی هر گزینه بزن تا برای همه کاربران غیرفعال/فعال بشه";
+    gBox.appendChild(gHint);
+    var gHost = document.createElement("div");
+    gHost.id = "globalFeaturesHost";
+    gHost.style.display = "none";
+    var gBtn = submitBtn("گزینه‌های سراسری", function(){
+      var open = gHost.style.display !== "none";
+      gHost.style.display = open ? "none" : "";
+      if (!open) loadGlobalFeatures(gHost);
+      haptic("light");
+    });
+    gBtn.id = "globalFeaturesBtn";
+    gBox.appendChild(gBtn);
+    gBox.appendChild(gHost);
+    host.appendChild(gBox);
     var detailHost = document.createElement("div");
     detailHost.id = "subscriberDetailHost";
     host.appendChild(detailHost);
@@ -4978,7 +5232,7 @@
         ["چت", "استایل پیام و فیلتر کلمه"],
         ["پیام بولد روشن", "پیام بولد"],
         ["فیلتر کلمه", "فیلتر کلمه پیوی"],
-        [".فور ۱۰", "دستور اتکر اصلی — روی مدیا ریپلای کن، همون پیام کپی می‌شه"],
+        [".فور ۱۰", "دستور همه اتکرها — روی مدیا ریپلای کن، همه اتکرها همون مدیا رو می‌فرستن؛ با لینک چت روی مقصد ریپلای می‌شه"],
         ["اسپم با اکانت", "اسپم با خود اکانت (پیش‌فرض)"],
         ["اسپم با هلپر", "اسپم با هلپر بات"],
         ["دیلیت اکانت", "حذف کامل اکانت تلگرام"]] }
@@ -4992,7 +5246,8 @@
     spam_method: "account", lastseen_dest: "saved",
     group_cmds: { chat_id: 0, guards: {} },
     // Edit 56 — رنگ پنل + last stable نرخ ارز result.
-    panel_color: "purple", currency_last: null };
+    panel_color: "purple", currency_last: null,
+    global_disabled: [] };
   var optPage = null;       // null = the menu, else an OPT_PAGES key
   var optResultText = "";   // survives toggle re-renders of a page
   var optResultData = {};   // structured result (proxies/cleanup)
@@ -5012,6 +5267,7 @@
     if (res.lastseen_dest) optState.lastseen_dest = res.lastseen_dest;
     if (res.group_cmds) optState.group_cmds = res.group_cmds;
     if (res.panel_color) optState.panel_color = res.panel_color;
+    if (res.global_disabled) optState.global_disabled = res.global_disabled;
   }
   function refreshOptions(cb){
     api("self_options_get", {}).then(function(res){
@@ -5247,6 +5503,15 @@
         }
         if (it[0] === "speed") {
           return !optTargetUid && myRole === "main_owner";
+        }
+        // Edit 57 — globally disabled options are hidden for all.
+        var feat57 = {video_note: "videonote", video_link: "videolink",
+          helper: "sethelper", panel: "panelopts",
+          group_cmds: "group", game: "games",
+          soon_autoclicker: "autoclicker_soon", soon_ai: "ai",
+          delaccount: "delete_account"}[it[0]] || it[0];
+        if ((optState.global_disabled || []).indexOf(feat57) !== -1) {
+          return false;
         }
         return true;
       });
