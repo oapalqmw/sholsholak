@@ -542,13 +542,16 @@ $db->exec("CREATE TABLE IF NOT EXISTS selfbot_accounts (user_id INTEGER PRIMARY 
 // main owner always has access). Byte-identical CREATE in
 // ensureEdit55Tables() (functions.php) and selfBackupTableDDL().
 $db->exec("CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)");
+// Edit 57 — global feature switches (main-owner kill-switches
+// for every panel/mini-app option, all users).
+$db->exec("CREATE TABLE IF NOT EXISTS global_feature_switches(feature_key TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, updated_at INTEGER DEFAULT 0)");
 $db->exec("CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)");
 // (Edit 56) چت ناشناس on the MAIN BOT: group registry +
 // webhook-captured group messages (Bot API cannot fetch old
 // history, so capture is the history). Byte-identical CREATE
 // in ensureEdit56Tables() (functions.php) + selfBackupTableDDL().
 $db->exec("CREATE TABLE IF NOT EXISTS anon_groups(chat_id INTEGER PRIMARY KEY, title TEXT DEFAULT '', username TEXT DEFAULT '', type TEXT DEFAULT '', member_count INTEGER DEFAULT 0, bot_status TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, last_seen_at INTEGER DEFAULT 0, joined_at INTEGER DEFAULT 0)");
-$db->exec("CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, PRIMARY KEY(chat_id, message_id))");
+$db->exec("CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, media_file_id TEXT DEFAULT '', entities_json TEXT DEFAULT '', PRIMARY KEY(chat_id, message_id))");
 try {
     $db->exec("CREATE INDEX IF NOT EXISTS idx_anon_msgs_chat ON anon_group_messages(chat_id, message_id)");
 } catch (Exception $e) {

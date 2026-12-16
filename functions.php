@@ -65,6 +65,122 @@ function bot($method, $data = [])
     return botWithToken(TOKEN, $method, $data);
 }
 
+/* Edit 57 — global feature switches: every panel option and
+   mini-app control option; main owner disables for ALL users. */
+function globalFeatures()
+{
+    return [
+        "profile" => "پروفایل",
+        "downloader" => "دانلودر",
+        "recent" => "ریسنت",
+        "spam" => "اسپم",
+        "enemy" => "دشمن",
+        "ping" => "پینگ",
+        "specs" => "مشخصات",
+        "id" => "آیدی",
+        "install" => "نصب اتکرها",
+        "manager" => "مدیر",
+        "download" => "دانلود",
+        "update" => "آپدیت",
+        "sticker" => "ساخت استیکر",
+        "gif" => "تبدیل به گیف",
+        "videonote" => "تبدیل به ویدیو مسیج",
+        "videolink" => "تبدیل به لینک",
+        "fun" => "سرگرمی",
+        "save" => "سیو",
+        "sethelper" => "ست هلپر",
+        "delete" => "حذف",
+        "pv" => "پیوی",
+        "panelopts" => "گزینه‌های پنل",
+        "misc" => "متفرقه",
+        "proxy" => "پروکسی",
+        "autoclicker" => "شناسایی جوین اجباری",
+        "group" => "دستورات گروه",
+        "games" => "بازی",
+        "cleanup" => "پاکسازی اکانت",
+        "chat" => "چت",
+        "autoclicker_soon" => "اتو کلیکر",
+        "ai" => "هوش مصنوعی",
+        "delete_account" => "دیلیت اکانت",
+        "guide" => "راهنما",
+        "clock_on" => "ساعت",
+        "font_clock_on" => "فونت ساعت",
+        "bio_clock_on" => "ساعت بیو",
+        "font_bio_clock_on" => "فونت ساعت بیو",
+        "recent_group_on" => "ریسنت گروه",
+        "recent_channel_on" => "ریسنت چنل",
+        "helper_on" => "هلپر",
+        "pv_lock" => "قفل پیوی",
+        "pv_block" => "پیوی بلاک",
+        "panel_specs" => "مشخصات پنل",
+        "panel_currency" => "قیمت ارز پنل",
+        "panel_bio" => "بیوگرافی پنل",
+        "panel_color" => "رنگ پنل",
+        "presence_online" => "نمایش آنلاین",
+        "presence_offline" => "نمایش آفلاین",
+        "presence_typing" => "درحال تایپ",
+        "presence_video" => "ارسال ویدیو",
+        "presence_game" => "درحال بازی",
+        "msg_bold" => "پیام بولد",
+        "msg_copy" => "پیام کپی شونده",
+        "msg_strike" => "پیام خط خورده",
+        "msg_edit" => "ادیت پیام",
+        "spam_method" => "انتخاب روش اسپم",
+        "counter" => "شمارش پیام",
+        "lastseen" => "چک لست سین",
+        "currency" => "نرخ ارز",
+        "group_guards" => "گاردهای گروه"
+    ];
+}
+function ensureGlobalFeatureTable()
+{
+    global $db;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS global_feature_switches(feature_key TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, updated_at INTEGER DEFAULT 0)");
+    } catch (Exception $e) {
+    }
+}
+function globalDisabledFeatures()
+{
+    global $db;
+    ensureGlobalFeatureTable();
+    try {
+        $rows = $db->query("SELECT feature_key FROM global_feature_switches WHERE enabled = 0")
+            ->fetchAll(PDO::FETCH_COLUMN);
+        return array_values(array_map("strval", $rows ?: []));
+    } catch (Exception $e) {
+        return [];
+    }
+}
+function globalFeatureEnabled($key)
+{
+    return !in_array((string)$key, globalDisabledFeatures(), true);
+}
+function globalFeatureSet($key, $enabled)
+{
+    global $db;
+    if (!isset(globalFeatures()[(string)$key])) return false;
+    ensureGlobalFeatureTable();
+    try {
+        $db->prepare("INSERT INTO global_feature_switches (feature_key, enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(feature_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at")
+            ->execute([(string)$key, $enabled ? 1 : 0, time()]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function globalFeaturesPayload()
+{
+    $disabled = globalDisabledFeatures();
+    $out = [];
+    foreach (globalFeatures() as $k => $label) {
+        $out[] = ["key" => $k, "label" => $label,
+                  "enabled" => !in_array($k, $disabled, true)];
+    }
+    return $out;
+}
+
+
 
 /*
 ====================
@@ -4442,6 +4558,20 @@ function selfPanelAction($panelAction, $payload)
         "autoclicker" => "mini_autoclicker",
     ];
     if (!isset($map[$panelAction])) return false;
+    // Edit 57 — global kill-switch.
+    $feat57 = ["currency" => "currency", "proxy" => "proxy",
+        "cleanup_scan" => "cleanup", "cleanup_run" => "cleanup",
+        "counter" => "counter", "lastseen" => "lastseen",
+        "word_filter" => "group_guards", "game_ttt" => "games",
+        "game_dice" => "games", "ping" => "ping",
+        "specs" => "specs", "id" => "id", "install" => "install",
+        "enemy_list" => "enemy", "manager_list" => "manager",
+        "update" => "update", "group_commands" => "group",
+        "pv_clear_muted" => "pv", "pv_clear_banned" => "pv",
+        "spam" => "spam", "delete" => "delete",
+        "download" => "download", "fun" => "fun",
+        "autoclicker" => "autoclicker"][$panelAction] ?? null;
+    if ($feat57 && !globalFeatureEnabled($feat57)) return false;
     $payload = is_array($payload) ? $payload : [];
     try {
         $nonce = bin2hex(random_bytes(8));
@@ -4868,14 +4998,291 @@ function ensureEdit56Tables()
     $done = true;
     try {
         $db->exec("CREATE TABLE IF NOT EXISTS anon_groups(chat_id INTEGER PRIMARY KEY, title TEXT DEFAULT '', username TEXT DEFAULT '', type TEXT DEFAULT '', member_count INTEGER DEFAULT 0, bot_status TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, last_seen_at INTEGER DEFAULT 0, joined_at INTEGER DEFAULT 0)");
-        $db->exec("CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, PRIMARY KEY(chat_id, message_id))");
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, media_file_id TEXT DEFAULT '', entities_json TEXT DEFAULT '', PRIMARY KEY(chat_id, message_id))");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_anon_msgs_chat ON anon_group_messages(chat_id, message_id)");
+        // Edit 57 — captured media must be re-sendable by EVERY
+        // attacker, so the capture keeps the media file_id plus
+        // the exact caption/text entities (فور distribution).
+        // ALTER migration (the CREATE above stays byte-identical
+        // to setup_database.php / the backup DDL map); old rows
+        // keep '' and فور falls back to a one-off capture.
+        $cols57 = [];
+        foreach ($db->query("PRAGMA table_info(anon_group_messages)")->fetchAll(PDO::FETCH_ASSOC) as $c57) {
+            $cols57[] = (string)($c57["name"] ?? "");
+        }
+        foreach (["media_file_id TEXT DEFAULT ''",
+                  "entities_json TEXT DEFAULT ''"] as $col57) {
+            $name57 = strtok($col57, " ");
+            if (!in_array($name57, $cols57, true)) {
+                $db->exec("ALTER TABLE anon_group_messages ADD COLUMN " . $col57);
+            }
+        }
         // Seed the registry from every group the bot already
         // knows (known_chats, Edit 17) so groups joined before
         // Edit 56 list immediately; status is verified lazily.
         $db->exec("INSERT OR IGNORE INTO anon_groups (chat_id, title, username, type, member_count, last_seen_at) SELECT chat_id, COALESCE(title,''), COALESCE(username,''), COALESCE(type,''), COALESCE(member_count,0), COALESCE(updated_at,0) FROM known_chats");
     } catch (Exception $e) {
     }
+}
+// ---- Edit 57: attacker distribution + فور media capture ----
+// Standing rule: spam-like work is split among ALL active
+// attackers (main + every relay), never main-only and never
+// just main + attacker 1. The old 5-message rotation filled
+// sender by sender, so a count of 10 with 10 attackers only
+// ever reached the first two. Now the count is split into
+// near-equal quotas first (remainder to the earliest
+// attackers), and the jobs send those quotas in turns of
+// turnChunk (5 by default / سرعت اتکر), so every attacker
+// takes part whenever count >= attacker count.
+function attackerQuotaPlan($count, $senderCount)
+{
+    $count = max(0, (int)$count);
+    $senderCount = max(0, (int)$senderCount);
+    if ($senderCount === 0) return [];
+    $base = intdiv($count, $senderCount);
+    $rem = $count % $senderCount;
+    $plan = [];
+    for ($i = 0; $i < $senderCount; $i++) {
+        $plan[] = $base + ($i < $rem ? 1 : 0);
+    }
+    return $plan;
+}
+function attackerSenderId($sender)
+{
+    return $sender === null ? (int)BOT_ID
+        : (int)($sender["bot_id"] ?? 0);
+}
+function attackerSenderLabel($sender)
+{
+    if ($sender === null) return "🤖 اصلی";
+    return !empty($sender["bot_username"])
+        ? "@" . $sender["bot_username"]
+        : ("bot " . (int)($sender["bot_id"] ?? 0));
+}
+// سرعت اتکر turn shape, shared by spam/repeat jobs: default =
+// 5 per turn + 1s rest, fast = 5 per turn no rest, custom =
+// msgs per turn no rest. Missing table/row = default.
+function attackerTurnSettings()
+{
+    global $db;
+    $mode = "default";
+    $msgs = 5;
+    try {
+        if (isset($db)) {
+            $db->exec("CREATE TABLE IF NOT EXISTS attacker_speed (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)");
+            $row = $db->query("SELECT mode, msgs FROM attacker_speed WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+            if ($row) {
+                if (in_array($row["mode"], ["default", "fast", "custom"], true)) {
+                    $mode = (string)$row["mode"];
+                }
+                $msgs = min(max((int)$row["msgs"], 1), 1000);
+            }
+        }
+    } catch (Exception $e) {
+    }
+    return [
+        "mode" => $mode,
+        "chunk" => $mode === "custom" ? $msgs : 5,
+        "rest" => $mode === "default" ? 1 : 0,
+    ];
+}
+// Drop attackers Telegram DEFINITELY says are not in the target
+// group (status left/kicked via the main bot), so their quota
+// is redistributed over the attackers who can actually send.
+// Anything inconclusive (API error, no status) keeps the
+// sender — its real send result lands in the report instead.
+// Returns [keptSenders, excludedLabels].
+function filterSendersInChat($senders, $chatId)
+{
+    $chatId = (int)$chatId;
+    if ($chatId >= 0 || count($senders) <= 1) {
+        return [$senders, []];
+    }
+    $kept = [];
+    $excluded = [];
+    foreach ($senders as $sender) {
+        $bid = attackerSenderId($sender);
+        $status = "";
+        if ($bid > 0) {
+            $res = bot("getChatMember",
+                ["chat_id" => $chatId, "user_id" => $bid]);
+            if (!empty($res["ok"])) {
+                $status = (string)($res["result"]["status"] ?? "");
+            }
+        }
+        if (in_array($status, ["left", "kicked"], true)) {
+            $excluded[] = attackerSenderLabel($sender)
+                . " — توی گروه نیست، سهمش بین بقیه اتکرها تقسیم شد";
+        } else {
+            $kept[] = $sender;
+        }
+    }
+    if (!$kept) return [$senders, []];
+    return [$kept, $excluded];
+}
+// The re-sendable media of one Telegram message: kind +
+// file_id (largest photo size) + exact caption/entities.
+// Kinds with no file_id re-send path (poll/contact/location/
+// dice) return kind only — فور copyMessage-falls-back for
+// those and says so in the report.
+function forMediaPayload($msg)
+{
+    if (!is_array($msg)) return null;
+    $kind = anonMediaKind($msg);
+    if ($kind === "") {
+        $text = (string)($msg["text"] ?? "");
+        if ($text === "") return null;
+        return ["kind" => "text", "text" => $text,
+            "entities" => is_array($msg["entities"] ?? null)
+                ? $msg["entities"] : [],
+            "media_kind" => ""];
+    }
+    $fileId = "";
+    if ($kind === "photo" && is_array($msg["photo"] ?? null)
+        && $msg["photo"]) {
+        $sizes = $msg["photo"];
+        $fileId = (string)($sizes[count($sizes) - 1]["file_id"] ?? "");
+    } elseif (is_array($msg[$kind] ?? null)) {
+        $fileId = (string)($msg[$kind]["file_id"] ?? "");
+    }
+    if ($fileId === "") return null;
+    return ["kind" => "media", "media_kind" => $kind,
+        "file_id" => $fileId,
+        "caption" => (string)($msg["caption"] ?? ""),
+        "caption_entities" => is_array($msg["caption_entities"] ?? null)
+            ? $msg["caption_entities"] : []];
+}
+// Capture a message's media file_id when only its chat/message
+// id is known (message-link فور, pre-Edit-57 anon rows): the
+// MAIN bot forwards it to the commander's PV (owner PV as
+// fallback), reads the full message Telegram returns, then
+// DELETES the capture copy — nothing stays saved in the PV.
+// Returns a forMediaPayload or null (protected content, main
+// bot cannot see the source, PV never started, ...).
+function captureForMedia($fromChatId, $messageId, $commanderId)
+{
+    $targets = [(int)$commanderId];
+    if ((int)OWNER_ID !== (int)$commanderId) {
+        $targets[] = (int)OWNER_ID;
+    }
+    foreach ($targets as $target) {
+        if ($target <= 0) continue;
+        $res = bot("forwardMessage", [
+            "chat_id" => $target,
+            "from_chat_id" => (int)$fromChatId,
+            "message_id" => (int)$messageId,
+        ]);
+        if (empty($res["ok"]) || !is_array($res["result"] ?? null)) {
+            continue;
+        }
+        $payload = forMediaPayload($res["result"]);
+        $capId = (int)($res["result"]["message_id"] ?? 0);
+        if ($capId > 0) {
+            bot("deleteMessage",
+                ["chat_id" => $target, "message_id" => $capId]);
+        }
+        if ($payload !== null) {
+            $payload["saved"] = true;
+            return $payload;
+        }
+    }
+    return null;
+}
+// Parse a فور chat/message link: t.me/<name>[/<msg>],
+// t.me/c/<id>[/<msg>], @name, or a bare -100... id. A link
+// WITH a message id names that message; without one it names
+// the chat itself. Username chats resolve via getChat (the
+// main bot must be able to see them).
+function parseForChatLink($link)
+{
+    $link = trim((string)$link);
+    if ($link === "") return null;
+    if (preg_match('#t\.me/c/(\d+)(?:/(\d+))?#', $link, $m)) {
+        return ["chat_id" => (int)("-100" . $m[1]),
+            "message_id" => (int)($m[2] ?? 0)];
+    }
+    if (preg_match('#t\.me/([A-Za-z0-9_]{3,})(?:/(\d+))?#', $link, $m)) {
+        $chatRes = bot("getChat", ["chat_id" => "@" . $m[1]]);
+        if (empty($chatRes["ok"])
+            || empty($chatRes["result"]["id"])) {
+            return null;
+        }
+        return ["chat_id" => (int)$chatRes["result"]["id"],
+            "message_id" => (int)($m[2] ?? 0),
+            "username" => $m[1]];
+    }
+    if (preg_match('/^@([A-Za-z0-9_]{3,})$/', $link, $m)) {
+        $chatRes = bot("getChat", ["chat_id" => "@" . $m[1]]);
+        if (empty($chatRes["ok"])
+            || empty($chatRes["result"]["id"])) {
+            return null;
+        }
+        return ["chat_id" => (int)$chatRes["result"]["id"],
+            "message_id" => 0, "username" => $m[1]];
+    }
+    if (preg_match('/^-?\d+$/', $link)) {
+        return ["chat_id" => (int)$link, "message_id" => 0];
+    }
+    return null;
+}
+// Multipart media upload with the MAIN bot token (photo /
+// sticker from چت ناشناس). $fields carries caption/reply ids.
+function botSendMediaFile($method, $field, $chatId, $filePath,
+    $filename, $mime, $fields = [])
+{
+    if (!is_file($filePath)) {
+        return ["ok" => false, "description" => "file not found"];
+    }
+    $url = "https://api.telegram.org/bot" . TOKEN . "/" . $method;
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+    curl_setopt($ch, CURLOPT_POST, true);
+    $post = ["chat_id" => (int)$chatId,
+        $field => new CURLFile($filePath, $mime, $filename)];
+    foreach ($fields as $k => $v) {
+        if ($v !== null && $v !== "") $post[$k] = $v;
+    }
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $post);
+    $raw = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    $decoded = json_decode($raw ?: "", true);
+    if (is_array($decoded)) return $decoded;
+    return ["ok" => false, "error_code" => $code,
+        "description" => "no response from Telegram"];
+}
+// Profile-photo proxy URL for one anon-chat sender (Edit 57).
+// The ROOT CAUSE of the empty avatars: anonHistory never sent
+// sender_photo at all (and the group list sent photo:null),
+// so the mini app always fell back to the initial letter.
+// photo.php (main-bot getUserProfilePhotos + getChat fallback,
+// token never reaches the client) already serves these; the
+// sender is in known_users (rememberUser on every webhook
+// message + anonCaptureMessage below), so its allowlist
+// passes. Attackers use ?bot=, anonymous-admin sender_chat
+// ids (negative) use ?chat=, everyone else ?user=.
+function anonAttackerIds()
+{
+    $ids = [(int)BOT_ID];
+    try {
+        foreach (getAllBotTokens() as $tk) {
+            $ids[] = (int)($tk["bot_id"] ?? 0);
+        }
+    } catch (Exception $e) {
+    }
+    return $ids;
+}
+function anonSenderPhotoUrl($senderId, $attackerIds = null)
+{
+    $senderId = (int)$senderId;
+    if ($senderId === 0) return null;
+    if ($senderId < 0) return "photo.php?chat=" . $senderId;
+    if ($attackerIds === null) $attackerIds = anonAttackerIds();
+    if (in_array($senderId, $attackerIds, true)) {
+        return "photo.php?bot=" . $senderId;
+    }
+    return "photo.php?user=" . $senderId;
 }
 function anonMediaKind($msg)
 {
@@ -4895,6 +5302,10 @@ function anonRegisterGroup($chat, $status = null)
     $id = (int)($chat["id"] ?? 0);
     if ($id === 0) return;
     ensureEdit56Tables();
+    // Edit 57: photo.php?chat= only serves known_chats groups,
+    // so registering here too is what makes the group avatar
+    // load for groups learned via my_chat_member alone.
+    recordKnownChat($chat);
     try {
         if ($status === null) {
             $db->prepare("INSERT INTO anon_groups (chat_id, title, username, type, last_seen_at, joined_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, username = excluded.username, type = excluded.type, last_seen_at = excluded.last_seen_at")
@@ -4939,12 +5350,29 @@ function anonCaptureMessage($msg)
         $senderName = (string)($msg["sender_chat"]["title"] ?? "");
         $senderUsername = (string)($msg["sender_chat"]["username"] ?? "");
     }
+    // Edit 57: the sender must be in known_users or photo.php
+    // refuses their profile photo (its allowlist) and the
+    // avatar falls back to a letter. index.php already
+    // remembers webhook senders; doing it here too covers
+    // edited messages and any future capture path.
+    if (!empty($from["id"])) rememberUser($from);
+    $media57 = forMediaPayload($msg);
+    $fileId57 = ($media57 && ($media57["kind"] ?? "") === "media")
+        ? (string)$media57["file_id"] : "";
+    $entities57 = [];
+    if ($media57 && ($media57["kind"] ?? "") === "media") {
+        $entities57 = $media57["caption_entities"] ?? [];
+    } elseif ($media57 && ($media57["kind"] ?? "") === "text") {
+        $entities57 = $media57["entities"] ?? [];
+    }
     try {
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             ->execute([$chatId, $msgId, $senderId, $senderName,
                 $senderUsername, $text,
                 (int)($msg["reply_to_message"]["message_id"] ?? 0),
-                $kind, (int)($msg["date"] ?? time())]);
+                $kind, (int)($msg["date"] ?? time()), $fileId57,
+                $entities57 ? json_encode($entities57,
+                    JSON_UNESCAPED_UNICODE) : ""]);
         // Keep the newest ~1000 captured messages per group;
         // pruned occasionally, never on every message.
         if ($msgId % 200 === 0) {
@@ -4956,17 +5384,26 @@ function anonCaptureMessage($msg)
 }
 // The main bot's OWN sends never come back through its webhook,
 // so jobs / anon send record them here directly (outgoing rows).
-function anonCaptureBotMessage($chatId, $msgId, $text, $mediaKind = "")
+function anonCaptureBotMessage($chatId, $msgId, $text, $mediaKind = "",
+    $senderId = null, $senderName = null, $mediaFileId = "")
 {
     global $db;
     $chatId = (int)$chatId;
     $msgId = (int)$msgId;
     if ($chatId >= 0 || $msgId <= 0) return;
     ensureEdit56Tables();
+    // Edit 57: relay sends are captured by the jobs too (with
+    // the relay's own id/name), not only the main bot's — the
+    // webhook copy, when it arrives, replaces the row with
+    // Telegram's own sender data. This is also what lets
+    // چت ناشناس delete an attacker's own message reliably.
+    $sid = $senderId === null ? (int)BOT_ID : (int)$senderId;
+    $sname = $senderName === null || $senderName === ""
+        ? "اتکر اصلی" : (string)$senderName;
     try {
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date) VALUES (?, ?, ?, 'اتکر اصلی', '', ?, 0, ?, ?)")
-            ->execute([$chatId, $msgId, (int)BOT_ID, (string)$text,
-                (string)$mediaKind, time()]);
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json) VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, '')")
+            ->execute([$chatId, $msgId, $sid, $sname, (string)$text,
+                (string)$mediaKind, time(), (string)$mediaFileId]);
     } catch (Exception $e) {
     }
 }
@@ -5054,6 +5491,10 @@ function anonGroupRow($chatId)
 }
 // Group list for چت ناشناس: ONLY groups the main bot is in
 // (registry + getChatMember verify), never the self's dialogs.
+function anonIsAttackerId($senderId)
+{
+    return in_array((int)$senderId, anonAttackerIds(), true);
+}
 function anonGroupsList()
 {
     global $db;
@@ -5100,7 +5541,9 @@ function anonGroupsList()
             "title" => $title !== "" ? $title : ("ID: " . $cid),
             "username" => $username,
             "members" => $members > 0 ? $members : null,
-            "photo" => null,
+            // Edit 57: real group photo via the main-bot proxy
+            // (was null — the row/head avatar was always a letter).
+            "photo" => "photo.php?chat=" . $cid,
             "is_admin" => in_array($status,
                 ["creator", "administrator"], true),
             "bot_status" => $status,
@@ -5138,6 +5581,7 @@ function anonHistory($chatId, $afterId)
     }
     $messages = [];
     $lastId = $afterId;
+    $attackerIds57 = anonAttackerIds();
     foreach ($rows as $r) {
         $mid = (int)$r["message_id"];
         if ($mid > $lastId) $lastId = $mid;
@@ -5146,15 +5590,23 @@ function anonHistory($chatId, $afterId)
             "sender_id" => (int)$r["sender_id"],
             "sender_name" => (string)($r["sender_name"] ?? ""),
             "sender_username" => (string)($r["sender_username"] ?? ""),
+            // Edit 57: the avatar photo (main-bot proxy URL).
+            // Missing this field was the broken-profile bug.
+            "sender_photo" => anonSenderPhotoUrl((int)$r["sender_id"], $attackerIds57),
             "text" => (string)($r["text"] ?? ""),
             "media_kind" => (string)($r["media_kind"] ?? ""),
             "reply_to_id" => (int)($r["reply_to_message_id"] ?? 0),
             "time" => (int)($r["date"] ?? 0),
-            "out" => (int)$r["sender_id"] === (int)BOT_ID,
+            // Out = any attacker (main or relay), so the UI
+            // can offer حذف on the attacker's own messages.
+            "out" => in_array((int)$r["sender_id"], $attackerIds57, true),
         ];
     }
     $data = ["messages" => $messages, "last_id" => $lastId,
         "group_id" => $chatId,
+        // Edit 57: a long operation running in this group —
+        // the mini app shows its لغو عملیات button from this.
+        "op_running" => in_array($chatId, getActiveOpChats(), true),
         "is_admin" => in_array($status,
             ["creator", "administrator"], true)];
     if ($afterId === 0 && !$messages) {
@@ -5200,10 +5652,14 @@ function spawnRepeatJob($chatId, $userId, $username, $firstName,
         . " > /dev/null 2>&1 &";
     shell_exec($cmd);
 }
-// چت ناشناس send — every mode runs on attacker infra:
-// chat = main bot sendMessage; اسپم/تکرار = spam/repeat jobs
-// (main bot + relays); دشمن = main-bot enemy + repeat job;
-// فور = copyMessage job (main bot only, see spam_job mode for).
+// چت ناشناس send — every mode runs on attacker infra, never
+// the self. chat/photo/sticker = ONE main-bot message (Ali's
+// rule: single chat message = main attacker only);
+// اسپم/تکرار/دشمن/تکرار دشمن/فور = detached jobs split among
+// ALL active attackers (quota plan in the jobs), cancellable
+// from here (mode=cancel, same stop flag as the PV Cancel
+// button) and from the op-started notice; delete removes an
+// attacker's OWN message (main or relay) from the group.
 function anonSend($requesterId, $payload)
 {
     global $db;
@@ -5214,16 +5670,19 @@ function anonSend($requesterId, $payload)
     $text = mb_substr(trim((string)($payload["text"] ?? "")), 0, 4096);
     $replyTo = (int)($payload["reply_to_id"] ?? 0);
     $count = (int)($payload["count"] ?? 0);
+    $longModes = ["spam", "repeat", "enemy", "enemy_repeat", "for"];
     if ($chatId >= 0
-        || !in_array($mode, ["chat", "spam", "repeat", "enemy", "for"], true)) {
+        || !in_array($mode, array_merge(["chat", "cancel", "delete",
+            "photo", "sticker"], $longModes), true)) {
         return ["ok" => false,
             "error" => "درخواست چت ناشناس نامعتبره — گروه/متن/تعداد رو چک کن."];
     }
-    if ($mode !== "chat" && ($count < 5 || $count > 1000)) {
+    if (in_array($mode, $longModes, true)
+        && ($count < 5 || $count > 1000)) {
         return ["ok" => false,
             "error" => "تعداد باید بین ۵ تا ۱۰۰۰ باشه."];
     }
-    if ($mode !== "enemy" && $mode !== "for" && $text === "") {
+    if (($mode === "chat" || $mode === "spam") && $text === "") {
         return ["ok" => false, "error" => "اول پیام رو بنویس."];
     }
     if ($mode === "for" && $replyTo <= 0 && $text === "") {
@@ -5235,54 +5694,96 @@ function anonSend($requesterId, $payload)
         return ["ok" => false,
             "error" => "این گروه رو ربات اصلی نمی‌شناسه — اول ربات اصلی رو توی گروه ادمین کن."];
     }
+    // Cancel works even if the main bot has since left: it only
+    // sets the per-chat stop flag the job checks every turn —
+    // exactly the normal command's Cancel flow.
+    if ($mode === "cancel") {
+        requestLongOperationStop($chatId);
+        return ["ok" => true, "text" => "عملیات لغو شد",
+            "data" => ["ok" => true, "mode" => "cancel",
+                "cancelled" => true, "group_id" => $chatId]];
+    }
     $status = anonBotStatus($chatId);
     if (in_array($status, ["left", "kicked"], true)) {
         return ["ok" => false,
             "error" => "ربات اصلی دیگه توی این گروه نیست."];
     }
-    // Target (تکرار/دشمن): explicit payload, else the sender of
-    // the replied-to captured message.
+    // Target (تکرار/دشمن/تکرار دشمن): explicit payload, else
+    // the sender of the replied-to captured message.
     $targetId = (int)($payload["target_id"] ?? 0);
     $targetUsername = ltrim(trim((string)($payload["target_username"] ?? "")), "@");
     $targetName = "";
+    $srcRow = null;
     if ($replyTo > 0) {
         try {
-            $stmt = $db->prepare("SELECT sender_id, sender_name, sender_username FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
+            $stmt = $db->prepare("SELECT * FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
             $stmt->execute([$chatId, $replyTo]);
-            $src = $stmt->fetch(PDO::FETCH_ASSOC);
-            if ($src) {
-                if ($targetId <= 0) $targetId = (int)$src["sender_id"];
+            $srcRow = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            if ($srcRow) {
+                if ($targetId <= 0) $targetId = (int)$srcRow["sender_id"];
                 if ($targetUsername === "") {
-                    $targetUsername = (string)($src["sender_username"] ?? "");
+                    $targetUsername = (string)($srcRow["sender_username"] ?? "");
                 }
-                $targetName = (string)($src["sender_name"] ?? "");
+                $targetName = (string)($srcRow["sender_name"] ?? "");
             }
         } catch (Exception $e) {
         }
     }
-    if ($mode === "chat") {
-        $data = ["chat_id" => $chatId, "text" => $text];
-        if ($replyTo > 0) {
-            $data["reply_to_message_id"] = $replyTo;
-            $data["allow_sending_without_reply"] = true;
+    if ($mode === "delete") {
+        $delId = (int)($payload["message_id"] ?? $replyTo);
+        if ($delId <= 0) {
+            return ["ok" => false,
+                "error" => "اول روی پیام اتکر بزن تا انتخاب بشه."];
         }
-        $res = bot("sendMessage", $data);
+        $delRow = null;
+        try {
+            $stmt = $db->prepare("SELECT * FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
+            $stmt->execute([$chatId, $delId]);
+            $delRow = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        } catch (Exception $e) {
+        }
+        if (!$delRow) {
+            return ["ok" => false,
+                "error" => "این پیام توی تاریخچه چت ناشناس نیست — نمی‌تونم حذفش کنم."];
+        }
+        $senderId = (int)$delRow["sender_id"];
+        if (!anonIsAttackerId($senderId)) {
+            return ["ok" => false,
+                "error" => "فقط پیام خود اتکرها رو می‌تونی از چت ناشناس حذف کنی."];
+        }
+        // Delete with the SENDER's own token first (a relay can
+        // always delete its own message); the main bot (group
+        // admin) is the fallback.
+        $res = null;
+        if ($senderId !== (int)BOT_ID) {
+            foreach (getAllBotTokens() as $tk) {
+                if ((int)($tk["bot_id"] ?? 0) === $senderId
+                    && !empty($tk["token"])) {
+                    $res = botWithToken($tk["token"], "deleteMessage",
+                        ["chat_id" => $chatId, "message_id" => $delId]);
+                    break;
+                }
+            }
+        }
+        if (!$res || empty($res["ok"])) {
+            $res = bot("deleteMessage",
+                ["chat_id" => $chatId, "message_id" => $delId]);
+        }
         if (empty($res["ok"])) {
             return ["ok" => false,
-                "error" => "پیام ارسال نشد — ربات اصلی باید توی گروه باشه و اجازه ارسال داشته باشه."];
+                "error" => "پیام حذف نشد — شاید قدیمیه (بیش از ۴۸ ساعت) یا ربات اصلی ادمین نیست."];
         }
-        $mid = (int)($res["result"]["message_id"] ?? 0);
-        anonCaptureBotMessage($chatId, $mid, $text);
-        return ["ok" => true, "text" => "ارسال شد", "data" => [
-            "ok" => true, "mode" => "chat",
-            "message" => [
-                "id" => $mid, "sender_id" => (int)BOT_ID,
-                "sender_name" => "اتکر اصلی", "sender_username" => "",
-                "text" => $text, "media_kind" => "",
-                "reply_to_id" => $replyTo, "time" => time(),
-                "out" => true,
-            ],
-        ]];
+        try {
+            $db->prepare("DELETE FROM anon_group_messages WHERE chat_id = ? AND message_id = ?")
+                ->execute([$chatId, $delId]);
+        } catch (Exception $e) {
+        }
+        return ["ok" => true, "text" => "پیام حذف شد",
+            "data" => ["ok" => true, "mode" => "delete",
+                "deleted_id" => $delId, "group_id" => $chatId]];
+    }
+    if ($mode === "chat" || $mode === "photo" || $mode === "sticker") {
+        return anonSendSingle($chatId, $mode, $text, $replyTo, $payload);
     }
     // Long modes share the per-chat operation lock with
     // .spam/.تکرار/.فور — one operation per group at a time.
@@ -5292,19 +5793,25 @@ function anonSend($requesterId, $payload)
             "error" => "توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن."];
     }
     releaseLongOperationLock($probe);
+    if (!getActiveSenders($chatId, $requesterId)) {
+        return ["ok" => false,
+            "error" => "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن."];
+    }
+    $started = function ($label) use ($requesterId, $count, $chatId, $mode) {
+        $op = notifyOpStarted($requesterId, $label, $count, "", $chatId);
+        return $op;
+    };
+    $doneData = ["ok" => true, "mode" => $mode, "count" => $count,
+        "group_id" => $chatId, "op_running" => true,
+        "cancellable" => true];
     if ($mode === "spam") {
-        if (!getActiveSenders($chatId, $requesterId)) {
-            return ["ok" => false,
-                "error" => "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن."];
-        }
-        $op = notifyOpStarted($requesterId, "اسپم چت ناشناس",
-            $count, "", $chatId);
+        $op = $started("اسپم چت ناشناس");
         spawnSpamJob($chatId, $replyTo, $count, $text, "text", "",
             $requesterId, false, $op["commander"], $op["owner"]);
         return ["ok" => true, "text" => "اسپم شروع شد",
-            "data" => ["ok" => true, "mode" => $mode, "count" => $count]];
+            "data" => $doneData];
     }
-    if ($mode === "repeat" || $mode === "enemy") {
+    if (in_array($mode, ["repeat", "enemy", "enemy_repeat"], true)) {
         if ($targetId <= 0 && $targetUsername === "") {
             return ["ok" => false,
                 "error" => "اول روی پیام طرف بزن تا انتخاب بشه."];
@@ -5312,11 +5819,16 @@ function anonSend($requesterId, $payload)
         if ($mode === "enemy" && $targetId > 0) {
             // دشمن on the ATTACKER side: the main bot's enemy
             // list (auto-reply + scheduled spam), not the self's.
+            // تکرار دشمن only repeats on them (like .تکرار دشمن),
+            // it does not add them to the enemy list.
             addEnemy($targetId, $targetUsername,
                 $targetName !== "" ? $targetName : "Unknown",
                 $requesterId);
         }
-        if ($mode === "repeat" && $text !== "") {
+        $label = $mode === "enemy" ? "دشمن چت ناشناس"
+            : ($mode === "enemy_repeat" ? "تکرار دشمن چت ناشناس"
+                : "تکرار چت ناشناس");
+        if ($text !== "") {
             // Typed text repeated with a real tag on the target.
             $mention = $targetUsername !== ""
                 ? "@" . $targetUsername
@@ -5326,8 +5838,7 @@ function anonSend($requesterId, $payload)
                     . "</a>";
             $html = htmlspecialchars($text, ENT_QUOTES, "UTF-8")
                 . "\n" . $mention;
-            $op = notifyOpStarted($requesterId, "تکرار چت ناشناس",
-                $count, "", $chatId);
+            $op = $started($label);
             spawnSpamJob($chatId, $replyTo, $count, $html, "text",
                 "", $requesterId, true, $op["commander"], $op["owner"]);
         } else {
@@ -5335,44 +5846,180 @@ function anonSend($requesterId, $payload)
                 return ["ok" => false,
                     "error" => "هنوز متنی ثبت نشده — اول از بخش متن‌ها متن اضافه کن."];
             }
-            $op = notifyOpStarted($requesterId,
-                $mode === "enemy" ? "دشمن چت ناشناس" : "تکرار چت ناشناس",
-                $count, "", $chatId);
+            $op = $started($label);
             spawnRepeatJob($chatId, $targetId, $targetUsername,
                 $targetName !== "" ? $targetName : "Unknown",
                 $count, $replyTo, $requesterId,
-                $mode === "enemy", $op["commander"], $op["owner"]);
+                $mode !== "repeat", $op["commander"], $op["owner"]);
         }
         return ["ok" => true,
-            "text" => $mode === "enemy" ? "دشمن شروع شد" : "تکرار شروع شد",
-            "data" => ["ok" => true, "mode" => $mode, "count" => $count]];
+            "text" => $mode === "enemy" ? "دشمن شروع شد"
+                : ($mode === "enemy_repeat" ? "تکرار دشمن شروع شد"
+                    : "تکرار شروع شد"),
+            "data" => $doneData];
     }
-    // فور: copy the replied message N times (main bot), or
-    // repeat the typed text when nothing is selected.
-    if ($replyTo > 0) {
-        $kind = "";
-        try {
-            $stmt = $db->prepare("SELECT media_kind FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
-            $stmt->execute([$chatId, $replyTo]);
-            $kind = (string)($stmt->fetchColumn() ?: "");
-        } catch (Exception $e) {
+    // فور: the selected message re-sent N times by ALL
+    // attackers. Media goes by captured file_id (Edit 57
+    // capture, or a one-off forward-capture for older rows);
+    // only when no file_id can be captured does it fall back
+    // to main-bot copyMessage, and the job report says so.
+    if ($replyTo > 0 && $srcRow) {
+        $kind = (string)($srcRow["media_kind"] ?? "");
+        $entities = json_decode((string)($srcRow["entities_json"] ?? ""),
+            true);
+        $entities = is_array($entities) ? $entities : [];
+        $forPayload = null;
+        if ($kind !== "" && !empty($srcRow["media_file_id"])) {
+            $forPayload = ["kind" => "media", "media_kind" => $kind,
+                "file_id" => (string)$srcRow["media_file_id"],
+                "caption" => (string)($srcRow["text"] ?? ""),
+                "caption_entities" => $entities, "saved" => true];
+        } elseif ($kind !== "") {
+            $forPayload = captureForMedia($chatId, $replyTo,
+                $requesterId);
+            if ($forPayload === null) {
+                $forPayload = ["kind" => "copy",
+                    "from_chat_id" => $chatId,
+                    "message_id" => $replyTo, "media_kind" => $kind,
+                    "distribution_note" => "file_id مدیا گرفته نشد — کپی فقط با ربات اصلی انجام شد"];
+            }
+        } else {
+            $forPayload = ["kind" => "text",
+                "text" => (string)($srcRow["text"] ?? ""),
+                "entities" => $entities, "media_kind" => ""];
         }
-        $op = notifyOpStarted($requesterId, "فور چت ناشناس",
-            $count, "", $chatId);
+        $op = $started("فور چت ناشناس");
+        spawnSpamJob($chatId, 0, $count,
+            json_encode($forPayload, JSON_UNESCAPED_UNICODE),
+            "for", "", $requesterId, false,
+            $op["commander"], $op["owner"]);
+    } elseif ($replyTo > 0) {
+        // Selected message is not in the capture (deleted /
+        // pre-capture): copyMessage is the only path left.
+        $op = $started("فور چت ناشناس");
         spawnSpamJob($chatId, 0, $count,
             json_encode(["kind" => "copy",
                 "from_chat_id" => $chatId, "message_id" => $replyTo,
-                "media_kind" => $kind], JSON_UNESCAPED_UNICODE),
+                "media_kind" => "",
+                "distribution_note" => "پیام توی تاریخچه نیست — کپی فقط با ربات اصلی انجام شد"],
+                JSON_UNESCAPED_UNICODE),
             "for", "", $requesterId, false,
             $op["commander"], $op["owner"]);
     } else {
-        $op = notifyOpStarted($requesterId, "فور چت ناشناس",
-            $count, "", $chatId);
+        $op = $started("فور چت ناشناس");
         spawnSpamJob($chatId, 0, $count, $text, "text", "",
             $requesterId, false, $op["commander"], $op["owner"]);
     }
     return ["ok" => true, "text" => "فور شروع شد",
-        "data" => ["ok" => true, "mode" => "for", "count" => $count]];
+        "data" => $doneData];
+}
+// One main-bot message from چت ناشناس: text, photo or sticker.
+// Photo/sticker arrive as base64 media_data (file picker in
+// the mini app), a media_file_id, or (sticker) a saved-sticker
+// number. Caption = the composer text; reply_to is honoured.
+function anonSendSingle($chatId, $mode, $text, $replyTo, $payload)
+{
+    $data = ["chat_id" => $chatId];
+    if ($replyTo > 0) {
+        $data["reply_to_message_id"] = $replyTo;
+        $data["allow_sending_without_reply"] = true;
+    }
+    $res = null;
+    $mediaKind = "";
+    if ($mode === "chat") {
+        $data["text"] = $text;
+        $res = bot("sendMessage", $data);
+    } else {
+        $isPhoto = $mode === "photo";
+        $mediaKind = $isPhoto ? "photo" : "sticker";
+        $method = $isPhoto ? "sendPhoto" : "sendSticker";
+        $field = $isPhoto ? "photo" : "sticker";
+        $fileId = trim((string)($payload["media_file_id"] ?? ""));
+        if (!$isPhoto && $fileId === ""
+            && (int)($payload["sticker_number"] ?? 0) > 0) {
+            $saved = getMediaByNumber("sticker",
+                (int)$payload["sticker_number"]);
+            $fileId = $saved ? (string)($saved["file_id"] ?? "") : "";
+            if ($fileId === "") {
+                return ["ok" => false,
+                    "error" => "استیکر ذخیره‌شده با این شماره پیدا نشد."];
+            }
+        }
+        if ($fileId !== "") {
+            $data[$field] = $fileId;
+            if ($isPhoto && $text !== "") $data["caption"] = $text;
+            $res = bot($method, $data);
+        } else {
+            $raw = (string)($payload["media_data"] ?? "");
+            if (strpos($raw, ",") !== false
+                && stripos($raw, "data:") === 0) {
+                $raw = substr($raw, strpos($raw, ",") + 1);
+            }
+            $bytes = base64_decode($raw, true);
+            $maxBytes = $isPhoto ? 10 * 1024 * 1024 : 1024 * 1024;
+            if ($bytes === false || $bytes === "") {
+                return ["ok" => false, "error" => $isPhoto
+                    ? "اول یه عکس انتخاب کن."
+                    : "اول یه استیکر انتخاب کن."];
+            }
+            if (strlen($bytes) > $maxBytes) {
+                return ["ok" => false, "error" => $isPhoto
+                    ? "عکس بزرگه — حداکثر ۱۰ مگابایت."
+                    : "استیکر بزرگه — حداکثر ۱ مگابایت."];
+            }
+            $name = basename((string)($payload["media_name"] ?? ""));
+            $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+            $allowed = $isPhoto
+                ? ["jpg" => "image/jpeg", "jpeg" => "image/jpeg",
+                   "png" => "image/png", "webp" => "image/webp"]
+                : ["webp" => "image/webp",
+                   "tgs" => "application/x-tgsticker",
+                   "webm" => "video/webm"];
+            if (!isset($allowed[$ext])) {
+                return ["ok" => false, "error" => $isPhoto
+                    ? "فرمت عکس باید jpg/png/webp باشه."
+                    : "فرمت استیکر باید webp/tgs/webm باشه."];
+            }
+            $tmp = tempnam(sys_get_temp_dir(), "anon57_");
+            if ($tmp === false
+                || file_put_contents($tmp, $bytes) === false) {
+                return ["ok" => false,
+                    "error" => "فایل ذخیره نشد — دوباره تلاش کن."];
+            }
+            $fields = [];
+            if ($replyTo > 0) {
+                $fields["reply_to_message_id"] = $replyTo;
+                $fields["allow_sending_without_reply"] = "true";
+            }
+            if ($isPhoto && $text !== "") $fields["caption"] = $text;
+            $res = botSendMediaFile($method, $field, $chatId, $tmp,
+                $name !== "" ? $name : ("anon." . $ext),
+                $allowed[$ext], $fields);
+            @unlink($tmp);
+        }
+    }
+    if (!$res || empty($res["ok"])) {
+        return ["ok" => false,
+            "error" => "پیام ارسال نشد — ربات اصلی باید توی گروه باشه و اجازه ارسال داشته باشه."];
+    }
+    $mid = (int)($res["result"]["message_id"] ?? 0);
+    $sentMedia = forMediaPayload(
+        is_array($res["result"] ?? null) ? $res["result"] : []);
+    anonCaptureBotMessage($chatId, $mid, $text, $mediaKind,
+        null, null,
+        ($sentMedia && ($sentMedia["kind"] ?? "") === "media")
+            ? (string)$sentMedia["file_id"] : "");
+    return ["ok" => true, "text" => "ارسال شد", "data" => [
+        "ok" => true, "mode" => $mode,
+        "message" => [
+            "id" => $mid, "sender_id" => (int)BOT_ID,
+            "sender_name" => "اتکر اصلی", "sender_username" => "",
+            "sender_photo" => anonSenderPhotoUrl((int)BOT_ID),
+            "text" => $text, "media_kind" => $mediaKind,
+            "reply_to_id" => $replyTo, "time" => time(),
+            "out" => true,
+        ],
+    ]];
 }
 // Synchronous چت ناشناس execution (Edit 56). The result
 // envelope is ALSO stored as panel_result_anon_<x> in the main
@@ -5663,7 +6310,7 @@ function selfBackupMainTables()
     return [
         "admin_permissions", "admin_states", "admins", "anon_chat_access",
         "anon_groups", "anon_group_messages",
-        "attacker_speed", "bot_tokens",
+        "attacker_speed", "bot_tokens", "global_feature_switches",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
         "gdrive_tokens", "helper_actions", "helper_panel_state",
         "known_chats", "known_users", "owners", "panel_sessions",
@@ -5687,8 +6334,9 @@ function selfBackupTableDDL()
     return [
         "anon_chat_access" => "CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)",
         "anon_groups" => "CREATE TABLE IF NOT EXISTS anon_groups(chat_id INTEGER PRIMARY KEY, title TEXT DEFAULT '', username TEXT DEFAULT '', type TEXT DEFAULT '', member_count INTEGER DEFAULT 0, bot_status TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, last_seen_at INTEGER DEFAULT 0, joined_at INTEGER DEFAULT 0)",
-        "anon_group_messages" => "CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, PRIMARY KEY(chat_id, message_id))",
+        "anon_group_messages" => "CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, media_file_id TEXT DEFAULT '', entities_json TEXT DEFAULT '', PRIMARY KEY(chat_id, message_id))",
         "attacker_speed" => "CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)",
+        "global_feature_switches" => "CREATE TABLE IF NOT EXISTS global_feature_switches(feature_key TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, updated_at INTEGER DEFAULT 0)",
         "admin_permissions" => "CREATE TABLE IF NOT EXISTS admin_permissions(admin_id INTEGER, perm_key TEXT, allowed INTEGER DEFAULT 1, PRIMARY KEY(admin_id, perm_key))",
         "admin_states" => "CREATE TABLE IF NOT EXISTS admin_states(admin_id INTEGER, state TEXT, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0, PRIMARY KEY(admin_id))",
         "admins" => "CREATE TABLE IF NOT EXISTS admins(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
@@ -5757,6 +6405,7 @@ function selfBackupTableLabel($table)
         "helper_panel_state" => "وضعیت پنل هلپر",
         "gdrive_tokens" => "گوگل درایو",
         "attacker_speed" => "سرعت اتکر",
+        "global_feature_switches" => "گزینه‌های سراسری",
         "anon_chat_access" => "دسترسی چت ناشناس",
         "anon_groups" => "گروه‌های چت ناشناس",
         "anon_group_messages" => "پیام‌های چت ناشناس",
