@@ -82,6 +82,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from util import (  # noqa: E402
     CHAT_FORMAT_COMMANDS,
+    clean_session_string,
     CLOCK_FONTS,
     clock_font_label,
     CURRENCIES,
@@ -1906,6 +1907,29 @@ def take_pending_helper_actions(user_id, path=None):
             ]
     except Exception as e:
         log("helper actions read failed:", e)
+        return []
+
+
+def take_pending_anon_actions(exclude_user_id, path=None):
+    """Edit 55 — چت ناشناس actions queue into the MAIN db under
+    the REQUESTER's user_id (granted users may have no self
+    process). Ali's process executes them; results land in the
+    main db selfbot_state where anonPanelResult reads them."""
+    try:
+        _ensure_panel_tables(path or MAIN_DB_PATH)
+        with db(path or MAIN_DB_PATH) as c:
+            return [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM helper_actions "
+                    "WHERE status = 'pending' "
+                    "AND action LIKE 'mini_anon_%' "
+                    "AND user_id != ? ORDER BY id ASC",
+                    (int(exclude_user_id),),
+                ).fetchall()
+            ]
+    except Exception as e:
+        log("anon actions read failed:", e)
         return []
 
 
@@ -5781,6 +5805,8 @@ GUIDE_TEXT_2 = (
     "<code>دوز</code> — بازی دوز با هلپر. فوتبال/دارت/بسکتبال/بولینگ از بخش «بازی» پنل.\n\n"
     "<b>چت</b>\n"
     "<code>پیام بولد روشن</code> / <code>پیام کپی شونده روشن</code> / <code>پیام خط خورده روشن</code> — پیام‌هات رو اون‌جوری می‌فرسته. <code>ادیت پیام روشن</code> (پیش‌فرض) یعنی ارسال و ادیت سریع؛ <code>ادیت پیام خاموش</code> یعنی حذف و ارسال دوباره با فرمت. <code>فیلتر کلمه [کلمه]</code> / <code>حذف فیلتر کلمه [کلمه]</code> / <code>لیست فیلتر کلمه</code> — پیام پیوی که اون کلمه رو داشته باشه پاک می‌شه.\n\n"
+    "<b>فور</b>\n"
+    "<code>.فور ۱۰۰</code> — روی هر مدیایی (عکس/فیلم/ویس/گیف) ریپلای کن؛ همون مدیا به همون تعداد (۵ تا ۱۰۰۰) توی همون گروه فور می‌شه. <code>.فور ۱۰۰ @یوزرنیم</code> یا لینک چت — مدیا با همون کپشن و علائم دقیقاً کپی و به اون چت فرستاده می‌شه. چت ناشناس هم از مینی‌اپ (زیر مدیران) هست.\n\n"
     "<b>دیلیت اکانت</b>\n"
     "<code>دیلیت اکانت</code> — حذف کامل اکانت تلگرام با دو مرحله تأیید توی پنل/مینی‌اپ (با رمز دومرحله‌ای از my.telegram.org/delete). پنل بعد از ۵ دقیقه بی‌استفاده خودش بسته می‌شه."
 )# The full guide (both sends together); each part is sent on its
@@ -5834,6 +5860,10 @@ class _AutoclickerTransport:
     def __init__(self, bot):
         self.bot = bot
         self._queues = {}
+        # Edit 55 — invite-hash -> joined entity/title, so the
+        # success-report leave and the 500-cap remedy can really
+        # leave invite channels (they have no username).
+        self._joined_entities = {}
 
     def _queue(self, username):
         key = str(username or "").lstrip("@").lower()
@@ -5863,14 +5893,76 @@ class _AutoclickerTransport:
         return list(msgs or [])
 
     async def join_channel(self, channel):
-        await self.bot._join_channel(channel)
+        result = await self.bot._join_channel(channel)
+        if isinstance(result, dict):
+            ent = result.get("entity")
+            if ent is not None:
+                self._joined_entities[str(channel)] = ent
+                uname = getattr(ent, "username", None)
+                if uname:
+                    self._joined_entities[uname] = ent
+                self._joined_entities[str(
+                    getattr(ent, "id", ""))] = ent
+            return {"title": result.get("title") or ""}
+        return result
+
+    async def channel_title(self, channel):
+        ent = self._joined_entities.get(str(channel))
+        if ent is None:
+            try:
+                ent = await self.bot.client.get_entity(
+                    int(channel) if str(channel).lstrip("-")
+                    .isdigit() else str(channel).lstrip("@"))
+            except Exception:
+                return ""
+        return str(getattr(ent, "title", "") or "")
+
+    async def list_joined_channels(self):
+        """Edit 55 — every channel/megagroup for the 500-cap
+        remedy: oldest-unused selection needs last_message_ts;
+        pinned/admin/creator are protected."""
+        out = []
+        async for d in self.bot.client.iter_dialogs(limit=1000):
+            ent = d.entity
+            if not (getattr(d, "is_channel", False)
+                    or getattr(d, "is_group", False)):
+                continue
+            uname = getattr(ent, "username", None)
+            last_ts = 0
+            msg = getattr(d, "message", None)
+            if msg is not None and getattr(msg, "date", None):
+                last_ts = int(msg.date.timestamp())
+            out.append({
+                "channel": uname or int(d.id),
+                "title": str(getattr(d, "name", "") or ""),
+                "last_message_ts": last_ts,
+                "pinned": bool(getattr(d, "pinned", False)),
+                "is_admin": bool(getattr(
+                    ent, "admin_rights", None)),
+                "is_creator": bool(getattr(
+                    ent, "creator", False)),
+                "protected": bool(getattr(d, "pinned", False)
+                                  or getattr(ent, "creator",
+                                             False)),
+            })
+        return out
 
     async def leave_channel(self, channel):
         chan = str(channel or "")
-        if chan.startswith("+") or "joinchat/" in chan:
-            return  # invite-hash joins have no username to leave
-        entity = await self.bot.client.get_entity(chan)
-        await self.bot.client(LeaveChannelRequest(entity))
+        ent = self._joined_entities.get(chan)
+        if ent is None and (chan.startswith("+")
+                            or "joinchat/" in chan):
+            # Invite joined in a previous run: resolve via the
+            # dialog list by matching nothing — cannot leave by
+            # hash alone; raise so the engine asks instead of
+            # silently pretending.
+            raise RuntimeError(
+                "invite channel entity unknown; leave manually")
+        if ent is None:
+            ent = await self.bot.client.get_entity(
+                int(chan) if chan.lstrip("-").isdigit()
+                else chan.lstrip("@"))
+        await self.bot.client(LeaveChannelRequest(ent))
 
     async def click(self, msg, button_text):
         await msg.click(text=button_text)
@@ -6116,6 +6208,15 @@ class SelfBot:
             return await self._auth_failed()
         self._auth_backoff = 60.0
         self._auth_retry_after = 0.0
+        # Edit 55 — keep the stored session string CURRENT (DC
+        # migration can change it), so دریافت سشن always exports
+        # a live, working session.
+        try:
+            save_session(self.me.id, self.me.first_name or "",
+                         self.me.username or "",
+                         self.client.session.save())
+        except Exception as e:
+            log("session refresh save failed:", e)
         log("connected as", self.me.first_name, "@" + (self.me.username or ""))
         # A fresh client object needs fresh handlers: the flag from
         # a previous (dead) client must not skip registering them.
@@ -7280,11 +7381,221 @@ class SelfBot:
                     await self.autoclicker_start(evt, link=link)
                     done("🤖 شناسایی جوین اجباری شروع شد — "
                          "چک‌لیستش توی چت میاد")
+            elif name == "anon_groups":
+                done("", {"groups": await self._anon_groups()})
+            elif name == "anon_history":
+                data = await self._anon_history(payload)
+                done(data.pop("error", ""), data)
+            elif name == "anon_send":
+                data = await self._anon_send(payload)
+                done(data.get("error", ""), data)
             else:
                 done("این گزینه از پنل هلپر یا با دستور تایپی کار می‌کنه")
         except Exception as e:
             log("mini action %s failed:" % name, e)
             done("خطا: %s" % e)
+
+    # ----- Edit 55: چت ناشناس (mini-app anonymous chat) -----
+    async def _anon_photo_uri(self, entity):
+        """Small profile photo as a data URI (cached, capped);
+        None when absent/too big — UI falls back to initials."""
+        import base64 as _b64
+        cache = getattr(self, "_anon_photo_cache", None)
+        if cache is None:
+            cache = self._anon_photo_cache = {}
+        key = int(getattr(entity, "id", 0) or 0)
+        if key in cache:
+            return cache[key]
+        uri = None
+        try:
+            raw = await asyncio.wait_for(
+                self.client.download_profile_photo(
+                    entity, file=bytes, download_big=False),
+                timeout=10)
+            if raw and len(raw) <= 60000:
+                uri = ("data:image/jpeg;base64,"
+                       + _b64.b64encode(raw).decode())
+        except Exception:
+            uri = None
+        if len(cache) > 200:
+            cache.clear()
+        cache[key] = uri
+        return uri
+
+    async def _anon_groups(self):
+        groups = []
+        try:
+            async for d in self.client.iter_dialogs(limit=300):
+                if not getattr(d, "is_group", False):
+                    continue
+                ent = d.entity
+                groups.append({
+                    "id": int(d.id),
+                    "title": str(getattr(d, "name", "") or "گروه"),
+                    "members": int(getattr(
+                        ent, "participants_count", 0) or 0),
+                    "photo": await self._anon_photo_uri(ent),
+                })
+                if len(groups) >= 100:
+                    break
+        except Exception as e:
+            log("anon groups failed:", e)
+        return groups
+
+    async def _anon_history(self, payload):
+        try:
+            group_id = int(payload.get("group_id") or 0)
+            after_id = int(payload.get("after_id") or 0)
+        except (TypeError, ValueError):
+            return {"error": "گروه مشخص نیست", "messages": [],
+                    "last_id": 0}
+        entity = await self._resolve_chat_entity(group_id)
+        try:
+            if after_id:
+                msgs = await self.client.get_messages(
+                    entity, limit=100, min_id=after_id)
+            else:
+                msgs = await self.client.get_messages(
+                    entity, limit=150)
+        except Exception as e:
+            log("anon history failed:", e)
+            return {"error": "پیام‌های گروه گرفته نشد",
+                    "messages": [], "last_id": after_id}
+        out = []
+        senders = {}
+        for m in reversed(list(msgs or [])):
+            if m is None:
+                continue
+            sid = int(getattr(m, "sender_id", 0) or 0)
+            if sid and sid not in senders:
+                try:
+                    senders[sid] = await m.get_sender()
+                except Exception:
+                    senders[sid] = None
+            sender = senders.get(sid)
+            name = ""
+            if sender is not None:
+                name = " ".join(x for x in (
+                    getattr(sender, "first_name", "") or "",
+                    getattr(sender, "last_name", "") or "")
+                    if x) or (getattr(sender, "title", "")
+                              or "")
+            text = getattr(m, "message", "") or ""
+            if not text and getattr(m, "media", None):
+                text = "📎 مدیا"
+            reply_to = getattr(
+                getattr(m, "reply_to", None),
+                "reply_to_msg_id", None)
+            out.append({
+                "id": int(m.id),
+                "sender_id": sid,
+                "sender_name": name or "کاربر",
+                "sender_photo": (await self._anon_photo_uri(
+                    sender) if sender is not None else None),
+                "text": text,
+                "time": int(m.date.timestamp())
+                if getattr(m, "date", None) else 0,
+                "reply_to_id": int(reply_to or 0),
+                "out": bool(getattr(m, "out", False)),
+            })
+        last_id = out[-1]["id"] if out else after_id
+        return {"messages": out, "last_id": last_id}
+
+    async def _anon_send(self, payload):
+        """چت ناشناس send. chat mode = main attacker bot only
+        (Bot API); spam/repeat/enemy/for reuse the self paths."""
+        try:
+            group_id = int(payload.get("group_id") or 0)
+            reply_to = int(payload.get("reply_to_id") or 0)
+            count = int(payload.get("count") or 1)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "درخواست نامعتبر"}
+        text = str(payload.get("text") or "").strip()
+        mode = str(payload.get("mode") or "chat")
+        if not group_id:
+            return {"ok": False, "error": "گروه مشخص نیست"}
+        if mode == "chat":
+            token = os.environ.get("BOT_TOKEN", "") or ""
+            if not token:
+                return {"ok": False,
+                        "error": "توکن ربات اصلی در دسترس نیست"}
+            data = {"chat_id": group_id, "text": text}
+            if reply_to:
+                data["reply_parameters"] = {
+                    "message_id": reply_to}
+            res = await asyncio.to_thread(
+                _bot_api, token, "sendMessage", data)
+            if not res or not res.get("ok"):
+                desc = str((res or {}).get("description") or "")
+                if "not a member" in desc or "chat not found" \
+                        in desc or "kicked" in desc:
+                    return {"ok": False,
+                            "error": "ربات اصلی توی این گروه نیست "
+                                     "— اول اددش کن"}
+                return {"ok": False,
+                        "error": "ارسال نشد: %s"
+                        % (desc or "خطای نامشخص")}
+            msg = res.get("result") or {}
+            return {"ok": True, "error": "",
+                    "message": {"id": int(msg.get("message_id")
+                                          or 0),
+                                "time": int(msg.get("date")
+                                            or time.time())}}
+        if mode in ("spam", "repeat"):
+            if not text or not (1 <= count <= 1000):
+                return {"ok": False,
+                        "error": "متن و تعداد (۱ تا ۱۰۰۰) رو بده"}
+            asyncio.create_task(self._mini_spam(
+                group_id, text, count))
+            return {"ok": True, "error": "",
+                    "message": {"id": 0, "time": int(time.time())}}
+        if mode == "enemy":
+            # Enemy texts cycle into the group (saved texts).
+            texts = [t for t in get_enemy_texts() if t]
+            if not texts:
+                return {"ok": False,
+                        "error": "متن دشمن ذخیره نشده"}
+            body = "\n".join(texts)
+            asyncio.create_task(self._mini_spam(
+                group_id, body, max(1, min(count, 1000))))
+            return {"ok": True, "error": "",
+                    "message": {"id": 0, "time": int(time.time())}}
+        if mode == "for":
+            if not reply_to or not (5 <= count <= 1000):
+                return {"ok": False,
+                        "error": "برای فور روی مدیا ریپلای کن و "
+                                 "تعداد ۵ تا ۱۰۰۰ بده"}
+            try:
+                target_msg = await self.client.get_messages(
+                    group_id, ids=reply_to)
+            except Exception:
+                target_msg = None
+            if target_msg is None or not getattr(
+                    target_msg, "media", None):
+                return {"ok": False,
+                        "error": "پیام انتخاب‌شده مدیا نداره"}
+            entity = await self._resolve_chat_entity(group_id)
+
+            async def _run_for():
+                for i in range(count):
+                    if not self_is_on():
+                        break
+                    try:
+                        await self.client.forward_messages(
+                            entity, target_msg)
+                    except FloodWaitError as e:
+                        await asyncio.sleep(
+                            min(int(e.seconds) + 1, 60))
+                    except Exception as e:
+                        log("anon for failed:", e)
+                        break
+                    if (i + 1) % SPAM_BATCH == 0 \
+                            and i + 1 < count:
+                        await asyncio.sleep(SPAM_REST_SECONDS)
+            asyncio.create_task(_run_for())
+            return {"ok": True, "error": "",
+                    "message": {"id": 0, "time": int(time.time())}}
+        return {"ok": False, "error": "حالت نامعتبر"}
 
     async def _mini_spam(self, chat_id, text, count):
         """Mini-app اسپم: send `text` count times into the panel
@@ -8744,6 +9055,8 @@ class SelfBot:
             asyncio.create_task(self.chat_command(payload, event))
         elif key == "game":
             asyncio.create_task(self.game_start_ttt(event))
+        elif key == "for":
+            asyncio.create_task(self.for_command(payload, event))
         elif key == "spam":
             fast, n, body = payload
             # Edit 31 — no success message for spam: delete the
@@ -10424,6 +10737,131 @@ class SelfBot:
         _ok, text = await self._download_message_core(link)
         await self._reply(event, text)
 
+    async def for_command(self, payload, event):
+        """Edit 55 — .فور <عدد> [لینک چت], as a reply on ANY media.
+        No link: forward that media `count` times in the same
+        group. With a chat link/@username/id: the media is saved
+        and re-sent to that chat as an EXACT copy (same caption,
+        same formatting entities/punctuation), `count` times.
+        Count must be 5..1000 — outside gets a clean error."""
+        count, link = payload
+        reply_to = getattr(
+            getattr(event.message, "reply_to", None),
+            "reply_to_msg_id", None)
+        try:
+            await event.message.delete()
+        except Exception:
+            pass
+        if not (5 <= int(count) <= 1000):
+            await self._notify(
+                event, "تعداد فور باید بین ۵ و ۱۰۰۰ باشه")
+            return
+        if not reply_to:
+            await self._notify(
+                event, "روی مدیا ریپلای کن و بزن: .فور ۱۰۰")
+            return
+        try:
+            target_msg = await self.client.get_messages(
+                event.chat_id, ids=reply_to)
+        except Exception as e:
+            log("for: fetch replied failed:", e)
+            target_msg = None
+        if target_msg is None or not getattr(
+                target_msg, "media", None):
+            await self._notify(
+                event, "این پیام مدیا نداره — روی عکس/فیلم/ویس/"
+                       "گیف ریپلای کن")
+            return
+        if link:
+            await self._for_to_chat(target_msg, int(count), link,
+                                    event)
+            return
+        entity = await self._resolve_chat_entity(event.chat_id)
+        sent = 0
+        for i in range(int(count)):
+            if not self_is_on():
+                break
+            try:
+                await self.client.forward_messages(
+                    entity, target_msg)
+                sent += 1
+            except FloodWaitError as e:
+                await asyncio.sleep(min(int(e.seconds) + 1, 60))
+            except Exception as e:
+                log("for: forward failed:", e)
+                break
+            if (i + 1) % SPAM_BATCH == 0 and i + 1 < count:
+                await asyncio.sleep(SPAM_REST_SECONDS)
+        log("for: forwarded %d/%d in %s"
+            % (sent, count, event.chat_id))
+
+    async def _for_to_chat(self, target_msg, count, link, event):
+        """Edit 55 — .فور with a chat link: download the media
+        once, then send exact copies (caption + entities) to the
+        target chat `count` times."""
+        target = link.strip()
+        if "t.me/" in target:
+            target = target.split("t.me/", 1)[1].strip("/")
+            target = target.split("/")[0].split("?")[0]
+            if target.startswith("+"):
+                await self._notify(
+                    event, "لینک دعوت خصوصی برای فور کار نمی‌کنه — "
+                           "@یوزرنیم یا آیدی عددی بده")
+                return
+            target = "@" + target
+        try:
+            entity = await self.client.get_entity(
+                int(target) if target.lstrip("-").isdigit()
+                else target)
+        except Exception as e:
+            log("for: target resolve failed:", e)
+            await self._notify(event, "چت مقصد پیدا نشد")
+            return
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        path = None
+        try:
+            path = await self.client.download_media(
+                target_msg, file=os.path.join(
+                    CACHE_DIR, "for55_%d" % int(time.time())))
+            if not path:
+                await self._notify(event, "دانلود مدیا نشد")
+                return
+            caption = getattr(target_msg, "message", "") or ""
+            entities = getattr(target_msg, "entities", None)
+            voice = bool(getattr(
+                getattr(target_msg, "file", None), "voice", False))
+            video_note = bool(getattr(
+                getattr(target_msg, "file", None),
+                "video_note", False))
+            sent = 0
+            for i in range(count):
+                if not self_is_on():
+                    break
+                try:
+                    await self.client.send_file(
+                        entity, path, caption=caption,
+                        formatting_entities=entities,
+                        voice_note=voice,
+                        video_note=video_note)
+                    sent += 1
+                except FloodWaitError as e:
+                    await asyncio.sleep(
+                        min(int(e.seconds) + 1, 60))
+                except Exception as e:
+                    log("for: exact-copy send failed:", e)
+                    break
+                if (i + 1) % SPAM_BATCH == 0 and i + 1 < count:
+                    await asyncio.sleep(SPAM_REST_SECONDS)
+            await self._notify(
+                event, "✅ فور انجام شد — %d کپی دقیق فرستاده شد"
+                % sent)
+        finally:
+            if path:
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+
     async def save_command(self, event, target=None):
         """Command 19 — سیو (Edit 36, Edit 37 adds [آیدی]): reply to
         any message with exactly "سیو" and it goes to Saved Messages;
@@ -10969,7 +11407,13 @@ class SelfBot:
                 # PHP (mini app): disconnect + wipe before any
                 # queued action can rewrite state.
                 await self._check_reset_all_requested()
-                for row in take_pending_helper_actions(self.owner_id):
+                rows = take_pending_helper_actions(self.owner_id)
+                if self.is_owner:
+                    # Edit 55 — granted چت ناشناس users' actions
+                    # (queued in main db under their id).
+                    rows = rows + take_pending_anon_actions(
+                        self.owner_id)
+                for row in rows:
                     try:
                         await self.execute_helper_action(row)
                     except Exception as e:
@@ -11328,35 +11772,65 @@ class SelfBot:
             return None
         best = FUN_BEST.get(emoji)
         last = None
-        # Edit 53 — every losing attempt id is tracked; deletes go
-        # through delete_messages(revoke=True) with a final sweep,
-        # so no flood of dice can remain (msg.delete() alone left
-        # attempts behind on Ali's phone).
+        # Edit 53 — every losing attempt is tracked; Edit 55 —
+        # tracked as the MESSAGE OBJECT, not a bare id. Ali: in
+        # PV the losers still stayed (both sides). Root cause:
+        # delete_messages(entity, ids) needs a resolvable peer —
+        # for a PV user the client may not have cached (no
+        # access_hash), get_entity fails / raw int peer is wrong,
+        # and the delete silently no-ops while Saved («me»)
+        # works. The sent Message carries its own peer, so
+        # msg.delete(revoke=True) always addresses the right
+        # chat. Fallbacks + a verify pass below make a silent
+        # no-op impossible to miss.
         losers = []
-        # Edit 54 ROOT CAUSE: delete_messages(bare chat_id) does
-        # not resolve for PV/group peers the client has not
-        # cached — it worked in Saved Messages («me») and silently
-        # failed elsewhere. Resolve the entity once and use it
-        # for sends AND deletes.
         entity = await self._resolve_chat_entity(chat_id)
+
+        async def _delete_one(msg):
+            mid = int(getattr(msg, "id", 0) or 0)
+            # 1) the message object itself (peer travels with it)
+            try:
+                await msg.delete(revoke=True)
+                self._note_self_deleted(chat_id, mid)
+                return True
+            except Exception as e:
+                log("fun cheat msg.delete failed:", e)
+            # 2) batch API on the resolved entity
+            try:
+                await self.client.delete_messages(
+                    entity, [mid], revoke=True)
+                self._note_self_deleted(chat_id, mid)
+                return True
+            except Exception as e:
+                log("fun cheat delete_messages failed:", e)
+            # 3) batch API on the message's own peer_id
+            peer = getattr(msg, "peer_id", None)
+            if peer is not None:
+                try:
+                    await self.client.delete_messages(
+                        peer, [mid], revoke=True)
+                    self._note_self_deleted(chat_id, mid)
+                    return True
+                except Exception as e:
+                    log("fun cheat peer delete failed:", e)
+            return False
 
         async def sweep():
             if not losers:
                 return
-            ids = list(losers)
+            pending = list(losers)
             losers.clear()
             for _try in range(3):
-                try:
-                    await self.client.delete_messages(
-                        entity, ids, revoke=True)
-                    for mid in ids:
-                        self._note_self_deleted(chat_id, mid)
+                still = []
+                for m in pending:
+                    if not await _delete_one(m):
+                        still.append(m)
+                pending = still
+                if not pending:
                     return
-                except Exception as e:
-                    log("fun cheat sweep failed:", e)
-                    await asyncio.sleep(0.5)
+                await asyncio.sleep(0.5)
             log("fun cheat: %d losing rolls could not be deleted"
-                % len(ids))
+                % len(pending))
 
         for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
             try:
@@ -11381,16 +11855,11 @@ class SelfBot:
                     % (emoji, best, attempt, value))
                 await sweep()
                 return msg
-            losers.append(int(getattr(msg, "id", 0) or 0))
-            try:
-                await self.client.delete_messages(
-                    entity, [int(msg.id)], revoke=True)
-                self._note_self_deleted(chat_id, msg.id)
-                losers.remove(int(msg.id))
-            except Exception as e:
-                # Keep the id for the final sweep; do NOT stop —
-                # stopping is what left the flood behind.
-                log("fun cheat: delete retry queued:", e)
+            losers.append(msg)
+            if await _delete_one(msg):
+                losers.remove(msg)
+            # else: keep for the final sweep; do NOT stop —
+            # stopping is what left the flood behind.
             await asyncio.sleep(self.FUN_CHEAT_DELAY)
         await sweep()
         return last
@@ -12872,10 +13341,19 @@ class SelfBot:
             ImportChatInviteRequest)
         if chan.startswith("+") or "joinchat/" in chan:
             hash_ = chan.rsplit("/", 1)[-1].lstrip("+")
-            await self.client(ImportChatInviteRequest(hash_))
-            return
+            updates = await self.client(
+                ImportChatInviteRequest(hash_))
+            ent = None
+            for chat in getattr(updates, "chats", []) or []:
+                ent = chat
+                break
+            return {"entity": ent,
+                    "title": str(getattr(ent, "title", "")
+                                 or "")}
         entity = await self.client.get_entity(chan)
         await self.client(JoinChannelRequest(entity))
+        return {"entity": entity,
+                "title": str(getattr(entity, "title", "") or "")}
 
     async def _click_button(self, msg, labels):
         button = _find_button(msg, labels)
@@ -13559,10 +14037,16 @@ class SelfBot:
                     )
                 except Exception as e:
                     log("logout note failed:", e)
-                try:
-                    await self.client.log_out()
-                except Exception:
-                    pass
+                # Edit 55 ROOT CAUSE of the broken session
+                # round-trip: log_out() REVOKES the auth key on
+                # Telegram's side, so the session Ali copied via
+                # دریافت سشن was already dead when he pasted it
+                # back after logging out («معتبر نیست/منقضی»).
+                # Mini-app logout now only detaches LOCALLY
+                # (disconnect + clear the stored row); the auth
+                # key stays alive so ورود با سشن with the copied
+                # session works. (حذف کامل اطلاعات / دیلیت اکانت
+                # still wipe everything.)
                 try:
                     await self.client.disconnect()
                 except Exception:
@@ -13570,7 +14054,7 @@ class SelfBot:
                 self.client = None
                 self.me = None
                 self.handler_registered = False
-                log("logged out (from the mini app)")
+                log("logged out locally (session key kept alive)")
             clear_session()
             set_login("idle")
             return
@@ -13586,10 +14070,8 @@ class SelfBot:
             # sending the code.
             log("login: fresh code requested after logout; "
                 "dropping the old client first")
-            try:
-                await self.client.log_out()
-            except Exception:
-                pass
+            # Edit 55 — disconnect only, never log_out(): revoking
+            # the key would kill the copied session (see above).
             try:
                 await self.client.disconnect()
             except Exception:
@@ -13662,7 +14144,7 @@ class SelfBot:
             # session string by CONNECTING with it. The string is
             # a credential: never logged, never echoed, cleared
             # from the row whatever happens.
-            pasted = (row.get("session_string") or "").strip()
+            pasted = clean_session_string(row.get("session_string") or "")
             set_login("session_requested", session_string="")
             if not valid_session_string(pasted):
                 set_login("failed",

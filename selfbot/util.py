@@ -1081,13 +1081,24 @@ def valid_session_string(raw):
     """Telethon StringSession shape check (the ورود با سشن paste):
     version char '1' + base64url payload, plausible length. This
     is a FORMAT gate only — the self still validates by actually
-    connecting before anything is stored as the session."""
+    connecting before anything is stored as the session.
+    Edit 55 — ALL whitespace is stripped first: a session copied
+    from the downloaded file / a chat bubble often arrives with
+    line breaks or spaces inside it, and the old strip() only
+    trimmed the ends, so a perfectly good session was rejected
+    as «معتبر نیست»."""
     if not isinstance(raw, str):
         return False
-    s = raw.strip()
+    s = re.sub(r"\s+", "", raw)
     if not (100 <= len(s) <= 2000) or not s.startswith("1"):
         return False
     return re.fullmatch(r"1[A-Za-z0-9_\-=]+", s) is not None
+
+
+def clean_session_string(raw):
+    """The pasted session with every whitespace character removed
+    (Edit 55) — the exact string handed to StringSession()."""
+    return re.sub(r"\s+", "", raw or "")
 
 
 # ---- Edit 50: clock font selection (پروفایل font pickers) ----
@@ -1423,7 +1434,33 @@ def parse_command(text):
     ok, game = parse_game_command(t)
     if ok:
         return ("game", game)
+    # Edit 55 — .فور <عدد> [لینک چت] as a reply on media.
+    ok, for_payload = parse_for_command(t)
+    if ok:
+        return ("for", for_payload)
     return (None, None)
+
+
+def parse_for_command(text):
+    """Edit 55 — «فور 100» / «.فور ۱۰۰» / «فور 100 https://t.me/x»
+    / «فور 100 @user» -> (True, (count, link_or_None)).
+    Count range 5..1000 is validated by the dispatcher (so an
+    out-of-range count gets a clean error instead of silence);
+    here only the shape is checked. Persian digits accepted."""
+    if not isinstance(text, str):
+        return (False, None)
+    t = text.strip().lstrip(".").strip().translate(_PANEL_DIGITS)
+    m = re.match(
+        r"^فور\s+(\d{1,7})(?:\s+(\S+))?$", t)
+    if not m:
+        return (False, None)
+    link = m.group(2)
+    if link is not None and not (
+            link.startswith("@")
+            or "t.me/" in link
+            or link.lstrip("-").isdigit()):
+        return (False, None)
+    return (True, (int(m.group(1)), link))
 
 
 # Edit 49 — سرگرمی (the entertainment page): typed word -> the
@@ -1451,7 +1488,7 @@ FUN_BEST = {"🎲": 6, "🎯": 6, "⚽": 5, "🎳": 6}
 MANAGER_COMMANDS = {
     "panel", "guide", "ping", "install",
     "download", "spam", "enemy",
-    "sticker", "gif",
+    "sticker", "gif", "for",
 }
 
 

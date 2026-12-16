@@ -74,6 +74,40 @@ Transport protocol (integrator implements, all async)
         Perform the view/reaction the bot asked for, if the
         integrator can; the engine also waits ``view_wait``
         seconds and then clicks the «انجام شد»-style button.
+    async def list_joined_channels() -> list   # optional, Edit 55
+        For the 500-channel cap remedy: every channel/group the
+        account is in, as dicts {channel (username or id),
+        title, last_message_ts, protected, pinned, is_admin,
+        is_creator}.  Without it the engine can only ask/skip.
+    async def channel_title(channel) -> str    # optional, Edit 55
+        Display name for the success report; join_channel may
+        also RETURN a title str / {"title": ...} instead.
+        leave_channel must accept whatever list_joined_channels
+        returns as ``channel`` (username OR numeric id), and
+        ideally invite-hash joins too (track the entity on join).
+
+Edit 55 (link handling + limits, Ali's 2026-12-16 screenshots)
+--------------------------------------------------------------
+AniPlusMiniBot: the opening message had a URL button
+«دریافت انیمه» ↗ t.me/AniPlusEndBot?start=554627625 AND a
+callback «دانلود با لینک مستقیم».  Edit 54's find_confirm_button
+only sees callbacks and «دانلود» is a confirm word, so it
+clicked the direct-download callback and waited for a file
+that never comes (57% «لغو شد»).  Kirtusabot/Link-bot: after
+confirm, a green URL button «دریافت فایل 📩» ↗ to the next bot
+appeared and the engine waited for a file instead of following
+it.  Fix: delivery candidates are RANKED (delivery URL bot-link
+> delivery callback > other bot-link > direct-download) and
+followed as a nested bot flow (depth <= 3, loop detection,
+checklist per level); a strong confirm («جوین شدم»/«بررسی
+عضویت») after joining still wins over a delivery URL sitting
+in the same gate message.  Success now reports how many
+channels were joined + their names and ASKS «میخوای ازشون لفت
+بدم؟» (confirm = leave 3s apart with progress, decline =
+keep).  Limits: ChannelsTooMuch (500 cap) asks to leave exactly
+as many oldest/unused channels as needed, then continues;
+FloodWait/other limits diagnose -> ask -> remedy -> continue.
+>5 channels join 5s apart, <=5 join 3s apart.
 
 Messages are duck-typed Telethon messages (``.id``, ``.text``,
 ``.entities``, ``.reply_markup.rows[].buttons[]`` with
@@ -122,6 +156,12 @@ __all__ = [
     "is_reaction_button",
     "find_confirm_button",
     "find_reaction_button",
+    "is_delivery_button",
+    "is_direct_download_button",
+    "rank_delivery_candidates",
+    "find_delivery_candidate",
+    "classify_limit_error",
+    "select_old_channels",
     "parse_timer_seconds",
     "progress_bar",
     "message_text",
@@ -445,6 +485,221 @@ def find_reaction_button(msg):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Edit 55: delivery-candidate ranking + limit classification
+# ---------------------------------------------------------------------------
+
+_DELIVERY_WORDS = (
+    "دریافت", "بگیرش", "فایل رو بگیر", "get file", "get the file",
+    "download file", "receive",
+)
+_DIRECT_WORDS = (
+    "لینک مستقیم", "دانلود مستقیم", "direct link",
+    "direct download",
+)
+_STRONG_CONFIRM_WORDS = (
+    "تایید عضویت", "تأیید عضویت", "تایید", "تأیید", "عضوم شدم",
+    "عضو شدم", "جوین شدم", "بررسی عضویت", "چک عضویت", "بررسی",
+    "joined", "i joined", "check membership", "verify",
+)
+# Promo/ad buttons and channel-join buttons are never delivery.
+_NEVER_DELIVERY = (
+    "تبلیغ", "اشتراک ویژه", "خرید", "vpn", "فیلترشکن", "عضویت در",
+    "عضو شو", "جوین شو", "join channel", "لغو", "بازگشت",
+    "cancel", "back",
+)
+_TEXT_LINK_CONTEXT = (
+    "دریافت", "دانلود", "ادامه", "فایل", "لینک بعدی", "اینجا بزن",
+    "start", "download", "get file", "continue",
+)
+
+
+def is_delivery_button(text):
+    t = _btn_norm(text)
+    if any(word in t for word in _DIRECT_WORDS):
+        return False
+    return any(word in t for word in _DELIVERY_WORDS)
+
+
+def is_direct_download_button(text):
+    t = _btn_norm(text)
+    return any(word in t for word in _DIRECT_WORDS)
+
+
+def is_strong_confirm_button(text):
+    t = _btn_norm(text)
+    return any(word in t for word in _STRONG_CONFIRM_WORDS) \
+        and not is_reaction_button(text)
+
+
+def find_strong_confirm_button(msgs):
+    for msg in msgs or []:
+        for text, url, _data in message_buttons(msg):
+            if not url and text.strip() \
+                    and is_strong_confirm_button(text):
+                return msg, text
+    return None, None
+
+
+def rank_delivery_candidates(msgs, current_bot="",
+                             current_param=""):
+    """Ranked ways forward from ``msgs`` (Edit 55).  Never pick
+    the wrong link: rank 0 delivery URL bot-link («دریافت انیمه»
+    ↗ t.me/<bot>?start=...), 1 delivery callback («دریافت
+    فایل»), 2 other bot-link (URL button or contextual text
+    link), 3 direct-download («دانلود با لینک مستقیم» — last
+    resort, AniPlus proved it may deliver nothing).  Promo /
+    channel-join buttons and the current bot+param are excluded.
+    Returns [{rank, kind, bot, param, url, msg, button_text}]
+    sorted by (rank, first-seen order); kind is 'nested' |
+    'callback'."""
+    candidates = []
+    seen = set()
+    order = [0]
+
+    def add(rank, kind, bot, param, url, msg, button_text):
+        key = (kind, (bot or "").lower(), param or "",
+               _btn_norm(button_text), _msg_id(msg))
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append({
+            "rank": rank, "kind": kind, "bot": bot or "",
+            "param": param or "", "url": url or "", "msg": msg,
+            "button_text": button_text or "",
+            "_order": order[0]})
+        order[0] += 1
+
+    current = (str(current_bot or "").lower(),
+               str(current_param or ""))
+    for msg in msgs or []:
+        for text, url, _data in message_buttons(msg):
+            label = _btn_norm(text)
+            if not label or any(w in label
+                                for w in _NEVER_DELIVERY):
+                continue
+            if url:
+                bot, param = parse_bot_link(url)
+                if not bot or (bot.lower(), param) == current:
+                    continue
+                rank = 0 if is_delivery_button(text) else 2
+                add(rank, "nested", bot, param, url, msg, text)
+            elif is_direct_download_button(text):
+                add(3, "callback", "", "", "", msg, text)
+            elif is_delivery_button(text) \
+                    and not is_strong_confirm_button(text):
+                add(1, "callback", "", "", "", msg, text)
+        # Nested bot link in text/entities: only with delivery /
+        # continue context, so a promo mention is not followed.
+        text = message_text(msg)
+        low = _btn_norm(text)
+        if any(w in low for w in _TEXT_LINK_CONTEXT) \
+                and "تبلیغ" not in low:
+            for bot, param, url in extract_bot_links(msg):
+                if (bot.lower(), param) == current:
+                    continue
+                # Button URLs were already ranked above.
+                if any(c["bot"].lower() == bot.lower()
+                       and c["param"] == param
+                       and c["msg"] is msg for c in candidates):
+                    continue
+                add(2, "nested", bot, param, url, msg, "")
+    candidates.sort(key=lambda c: (c["rank"], c["_order"]))
+    for cand in candidates:
+        cand.pop("_order", None)
+    return candidates
+
+
+def find_delivery_candidate(msgs, current_bot="",
+                            current_param=""):
+    ranked = rank_delivery_candidates(msgs, current_bot,
+                                      current_param)
+    return ranked[0] if ranked else None
+
+
+def classify_limit_error(exc):
+    """Telegram limit kind for an exception, or None.
+    'channels_too_much' (500 cap) | 'flood' | 'peer_flood' |
+    'banned' | 'private' | 'invite_expired' |
+    'already_participant'."""
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    blob = name + " " + text
+    if "already" in blob and ("participant" in blob
+                              or "member" in blob):
+        return "already_participant"
+    if "channelstoomuch" in name.replace("_", "") \
+            or "toomanychannels" in name.replace("_", "") \
+            or "channels too much" in text \
+            or "too many channels" in text \
+            or "500" in text and "channel" in text:
+        return "channels_too_much"
+    if _flood_seconds(exc):
+        return "flood"
+    if "peerflood" in name.replace("_", "") \
+            or "peer flood" in text:
+        return "peer_flood"
+    if "banned" in blob or "restricted" in blob:
+        return "banned"
+    if "invite" in blob and ("expired" in blob
+                             or "invalid" in blob):
+        return "invite_expired"
+    if "private" in blob or "channelinvalid" in name:
+        return "private"
+    return None
+
+
+def select_old_channels(joined_channels, need, protected=()):
+    """Exactly ``need`` oldest/unused channels to leave for the
+    500 cap.  Unused = oldest last-message first; never a
+    protected / pinned / admin / creator channel, never one in
+    ``protected`` (just-joined / demanded this run).  Entries:
+    dicts {channel|username|id, title, last_message_ts|date,
+    protected, pinned, is_admin, is_creator} or bare strings.
+    Missing last-message time sorts LAST (unknown != unused)."""
+    protected_keys = {str(p).lower().lstrip("@")
+                      for p in protected or ()}
+    usable = []
+    for index, entry in enumerate(joined_channels or []):
+        if isinstance(entry, dict):
+            channel = entry.get("channel") \
+                or entry.get("username") or entry.get("id")
+            if channel is None or channel == "":
+                continue
+            if entry.get("protected") or entry.get("pinned") \
+                    or entry.get("is_admin") \
+                    or entry.get("is_creator") \
+                    or entry.get("admin") or entry.get("creator") \
+                    or entry.get("owner"):
+                continue
+            ts = entry.get("last_message_ts")
+            if ts is None:
+                ts = entry.get("last_message_date")
+            if ts is None:
+                ts = entry.get("date")
+            if ts is not None and not isinstance(ts, (int, float)):
+                try:
+                    ts = float(ts.timestamp())
+                except Exception:
+                    ts = None
+            title = entry.get("title") or entry.get("name") or ""
+        else:
+            channel, ts, title = entry, None, ""
+        if str(channel).lower().lstrip("@") in protected_keys:
+            continue
+        usable.append({
+            "channel": channel, "title": str(title or ""),
+            "last_message_ts": float(ts) if ts else None,
+            "_index": index})
+    usable.sort(key=lambda e: (
+        e["last_message_ts"] is None,
+        e["last_message_ts"] or 0.0, e["_index"]))
+    picked = usable[:max(0, int(need))]
+    for entry in picked:
+        entry.pop("_index", None)
+    return picked
+
+
 def parse_timer_seconds(text):
     """«مدیای ارسال شده پس از [30] ثانیه حذف خواهد شد» -> 30.
     Bracketed or bare ``N ثانیه`` (Persian/Arabic digits fine),
@@ -491,10 +746,11 @@ class AutoclickerEngine:
 
     def __init__(self, transport, on_update=None, run_id="",
                  clock=None, response_timeout=30.0, burst_window=10.0,
-                 burst_quiet=3.0, join_delay=3.0, leave_delay=2.0,
+                 burst_quiet=3.0, join_delay=3.0, leave_delay=3.0,
                  view_wait=7.0, file_timeout=90.0, media_quiet=5.0,
                  choice_timeout=300.0, poll_interval=0.25,
-                 max_problems=20, history_limit=15):
+                 max_problems=20, history_limit=15,
+                 max_depth=3, join_delay_many=5.0):
         self.transport = transport
         self.on_update = on_update
         self.run_id = str(run_id or "1")
@@ -511,6 +767,8 @@ class AutoclickerEngine:
         self.poll_interval = max(0.01, float(poll_interval))
         self.max_problems = int(max_problems)
         self.history_limit = int(history_limit)
+        self.max_depth = int(max_depth)
+        self.join_delay_many = float(join_delay_many)
 
         self.bot = ""
         self.start_param = ""
@@ -520,13 +778,22 @@ class AutoclickerEngine:
         self.steps = [{"label": label, "state": "pending",
                        "note": ""} for label in STEPS]
         self.joined = []            # channels joined, in order
+        self.joined_info = []       # [{channel, title}] all levels
         self.left = []              # channels left again
+        self.left_old = []          # old channels left for 500 cap
+        self.depth = 0              # nested-bot depth (0 = first)
+        self.chain = []             # [(bot, param)] followed
+        self._visited = set()       # (bot.lower(), param) loop guard
+        self._tried_candidates = set()
+        self._kept_channels = False
+        self._report = []           # extra checklist report lines
         self.channels = []          # channels demanded this round
         self.saved_count = 0
         self._saved_ids = set()
         self._seen_msgs = {}        # id -> msg (latest version)
         self.problems = []          # [{id, title, detail, choice}]
         self._problem = None
+        self._prompt = None         # problem OR success question
         self._choices = []
         self._choice_value = None
         self._choice_event = None   # asyncio.Event, made in run()
@@ -547,7 +814,7 @@ class AutoclickerEngine:
     def choose(self, choice_id):
         """Deliver Ali's glass-button choice.  True when a problem
         was waiting and the id is one of its choices (or cancel)."""
-        if self._problem is None or self._choice_event is None:
+        if self._prompt is None or self._choice_event is None:
             return False
         if choice_id != "cancel" and choice_id not in \
                 [c["id"] for c in self._choices]:
@@ -558,19 +825,20 @@ class AutoclickerEngine:
 
     @property
     def waiting_for_choice(self):
-        return self._problem is not None
+        return self._prompt is not None
 
     def snapshot(self):
         done = sum(1 for s in self.steps
                    if s["state"] in ("done", "skipped"))
         pct = int(done * 100 / len(STEPS))
-        if self._problem is not None:
+        if self._prompt is not None:
             keyboard = [[{"text": c["label"],
                           "callback_data": "hac54:choice:%s:%s"
                           % (self.run_id, c["id"]),
                           "style": c.get("style", "primary")}]
                         for c in self._choices]
-        elif self.status == "running":
+        elif self.status == "running" or self.phase in (
+                "leaving", "leaving_old"):
             keyboard = [[{"text": "لغو",
                           "callback_data": "hac54:cancel:"
                           + self.run_id,
@@ -586,16 +854,32 @@ class AutoclickerEngine:
             "steps": [dict(s) for s in self.steps],
             "percent": pct,
             "problem": dict(self._problem) if self._problem else None,
+            "prompt": dict(self._prompt) if self._prompt else None,
             "choices": [dict(c) for c in self._choices],
             "joined": list(self.joined),
+            "joined_info": [dict(j) for j in self.joined_info],
+            "depth": self.depth,
+            "chain": list(self.chain),
             "saved": self.saved_count,
             "keyboard": keyboard,
         }
         snap["text"] = self._render(snap)
         return snap
 
+    def _joined_names(self):
+        names = []
+        for info in self.joined_info:
+            title = str(info.get("title") or "").strip()
+            channel = str(info.get("channel") or "")
+            names.append(title or ("@" + channel.lstrip("@")))
+        return names
+
     def _render(self, snap):
         lines = ["<b>🤖 شناسایی جوین اجباری</b>", ""]
+        if self.depth:
+            lines.append("🔗 ربات تو در تو — سطح %d از %d: @%s"
+                         % (self.depth, self.max_depth, self.bot))
+            lines.append("")
         for step in snap["steps"]:
             note = step["note"]
             if step["state"] == "running" and not note:
@@ -606,13 +890,20 @@ class AutoclickerEngine:
         lines.append("")
         lines.append("%s %d%%" % (progress_bar(snap["percent"]),
                                   snap["percent"]))
+        for line in self._report:
+            lines.append(line)
         if snap["problem"]:
             lines.append("")
             lines.append("<b>⚠️ مشکل: %s</b>" % snap["problem"]["title"])
             if snap["problem"].get("detail"):
                 lines.append(snap["problem"]["detail"])
             lines.append("یکی از گزینه‌ها رو انتخاب کن:")
-        elif self.status == "success":
+        elif snap.get("prompt"):
+            lines.append("")
+            lines.append("<b>%s</b>" % snap["prompt"]["title"])
+            if snap["prompt"].get("detail"):
+                lines.append(snap["prompt"]["detail"])
+        elif self.status == "success" and not self._report:
             lines.append("")
             lines.append("<b>✅ تموم شد — %d فایل توی سیو مسیج "
                          "ذخیره شد</b>" % self.saved_count)
@@ -691,7 +982,7 @@ class AutoclickerEngine:
             return None
         mid = _msg_id(msg)
         if mid:
-            self._seen_msgs[mid] = msg
+            self._seen_msgs[(self.bot.lower(), mid)] = msg
         text = message_text(msg).strip()
         if text:
             self._last_bot_text = text
@@ -744,56 +1035,74 @@ class AutoclickerEngine:
             msgs.setdefault(_msg_id(msg) or id(msg), msg)
         return list(msgs.values())
 
-    # -- problem asking ----------------------------------------------------
-    async def _ask(self, problem_id, title, detail, choices):
-        """Show a problem + remedy glass buttons, wait for Ali.
-
-        ``choices``: [(id, label, style)].  A لغو choice is added
-        when missing.  Returns the chosen id; raises _Cancelled
-        (لغو / cancel()), _ChoiceTimeout (no answer in
-        choice_timeout), _Failed (too many problems in one run).
-        The snapshot emitted after the choice has the choice
-        buttons REMOVED (only لغو remains)."""
-        if self._cancelled:
+    # -- problem / question asking ---------------------------------------
+    async def _ask_prompt(self, prompt_id, title, detail, choices,
+                          kind="problem", add_cancel=True,
+                          cancel_raises=True):
+        """Glass-button prompt; returns chosen id.  kind='problem'
+        records a problem (Edit 54 recovery); kind='question'
+        (success leave-ask) does not.  لغو during any prompt is
+        honoured; with cancel_raises=False it returns 'cancel'
+        instead (success ask: keep channels, run already done)."""
+        if self._cancelled and cancel_raises:
             raise _Cancelled()
-        if len(self.problems) >= self.max_problems:
+        if kind == "problem" and len(self.problems) >= self.max_problems:
             raise _Failed("too many problems")
         choices = [{"id": cid, "label": label, "style": style}
                    for cid, label, style in choices]
-        if "cancel" not in [c["id"] for c in choices]:
+        if add_cancel and "cancel" not in [c["id"] for c in choices]:
             choices.append({"id": "cancel", "label": "لغو",
                             "style": "danger"})
-        self._problem = {"id": problem_id, "title": title,
-                         "detail": detail}
+        prompt = {"id": prompt_id, "title": title,
+                  "detail": detail, "kind": kind}
+        self._prompt = prompt
+        self._problem = prompt if kind == "problem" else None
         self._choices = choices
         self._choice_value = None
         self._choice_event = asyncio.Event()
-        record = {"id": problem_id, "title": title,
-                  "detail": detail, "choice": None}
-        self.problems.append(record)
-        await self._emit("problem")
+        record = None
+        if kind == "problem":
+            record = {"id": prompt_id, "title": title,
+                      "detail": detail, "choice": None}
+            self.problems.append(record)
+        await self._emit("problem" if kind == "problem" else "question")
         deadline = self.clock.now() + self.choice_timeout
         while not self._choice_event.is_set():
             if self._cancelled:
                 self._choice_value = "cancel"
                 break
             if self.clock.now() >= deadline:
+                self._prompt = None
                 self._problem = None
                 self._choices = []
-                record["choice"] = "timeout"
+                if record is not None:
+                    record["choice"] = "timeout"
                 await self._emit("problem_timeout")
-                raise _ChoiceTimeout(problem_id)
+                raise _ChoiceTimeout(prompt_id)
             await self.clock.sleep(min(
                 self.poll_interval,
                 max(0.01, deadline - self.clock.now())))
         choice = self._choice_value or "cancel"
-        record["choice"] = choice
+        if record is not None:
+            record["choice"] = choice
+        self._prompt = None
         self._problem = None
         self._choices = []
         if choice == "cancel" or self._cancelled:
-            raise _Cancelled()
+            if cancel_raises:
+                raise _Cancelled()
+            self._cancelled = False
+            await self._emit("working")
+            return "cancel"
         await self._emit("working")   # choice buttons now gone
         return choice
+
+    async def _ask(self, problem_id, title, detail, choices):
+        """Show a problem + remedy glass buttons, wait for Ali.
+        Returns chosen id; raises _Cancelled / _ChoiceTimeout /
+        _Failed.  Snapshot after the choice has buttons removed."""
+        return await self._ask_prompt(problem_id, title, detail,
+                                      choices, kind="problem")
 
     # -- media saving --------------------------------------------------------
     async def _save_one(self, msg):
@@ -801,7 +1110,8 @@ class AutoclickerEngine:
         is the transport's job), asking Ali on failure.
         True when saved or deliberately skipped."""
         mid = _msg_id(msg)
-        if mid and mid in self._saved_ids:
+        save_key = (self.bot.lower(), mid) if mid else None
+        if save_key and save_key in self._saved_ids:
             return True
         while True:
             try:
@@ -814,8 +1124,8 @@ class AutoclickerEngine:
             else:
                 detail = "ربات فوروارد رو بسته و دانلود هم نشد."
             if ok:
-                if mid:
-                    self._saved_ids.add(mid)
+                if save_key:
+                    self._saved_ids.add(save_key)
                 self.saved_count += 1
                 return True
             choice = await self._ask(
@@ -834,80 +1144,275 @@ class AutoclickerEngine:
         return saved_now
 
     # -- joining ---------------------------------------------------------------
-    async def _join_channels(self, channels):
-        """Join 3s apart; ask Ali on every failure/flood.
-        Returns True when all joined (or Ali said continue)."""
-        pending = [c for c in channels if c not in self.joined]
-        first = True
-        while pending:
-            failed = []
-            for channel in pending:
-                if not first:
-                    await self._sleep(self.join_delay)
-                first = False
+    def _record_joined(self, channel, title=""):
+        if channel not in self.joined:
+            self.joined.append(channel)
+        for info in self.joined_info:
+            if info["channel"] == channel:
+                if title and not info.get("title"):
+                    info["title"] = title
+                return
+        self.joined_info.append({"channel": channel,
+                                 "title": title or ""})
+
+    async def _channel_title(self, channel, join_result=None):
+        if isinstance(join_result, str) and join_result.strip():
+            return join_result.strip()
+        if isinstance(join_result, dict):
+            title = join_result.get("title") or join_result.get("name")
+            if title:
+                return str(title)
+        getter = getattr(self.transport, "channel_title", None)
+        if getter is not None:
+            try:
+                title = await getter(channel)
+                if title:
+                    return str(title)
+            except Exception:
+                pass
+        return ""
+
+    async def _leave_old_channels(self, need, demanded):
+        """500-cap remedy: leave EXACTLY ``need`` oldest/unused
+        channels (never protected/just-joined/demanded), 3s
+        apart with progress.  Returns how many actually left.
+        Asks again on any problem; لغو propagates."""
+        lister = getattr(self.transport,
+                         "list_joined_channels", None)
+        if lister is None:
+            choice = await self._ask(
+                "channels_too_much_no_list",
+                "به سقف ۵۰۰ چنل رسیدی",
+                "تلگرام نمیذاره چنل جدید جوین بشی (سقف ۵۰۰ "
+                "چنل). لیست چنل‌هات رو ندارم که از قدیمی‌ها لفت "
+                "بدم — خودت چندتا لفت بده، بعد دوباره تلاش کن.",
+                [("retry_join", "لفت دادم، دوباره جوین شو",
+                  "success"),
+                 ("continue_anyway", "بدون این چنل ادامه بده",
+                  "primary")])
+            return -1 if choice == "retry_join" else 0
+        while True:
+            try:
+                all_channels = await lister()
+            except _Cancelled:
+                raise
+            except Exception as exc:
+                choice = await self._ask(
+                    "old_channels_list_failed",
+                    "لیست چنل‌ها نیومد",
+                    "برای پیدا کردن چنلای قدیمی خطا داد: %s" % exc,
+                    [("retry_list", "دوباره لیست رو بگیر",
+                      "success"),
+                     ("continue_anyway", "بدون این چنل ادامه بده",
+                      "primary")])
+                if choice == "continue_anyway":
+                    return 0
+                continue
+            protected = list(self.joined) + list(demanded or []) \
+                + [b for b, _p in self.chain] + [self.bot]
+            picked = select_old_channels(all_channels, need,
+                                         protected=protected)
+            if len(picked) < need:
+                choice = await self._ask(
+                    "old_channels_not_enough",
+                    "چنل قدیمیِ بی‌استفاده کمه",
+                    "برای جوین %d چنل جدید باید %d تا جا باز "
+                    "بشه، ولی فقط %d چنل قدیمیِ قابل لفت پیدا "
+                    "کردم (پین‌شده/ادمینی/تازه‌جوین‌شده‌ها رو دست "
+                    "نمی‌زنم)." % (need, need, len(picked)),
+                    [("leave_found",
+                      "همین %d تا رو لفت بده و ادامه بده"
+                      % len(picked), "success"),
+                     ("continue_anyway", "بدون این چنل ادامه بده",
+                      "primary")])
+                if choice == "continue_anyway" or not picked:
+                    return 0
+            left_count = 0
+            for index, entry in enumerate(picked):
+                if index:
+                    await self._sleep(self.leave_delay)
+                channel = entry["channel"]
+                label = entry.get("title") \
+                    or ("@" + str(channel).lstrip("@"))
                 while True:
                     await self._step(
                         2, "running",
-                        "در حال جوین @%s..." % channel.lstrip("@"),
-                        phase="joining")
+                        "لفت از چنل قدیمی %d از %d: %s"
+                        % (index + 1, len(picked), label),
+                        phase="leaving_old")
                     try:
-                        await self.transport.join_channel(channel)
+                        await self.transport.leave_channel(channel)
                     except _Cancelled:
                         raise
                     except Exception as exc:
                         flood = _flood_seconds(exc)
+                        choices = [
+                            ("retry_leave", "دوباره لفت بده",
+                             "success"),
+                            ("skip_leave", "اینو رد کن",
+                             "primary")]
                         if flood:
-                            choice = await self._ask(
-                                "flood_wait",
-                                "تلگرام محدودیت گذاشت (FloodWait)",
-                                "برای جوین @%s باید %d ثانیه صبر "
-                                "کنیم." % (channel.lstrip("@"),
-                                           int(flood)),
-                                [("wait_retry",
-                                  "%d ثانیه صبر کن و دوباره جوین شو"
-                                  % int(flood), "success"),
+                            choices.insert(0, (
+                                "wait_retry",
+                                "%d ثانیه صبر کن و دوباره لفت بده"
+                                % int(flood), "success"))
+                        choice = await self._ask(
+                            "leave_old_failed",
+                            "لفت از چنل قدیمی نشد",
+                            "از %s نتونستم لفت بدم: %s"
+                            % (label, exc), choices)
+                        if choice == "skip_leave":
+                            break
+                        if choice == "wait_retry":
+                            await self._sleep((flood or 0) + 1)
+                        continue
+                    left_count += 1
+                    if channel not in self.left_old:
+                        self.left_old.append(channel)
+                    break
+            return left_count
+
+    async def _join_channels(self, channels):
+        """Join 3s apart (5s when >5 channels); diagnose + ask
+        Ali on every limit/failure, apply the remedy, continue.
+        Returns True when all joined (or Ali said continue)."""
+        pending = [c for c in channels if c not in self.joined]
+        gap = self.join_delay_many if len(channels) > 5 \
+            else self.join_delay
+        first = True
+        all_joined = True
+        index = 0
+        while index < len(pending):
+            channel = pending[index]
+            if not first:
+                await self._sleep(gap)
+            first = False
+            while True:
+                await self._step(
+                    2, "running",
+                    "در حال جوین @%s..." % channel.lstrip("@"),
+                    phase="joining")
+                try:
+                    result = await self.transport.join_channel(
+                        channel)
+                except _Cancelled:
+                    raise
+                except Exception as exc:
+                    kind = classify_limit_error(exc)
+                    if kind == "already_participant":
+                        self._record_joined(
+                            channel,
+                            await self._channel_title(channel))
+                        break
+                    if kind == "channels_too_much":
+                        need = len([c for c in pending[index:]
+                                    if c not in self.joined])
+                        choice = await self._ask(
+                            "channels_too_much",
+                            "به سقف ۵۰۰ چنل رسیدی",
+                            "تلگرام اجازه جوین چنل جدید نمیده "
+                            "چون به سقف ۵۰۰ چنل رسیدی. برای "
+                            "ادامه باید %d چنل جوین بشم. میخوای "
+                            "از چنلای قدیمی که هیچ استفاده‌ای "
+                            "نداری لفت بدم؟ (فقط %d تا، قدیمی‌ترین‌ها)"
+                            % (need, need),
+                            [("leave_old",
+                              "اره، از قدیمی‌ها لفت بده", "success"),
+                             ("retry_join", "دوباره جوین شو",
+                              "primary"),
+                             ("continue_anyway",
+                              "بدون این چنل ادامه بده", "danger")])
+                        if choice == "leave_old":
+                            freed = await self._leave_old_channels(
+                                need, channels)
+                            if freed == -1 or freed >= need:
+                                continue
+                            # Freed some but not enough: ask again
+                            # rather than loop silently.
+                            choice2 = await self._ask(
+                                "channels_too_much_still",
+                                "هنوز جا باز نشده",
+                                "فقط %d جا باز شد ولی %d تا لازم "
+                                "بود." % (freed, need),
+                                [("retry_join",
+                                  "با همینا دوباره جوین شو",
+                                  "success"),
                                  ("continue_anyway",
                                   "بدون این چنل ادامه بده",
                                   "primary")])
-                            if choice == "wait_retry":
-                                await self._sleep(flood + 1)
+                            if choice2 == "retry_join":
                                 continue
-                            failed.append(channel)
+                            all_joined = False
                             break
-                        failed.append(channel)
+                        if choice == "retry_join":
+                            continue
+                        all_joined = False
                         break
-                    else:
-                        if channel not in self.joined:
-                            self.joined.append(channel)
+                    flood = _flood_seconds(exc)
+                    if flood or kind in ("flood", "peer_flood",
+                                         "banned"):
+                        wait = int(flood) if flood else 60
+                        choice = await self._ask(
+                            "flood_wait",
+                            "تلگرام محدودیت گذاشت (%s)"
+                            % (kind or "FloodWait"),
+                            "برای جوین @%s محدودیت خوردیم: %s"
+                            % (channel.lstrip("@"), exc),
+                            [("wait_retry",
+                              "%d ثانیه صبر کن و دوباره جوین شو"
+                              % wait, "success"),
+                             ("retry_join", "همین الان دوباره تلاش کن",
+                              "primary"),
+                             ("continue_anyway",
+                              "بدون این چنل ادامه بده", "danger")])
+                        if choice == "wait_retry":
+                            await self._sleep(wait + 1)
+                            continue
+                        if choice == "retry_join":
+                            continue
+                        all_joined = False
                         break
-            if not failed:
-                return True
-            choice = await self._ask(
-                "join_failed", "جوین بعضی چنل‌ها نشد",
-                "این چنل‌ها جوین نشدن: %s — شاید پرایوتن یا "
-                "لینکشون عوض شده." % "، ".join(
-                    "@" + c.lstrip("@") for c in failed),
-                [("retry_join", "دوباره جوین شو", "success"),
-                 ("continue_anyway", "با همینا ادامه بده",
-                  "primary")])
-            if choice == "continue_anyway":
-                return False
-            pending = [c for c in failed if c not in self.joined]
-            first = False
-        return True
+                    choice = await self._ask(
+                        "join_failed", "جوین چنل نشد",
+                        "@%s جوین نشد: %s — شاید پرایوته یا "
+                        "لینکش عوض شده."
+                        % (channel.lstrip("@"), exc),
+                        [("retry_join", "دوباره جوین شو", "success"),
+                         ("continue_anyway",
+                          "بدون این چنل ادامه بده", "primary")])
+                    if choice == "retry_join":
+                        continue
+                    all_joined = False
+                    break
+                else:
+                    self._record_joined(
+                        channel,
+                        await self._channel_title(channel, result))
+                    break
+            index += 1
+        return all_joined
 
-    async def _leave_channels(self, ask=True):
-        """Slowly leave every joined channel (2s apart)."""
-        first = True
-        for channel in list(self.joined):
-            if not first:
-                # Leave spacing, but a لغو must not hang here.
+    async def _leave_channels(self, ask=True, progress=False):
+        """Slowly leave every joined channel (3s apart).
+        Progress edits the checklist when ``progress``."""
+        channels = list(self.joined)
+        total = len(channels)
+        for index, channel in enumerate(channels):
+            if index:
                 try:
                     await self._sleep(self.leave_delay)
                 except _Cancelled:
                     return
-            first = False
             while True:
+                if progress:
+                    # state stays done: percent must not drop
+                    # during the success leave progress.
+                    await self._step(
+                        2, "done",
+                        "لفت دادن %d از %d: @%s"
+                        % (index + 1, total,
+                           str(channel).lstrip("@")),
+                        phase="leaving")
                 try:
                     await self.transport.leave_channel(channel)
                 except Exception as exc:
@@ -917,7 +1422,7 @@ class AutoclickerEngine:
                                 "leave_failed",
                                 "لفت دادن از چنل نشد",
                                 "از @%s نتونستم لفت بدم: %s"
-                                % (channel.lstrip("@"), exc),
+                                % (str(channel).lstrip("@"), exc),
                                 [("retry_leave", "دوباره لفت بده",
                                   "success"),
                                  ("skip_leave", "بیخیال، ولش کن",
@@ -933,6 +1438,11 @@ class AutoclickerEngine:
                 self.joined.remove(channel)
             if channel not in self.left:
                 self.left.append(channel)
+        if progress and total:
+            await self._step(2, "done",
+                             "از %d چنل لفت دادم" % total,
+                             phase="leaving")
+
 
     # -- confirm clicking ------------------------------------------------------
     async def _click_confirm(self, msgs):
@@ -1032,13 +1542,88 @@ class AutoclickerEngine:
                  ("wait_more", "بیشتر صبر کن", "primary")])
             resend = choice == "retry_start"
 
+    # -- delivery candidate following (Edit 55) ------------------------------
+    async def _follow_candidate(self, cand):
+        """Follow a ranked delivery candidate.  Returns 'nested'
+        (bot/param/depth already set), 'collect' (delivery
+        callback clicked / Ali said wait), or 'restart'."""
+        key = (cand["kind"], cand["bot"].lower(), cand["param"],
+               _btn_norm(cand["button_text"]),
+               _msg_id(cand["msg"]))
+        self._tried_candidates.add(key)
+        if cand["kind"] == "callback":
+            text = cand["button_text"]
+            while True:
+                await self._step(3, "running",
+                                 "در حال کلیک «%s»..." % text,
+                                 phase="confirming")
+                try:
+                    await self.transport.click(cand["msg"], text)
+                except _Cancelled:
+                    raise
+                except Exception as exc:
+                    flood = _flood_seconds(exc)
+                    choices = [("retry_click", "دوباره کلیک کن",
+                                "success"),
+                               ("wait_file",
+                                "بدون کلیک صبر کن فایل بیاد",
+                                "primary")]
+                    if flood:
+                        choices.insert(0, (
+                            "wait_retry",
+                            "%d ثانیه صبر کن و دوباره کلیک کن"
+                            % int(flood), "success"))
+                    choice = await self._ask(
+                        "delivery_click_failed",
+                        "کلیک روی «%s» نشد" % text,
+                        "دکمه تحویل هست ولی کلیکش خطا داد: %s" % exc,
+                        choices)
+                    if choice == "wait_file":
+                        await self._step(3, "failed",
+                                         "کلیک نشد، بدون کلیک ادامه")
+                        return "collect"
+                    if choice == "wait_retry":
+                        await self._sleep((flood or 0) + 1)
+                    continue
+                await self._step(3, "done", "«%s» کلیک شد" % text)
+                return "collect"
+        bot, param = cand["bot"], cand["param"]
+        if (bot.lower(), param) in self._visited \
+                or self.depth >= self.max_depth:
+            loop = (bot.lower(), param) in self._visited
+            choice = await self._ask(
+                "nested_loop" if loop else "nested_too_deep",
+                "لینک ربات تکراریه" if loop
+                else "ربات‌ها تو در تو شدن",
+                "لینک بعدی https://t.me/%s%s %s — ادامه بدم یا "
+                "همینجا منتظر فایل بمونم؟" % (
+                    bot, ("?start=" + param) if param else "",
+                    "قبلا همین ربات رو استارت زدم (لوپ)"
+                    if loop else
+                    "از %d سطح ربات تو در تو رد شدیم"
+                    % self.max_depth),
+                [("wait_file", "همینجا منتظر فایل بمون", "success"),
+                 ("restart", "از اول استارت بزن", "primary")])
+            return "restart" if choice == "restart" else "collect"
+        self._visited.add((bot.lower(), param))
+        self.chain.append((bot, param))
+        self.depth += 1
+        label = cand["button_text"] or ("@" + bot)
+        await self._step(
+            3, "done",
+            "«%s» → ربات بعدی @%s (سطح %d)" % (label, bot,
+                                                self.depth),
+            phase="nested")
+        self.bot, self.start_param = bot, param
+        return "nested"
+
     async def _gate(self, msgs):
-        """Steps 2-4: channels -> join -> confirm.  Returns
-        'collect' (go wait for the file), 'saved' (media already
-        arrived and was saved) or 'restart'."""
+        """Steps 2-4: channels -> join -> confirm / delivery.
+        Returns 'collect', 'saved', 'nested' or 'restart'.
+        Edit 55 ranking: after joining, a strong confirm wins;
+        otherwise delivery URL bot-link > delivery callback >
+        other bot-link > direct-download (AniPlus/Kirtusa)."""
         while True:
-            # Media already in the burst: goal achieved, save it
-            # before any deletion timer can fire.
             if any(_msg_media(m) for m in msgs):
                 await self._step(6, "running", "در حال سیو فایل...",
                                  phase="saving")
@@ -1047,7 +1632,11 @@ class AutoclickerEngine:
                     return "saved"
             channels = extract_channels(msgs, bot=self.bot)
             self.channels = channels
+            candidate = find_delivery_candidate(
+                msgs, self.bot, self.start_param)
+            strong_msg, _strong = find_strong_confirm_button(msgs)
             confirm_msg, _text = find_confirm_button(msgs)
+            joined_this_gate = False
             if channels:
                 await self._step(
                     1, "done", "%d چنل: %s" % (
@@ -1056,17 +1645,22 @@ class AutoclickerEngine:
                                  for c in channels[:5])),
                     phase="channels_found")
                 joined_all = await self._join_channels(channels)
+                joined_this_gate = True
                 await self._step(
                     2, "done" if joined_all else "failed",
                     "%d از %d چنل جوین شد" % (
                         len([c for c in channels
                              if c in self.joined]), len(channels)))
-            elif confirm_msg is None:
+            elif candidate is not None and strong_msg is None:
+                await self._step(1, "skipped", "چنلی نبود")
+                await self._step(2, "skipped", "لازم نبود")
+                return await self._follow_candidate(candidate)
+            elif confirm_msg is None and candidate is None:
                 await self._step(1, "failed", "چنلی پیدا نشد")
                 choice = await self._ask(
                     "no_channels", "چنل جوین اجباری پیدا نشد",
                     "ربات جواب داد ولی نه چنلی توی دکمه‌ها/متن "
-                    "هست نه دکمه تایید. آخرین پیام ربات: %s"
+                    "هست نه دکمه تایید/تحویل. آخرین پیام ربات: %s"
                     % (self._last_bot_text[:200] or "—"),
                     [("restart", "از اول استارت بزن", "success"),
                      ("wait_file", "بدون جوین صبر کن فایل بیاد",
@@ -1080,8 +1674,17 @@ class AutoclickerEngine:
             else:
                 await self._step(1, "skipped", "چنلی نبود")
                 await self._step(2, "skipped", "لازم نبود")
-            # Confirm button (any name).
-            if await self._click_confirm(msgs):
+            # Strong confirm after a join wins (verify membership
+            # first); delivery candidate wins otherwise — in
+            # particular over «دانلود با لینک مستقیم».
+            if strong_msg is not None and joined_this_gate:
+                if await self._click_confirm(msgs):
+                    return "collect"
+                if candidate is not None:
+                    return await self._follow_candidate(candidate)
+            elif candidate is not None:
+                return await self._follow_candidate(candidate)
+            elif await self._click_confirm(msgs):
                 return "collect"
             # Not found yet: the bot may add it by edit / later.
             more = await self._collect_burst(
@@ -1090,6 +1693,11 @@ class AutoclickerEngine:
             msgs = msgs + [m for m in more if m not in msgs]
             if any(_msg_media(m) for m in msgs):
                 continue
+            candidate = find_delivery_candidate(
+                msgs, self.bot, self.start_param)
+            if candidate is not None \
+                    and find_strong_confirm_button(msgs)[0] is None:
+                return await self._follow_candidate(candidate)
             if await self._click_confirm(msgs):
                 return "collect"
             await self._step(3, "failed", "دکمه تایید پیدا نشد")
@@ -1107,14 +1715,19 @@ class AutoclickerEngine:
             if choice == "wait_file":
                 await self._step(3, "skipped", "بدون کلیک ادامه")
                 return "collect"
-            # recheck: fresh history + a short wait, then loop.
             fresh = await self._collect_burst(
                 await self._wait_message(min(10.0, self.burst_window)),
                 window=min(6.0, self.burst_window), quiet=2.0)
             msgs = msgs + [m for m in fresh if m not in msgs]
+            candidate = find_delivery_candidate(
+                msgs, self.bot, self.start_param)
+            if candidate is not None \
+                    and find_strong_confirm_button(msgs)[0] is None:
+                return await self._follow_candidate(candidate)
             if await self._click_confirm(msgs):
                 return "collect"
             # Still nothing: loop asks again (never silent).
+
 
     async def _view_react_step(self, msg):
         """Steps 5-6: view/react prompt -> wait -> click done."""
@@ -1203,18 +1816,48 @@ class AutoclickerEngine:
                     timer_deadline = None
                     continue
                 await self._step(6, "failed", "فایل نیومد")
+                seen_candidate = find_delivery_candidate(
+                    list(self._seen_msgs.values()),
+                    self.bot, self.start_param)
+                if seen_candidate is not None and (
+                        seen_candidate["kind"],
+                        seen_candidate["bot"].lower(),
+                        seen_candidate["param"],
+                        _btn_norm(seen_candidate["button_text"]),
+                        _msg_id(seen_candidate["msg"])) \
+                        in self._tried_candidates:
+                    seen_candidate = None
+                choices = [("wait_more", "بیشتر صبر کن", "success"),
+                           ("click_again", "دوباره تایید رو بزن",
+                            "primary"),
+                           ("restart", "از اول استارت بزن",
+                            "primary")]
+                if seen_candidate is not None:
+                    label = seen_candidate["button_text"] or (
+                        "@" + seen_candidate["bot"])
+                    choices.insert(0, (
+                        "follow_link",
+                        "لینک «%s» رو دنبال کن" % label, "success"))
                 choice = await self._ask(
                     "no_file", "فایل نیومد",
                     "بعد از تایید، توی %d ثانیه هیچ فایلی نیومد. "
                     "آخرین پیام ربات: %s" % (
                         int(self.file_timeout),
                         self._last_bot_text[:200] or "—"),
-                    [("wait_more", "بیشتر صبر کن", "success"),
-                     ("click_again", "دوباره تایید رو بزن",
-                      "primary"),
-                     ("restart", "از اول استارت بزن", "primary")])
+                    choices)
                 if choice == "restart":
                     return "restart"
+                if choice == "follow_link" \
+                        and seen_candidate is not None:
+                    outcome = await self._follow_candidate(
+                        seen_candidate)
+                    if outcome in ("nested", "restart"):
+                        return outcome
+                    deadline = self.clock.now() + self.file_timeout
+                    timer_deadline = None
+                    await self._step(6, "running", "منتظر فایل...",
+                                     phase="collecting")
+                    continue
                 if choice == "click_again":
                     msg, text = self._confirm
                     if msg is not None and text:
@@ -1261,25 +1904,41 @@ class AutoclickerEngine:
                     "تایمر حذف %d ثانیه — دارم سیو می‌کنم" % seconds,
                     phase="collecting")
                 continue
-            # Nested bot link: ask continue / leave.
-            nested = [(bot, param) for bot, param, _url
-                      in extract_bot_links(msg)
-                      if (bot.lower(), param)
-                      != (self.bot.lower(), self.start_param)]
-            if nested and not self.saved_count:
-                bot, param = nested[0]
-                choice = await self._ask(
-                    "nested_link", "ربات یه لینک دیگه داد",
-                    "لینک بعدی: https://t.me/%s%s — ادامه بدم یا "
-                    "از چنل‌ها لفت بدم؟" % (
-                        bot, ("?start=" + param) if param else ""),
-                    [("continue_link", "اره، ادامه بده", "success"),
-                     ("leave_channels", "نه، از چنل ها لفت بده",
-                      "danger")])
-                if choice == "leave_channels":
-                    raise _LeaveRequested()
-                self.bot, self.start_param = bot, param
-                return "nested"
+            # Edit 55: ranked delivery candidate in this message
+            # (URL «دریافت فایل» to the next bot, delivery
+            # callback, contextual bot link, direct-download
+            # last) is FOLLOWED, not waited on (Kirtusa).
+            if not self.saved_count:
+                gate_channels = extract_channels([msg],
+                                                 bot=self.bot)
+                unjoined = [c for c in gate_channels
+                            if c not in self.joined]
+                strong_msg, _st = find_strong_confirm_button([msg])
+                if unjoined and strong_msg is not None:
+                    # Second forced-join gate mid-flow.
+                    self.channels = gate_channels
+                    await self._step(
+                        1, "done", "%d چنل: %s" % (
+                            len(gate_channels),
+                            " ".join("@" + c.lstrip("@")
+                                     for c in gate_channels[:5])),
+                        phase="channels_found")
+                    await self._join_channels(gate_channels)
+                    await self._click_confirm([msg])
+                    deadline = self.clock.now() + self.file_timeout
+                    await self._step(6, "running", "منتظر فایل...",
+                                     phase="collecting")
+                    continue
+                candidate = find_delivery_candidate(
+                    [msg], self.bot, self.start_param)
+                if candidate is not None:
+                    outcome = await self._follow_candidate(candidate)
+                    if outcome in ("nested", "restart"):
+                        return outcome
+                    deadline = self.clock.now() + self.file_timeout
+                    await self._step(6, "running", "منتظر فایل...",
+                                     phase="collecting")
+                    continue
             # View / react prompt.
             if find_reaction_button(msg) or any(
                     word in text for word in
@@ -1309,10 +1968,15 @@ class AutoclickerEngine:
                     list(self._seen_msgs.values()) + [msg])
                 deadline = self.clock.now() + self.file_timeout
                 continue
-            # A fresh confirm gate mid-flow.
+            # A fresh confirm gate mid-flow (join + confirm).
             if not self.saved_count:
                 confirm_msg, _t = find_confirm_button([msg])
                 if confirm_msg is not None:
+                    gate_channels = extract_channels(
+                        [msg], bot=self.bot)
+                    if gate_channels:
+                        self.channels = gate_channels
+                        await self._join_channels(gate_channels)
                     await self._click_confirm([msg])
                     deadline = self.clock.now() + self.file_timeout
                     continue
@@ -1328,6 +1992,9 @@ class AutoclickerEngine:
         self._round_started_at = self.clock.now()
         bot, param = parse_bot_link(link)
         self.bot, self.start_param = bot, param
+        if bot:
+            self._visited.add((bot.lower(), param))
+            self.chain = [(bot, param)]
         await self._emit("starting")     # initial 0% checklist
         try:
             if not bot:
@@ -1344,8 +2011,10 @@ class AutoclickerEngine:
                     outcome = await self._collect_file()
                 if outcome == "saved":
                     break
-                # 'nested' (new bot already set) or 'restart'
-                # (same bot): fresh checklist, keep joined/saved.
+                # 'nested' (new bot already set, depth/chain
+                # kept, checklist shows the level) or 'restart':
+                # fresh checklist, keep joined/saved across levels.
+                self._seen_msgs = {}
                 self._reset_steps()
                 await self._emit("starting")
             # Success: untouched steps were not needed.
@@ -1356,11 +2025,46 @@ class AutoclickerEngine:
             self.steps[6]["state"] = "done"
             self.steps[6]["note"] = "%d فایل سیو شد" % self.saved_count
             self.status = "success"
+            # Edit 55 success report: how many channels joined
+            # (all nested levels) + names, then ASK before
+            # leaving.  Decline / لغو / no answer = keep them.
+            names = self._joined_names()
+            self._report = [
+                "",
+                "<b>✅ تموم شد — %d فایل توی سیو مسیج ذخیره شد</b>"
+                % self.saved_count,
+                "📢 %d چنل جوین شدم%s" % (
+                    len(names),
+                    (": " + "، ".join(names)) if names else ""),
+            ]
+            if self.left_old:
+                self._report.append(
+                    "🧹 برای جا باز کردن از %d چنل قدیمی لفت دادم"
+                    % len(self.left_old))
             await self._emit("done")
-            await self._leave_channels()
+            if self.joined:
+                try:
+                    choice = await self._ask_prompt(
+                        "leave_joined", "میخوای ازشون لفت بدم؟",
+                        "%d چنل جوین شدم: %s"
+                        % (len(names), "، ".join(names)),
+                        [("leave_joined", "اره، لفت بده", "success"),
+                         ("keep_joined", "نه، بمونن", "primary")],
+                        kind="question", cancel_raises=False)
+                except _ChoiceTimeout:
+                    choice = "keep_joined"
+                if choice == "leave_joined":
+                    await self._leave_channels(ask=True,
+                                               progress=True)
+                    self._report.append(
+                        "👋 از %d چنل لفت دادم" % len(self.left))
+                else:
+                    self._kept_channels = True
+                    self._report.append("📌 چنل‌ها موندن")
             await self._emit("done")
         except _Cancelled:
             self.status = "cancelled"
+            self._prompt = None
             self._problem = None
             self._choices = []
             await self._emit("cancelled")
@@ -1399,7 +2103,13 @@ class AutoclickerEngine:
             "start_param": self.start_param,
             "saved": self.saved_count,
             "joined": list(self.joined),
+            "joined_info": [dict(j) for j in self.joined_info],
+            "joined_names": self._joined_names(),
+            "kept_channels": self._kept_channels,
             "left": list(self.left),
+            "left_old": list(self.left_old),
+            "depth": self.depth,
+            "chain": list(self.chain),
             "problems": list(self.problems),
             "steps": [dict(s) for s in self.steps],
         }
