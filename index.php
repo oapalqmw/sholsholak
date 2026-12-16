@@ -17,16 +17,23 @@ $update = json_decode(
 // Telegram may retry an update if the webhook response is delayed.
 // Store update_id atomically so the same update is never executed twice.
 if(is_array($update) && isset($update["update_id"])) {
-    $stmt = $db->prepare("INSERT OR IGNORE INTO processed_updates(update_id, processed_at) VALUES(:id, :time)");
-    $stmt->execute([
-        ":id" => (int)$update["update_id"],
-        ":time" => time()
-    ]);
-
-    if($stmt->rowCount() === 0) {
-        http_response_code(200);
-        echo "OK";
-        exit;
+    // Edit 60 — disk-full guard: this dedupe write must never 500
+    // the webhook (2026-12-16 outage: volume full, every update
+    // died here). If the write fails, process the update anyway;
+    // a rare duplicate beats a dead bot.
+    try {
+        $stmt = $db->prepare("INSERT OR IGNORE INTO processed_updates(update_id, processed_at) VALUES(:id, :time)");
+        $stmt->execute([
+            ":id" => (int)$update["update_id"],
+            ":time" => time()
+        ]);
+        if($stmt->rowCount() === 0) {
+            http_response_code(200);
+            echo "OK";
+            exit;
+        }
+    } catch (Throwable $e) {
+        error_log("processed_updates write failed: " . $e->getMessage());
     }
 
     // Cleanup only once per 500 update IDs; never scan the table on every webhook.
@@ -49,7 +56,11 @@ if(function_exists("fastcgi_finish_request")) {
 }
 
 if ($shouldCleanupUpdates) {
-    $db->exec("DELETE FROM processed_updates WHERE processed_at < " . (time() - 604800));
+    try {
+        $db->exec("DELETE FROM processed_updates WHERE processed_at < " . (time() - 604800));
+    } catch (Throwable $e) {
+        error_log("processed_updates cleanup failed: " . $e->getMessage());
+    }
 }
 
 // Edit 13 — remember everyone the bot meets (known_users) and
@@ -65,6 +76,7 @@ foreach (["message", "edited_message", "callback_query"] as $updKey) {
     }
 }
 if ($updateFrom !== null) {
+  try {
     rememberUser($updateFrom);
     migratePendingUser($updateFrom);
     // Also remember people the bot learns about second-hand:
@@ -75,6 +87,11 @@ if ($updateFrom !== null) {
     foreach ($update["message"]["new_chat_members"] ?? [] as $nm) {
         rememberUser($nm);
     }
+  } catch (Throwable $e) {
+    // Edit 60 — a disk-full bookkeeping write must not kill the
+    // command handling below.
+    error_log("rememberUser failed: " . $e->getMessage());
+  }
 }
 
 // Edit 17 — remember every group the bot sees (known_chats), so

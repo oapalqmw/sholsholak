@@ -7,7 +7,8 @@ for f in *.php; do php -l "$f" > /dev/null || exit 1; done
 # over-cap recent caches are pruned, so a full volume (the Errno 28
 # on تبدیل به لینک) recovers on deploy instead of failing setup.
 # Best-effort: a cleanup failure never blocks startup.
-python3 -c "import sys; sys.path.insert(0, 'selfbot'); import main; main.cleanup_storage()" || true
+echo "storage cleanup (Edit 60 emergency headroom)..."
+python3 -c "import sys; sys.path.insert(0, 'selfbot'); import main; print(main.cleanup_storage())" || true
 php setup_database.php
 # Self attacker in the background: it stays idle until
 # TELETHON_API_ID / TELETHON_API_HASH are set, and restarts itself
