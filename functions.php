@@ -4586,19 +4586,26 @@ function selfAccountsList()
             "first_name" => $r["first_name"] ?? "",
             "duration_days" => (int)($r["duration_days"] ?? 0),
             "expires_at" => (int)($r["expires_at"] ?? 0),
+            "created_at" => (int)($r["created_at"] ?? 0),
+            "note" => (string)($r["note"] ?? ""),
             "status" => $r["status"] ?? "active",
             "alive" => $alive,
         ];
     }
     return $out;
 }
-function selfAccountsAdd($userId, $days)
+// Edit 55 — $opts: mode "new" (from now; renew) | "extend" (adds
+// to the remaining time), note (یادداشت, kept when omitted on an
+// existing row), username/first_name already resolved by the
+// caller (@username path — getChat below still refreshes them).
+function selfAccountsAdd($userId, $days, $opts = [])
 {
     global $db;
+    ensureEdit55Tables();
     $userId = (int)$userId;
     $days = (int)$days;
     if ($userId <= 0) {
-        return ["ok" => false, "error" => "آیدی درست نیست — آیدی عددی تلگرام رو بده."];
+        return ["ok" => false, "error" => "آیدی درست نیست — آیدی عددی یا @یوزرنیم تلگرام رو بده."];
     }
     if ($days < 1 || $days > 365) {
         return ["ok" => false, "error" => "مدت زمان باید بین ۱ تا ۳۶۵ روز باشه."];
@@ -4606,25 +4613,43 @@ function selfAccountsAdd($userId, $days)
     if ($userId === (int)OWNER_ID) {
         return ["ok" => false, "error" => "این آیدی خودِ اونر اصلیه."];
     }
-    $firstName = "";
-    $username = "";
+    $mode = (($opts["mode"] ?? "new") === "extend") ? "extend" : "new";
+    $firstName = (string)($opts["first_name"] ?? "");
+    $username = (string)($opts["username"] ?? "");
     $chat = bot("getChat", ["chat_id" => $userId]);
     if (!empty($chat["ok"]) && !empty($chat["result"])) {
-        $firstName = (string)($chat["result"]["first_name"] ?? "");
-        $username = (string)($chat["result"]["username"] ?? "");
+        if (($chat["result"]["first_name"] ?? "") !== "") {
+            $firstName = (string)$chat["result"]["first_name"];
+        }
+        if (($chat["result"]["username"] ?? "") !== "") {
+            $username = (string)$chat["result"]["username"];
+        }
     }
     $now = time();
+    $existing = selfAccountRow($userId);
+    $base = $now;
+    if ($mode === "extend" && $existing) {
+        $base = max($now, (int)($existing["expires_at"] ?? 0));
+    }
+    $expiresAt = $base + $days * 86400;
+    $durationDays = (int)ceil(($expiresAt - $now) / 86400);
+    $note = array_key_exists("note", $opts)
+        ? mb_substr(trim((string)$opts["note"]), 0, 500)
+        : (string)($existing["note"] ?? "");
     try {
         $db->prepare(
-            "INSERT INTO selfbot_accounts (user_id, username, first_name, duration_days, expires_at, status, created_at) "
-            . "VALUES (?, ?, ?, ?, ?, 'active', ?) "
+            "INSERT INTO selfbot_accounts (user_id, username, first_name, duration_days, expires_at, status, created_at, note) "
+            . "VALUES (?, ?, ?, ?, ?, 'active', ?, ?) "
             . "ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name, "
-            . "duration_days = excluded.duration_days, expires_at = excluded.expires_at, status = 'active'"
-        )->execute([$userId, $username, $firstName, $days, $now + $days * 86400, $now]);
+            . "duration_days = excluded.duration_days, expires_at = excluded.expires_at, status = 'active', note = excluded.note"
+        )->execute([$userId, $username, $firstName, $durationDays, $expiresAt, $now, $note]);
     } catch (Exception $e) {
         return ["ok" => false, "error" => "ذخیره نشد — " . $e->getMessage()];
     }
-    return ["ok" => true, "user_id" => $userId, "username" => $username, "first_name" => $firstName, "expires_at" => $now + $days * 86400];
+    return ["ok" => true, "user_id" => $userId, "username" => $username,
+        "first_name" => $firstName, "expires_at" => $expiresAt,
+        "mode" => $mode, "note" => $note,
+        "existed" => $existing !== null];
 }
 function selfAccountsRemove($userId)
 {
@@ -4634,6 +4659,461 @@ function selfAccountsRemove($userId)
     } catch (Exception $e) {
         return ["ok" => false, "error" => "حذف نشد."];
     }
+    return ["ok" => true];
+}
+
+// ---- Edit 55: تنظیمات پیشرفته (سرعت اتکر + چت ناشناس access) ----
+// Main-db tables (byte-identical CREATE in setup_database.php and
+// selfBackupTableDDL(); the Python backend reads attacker_speed
+// directly — mode default|fast|custom, msgs = messages per
+// attacker in custom mode, default 5). anon_chat_access is the
+// grant list for چت ناشناس; the main owner always has access.
+function ensureEdit55Tables()
+{
+    global $db;
+    static $done = false;
+    if ($done || !$db) return;
+    $done = true;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)");
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)");
+        $db->exec("INSERT OR IGNORE INTO attacker_speed (id, mode, msgs) VALUES (1, 'default', 5)");
+    } catch (Exception $e) {
+    }
+    // Edit 55 — subscription note (یادداشت) on the subscriber row.
+    try {
+        $db->exec("ALTER TABLE selfbot_accounts ADD COLUMN note TEXT DEFAULT ''");
+    } catch (Exception $e) {
+    }
+}
+function attackerSpeedGet()
+{
+    global $db;
+    ensureEdit55Tables();
+    $mode = "default";
+    $msgs = 5;
+    try {
+        $row = $db->query("SELECT mode, msgs FROM attacker_speed WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            $mode = (string)($row["mode"] ?? "default");
+            $msgs = (int)($row["msgs"] ?? 5);
+        }
+    } catch (Exception $e) {
+    }
+    if (!in_array($mode, ["default", "fast", "custom"], true)) $mode = "default";
+    if ($msgs < 1) $msgs = 5;
+    if ($msgs > 100) $msgs = 100;
+    return ["mode" => $mode, "msgs" => $msgs];
+}
+function attackerSpeedSet($mode, $msgs)
+{
+    global $db;
+    ensureEdit55Tables();
+    $mode = (string)$mode;
+    if (!in_array($mode, ["default", "fast", "custom"], true)) {
+        return ["ok" => false, "error" => "حالت سرعت نامعتبره."];
+    }
+    $msgs = (int)$msgs;
+    if ($msgs < 1 || $msgs > 100) {
+        return ["ok" => false, "error" => "تعداد پیام هر اتکر باید بین ۱ تا ۱۰۰ باشه."];
+    }
+    try {
+        $db->prepare("INSERT INTO attacker_speed (id, mode, msgs) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, msgs = excluded.msgs")
+            ->execute([$mode, $msgs]);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "ذخیره نشد."];
+    }
+    return ["ok" => true] + attackerSpeedGet();
+}
+function anonChatHasAccess($uid)
+{
+    global $db;
+    if ((int)$uid === (int)OWNER_ID) return true;
+    ensureEdit55Tables();
+    try {
+        $stmt = $db->prepare("SELECT user_id FROM anon_chat_access WHERE user_id = ?");
+        $stmt->execute([(int)$uid]);
+        return $stmt->fetchColumn() !== false;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function anonChatAccessList()
+{
+    global $db;
+    ensureEdit55Tables();
+    $out = [];
+    try {
+        $rows = $db->query(
+            "SELECT a.user_id, a.username, a.granted_at, k.first_name "
+            . "FROM anon_chat_access a LEFT JOIN known_users k "
+            . "ON k.user_id = a.user_id ORDER BY a.granted_at ASC"
+        )->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            $out[] = [
+                "user_id" => (int)$r["user_id"],
+                "username" => (string)($r["username"] ?? ""),
+                "first_name" => (string)($r["first_name"] ?? ""),
+                "granted_at" => (int)($r["granted_at"] ?? 0),
+            ];
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+// Grant/revoke accept a numeric ID or @username (resolved
+// server-side via resolveTargetUser: known_users, then getChat).
+// An unresolvable @username is refused — the grant table is keyed
+// by numeric id, so there is no pending-by-username shape here.
+function anonChatGrant($target)
+{
+    global $db;
+    ensureEdit55Tables();
+    $r = resolveTargetUser($target);
+    if (!$r) {
+        return ["ok" => false, "error" => "آیدی یا یوزرنیم رو بده."];
+    }
+    if (($r["kind"] ?? "") !== "id" || (int)($r["id"] ?? 0) <= 0) {
+        return ["ok" => false, "error" => "این یوزرنیم پیدا نشد — اول باید با ربات کار کرده باشه یا آیدی عددیش رو بده."];
+    }
+    $uid = (int)$r["id"];
+    if ($uid === (int)OWNER_ID) {
+        return ["ok" => true, "user_id" => $uid,
+            "username" => (string)($r["username"] ?? ""),
+            "first_name" => (string)($r["first_name"] ?? ""),
+            "message" => "اونر اصلی همیشه به چت ناشناس دسترسی داره."];
+    }
+    try {
+        $db->prepare("INSERT INTO anon_chat_access (user_id, username, granted_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET username = excluded.username")
+            ->execute([$uid, (string)($r["username"] ?? ""), time()]);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "ذخیره نشد."];
+    }
+    return ["ok" => true, "user_id" => $uid,
+        "username" => (string)($r["username"] ?? ""),
+        "first_name" => (string)($r["first_name"] ?? "")];
+}
+function anonChatRevoke($target)
+{
+    global $db;
+    ensureEdit55Tables();
+    $raw = trim((string)$target);
+    if ($raw === "") {
+        return ["ok" => false, "error" => "آیدی یا یوزرنیم رو بده."];
+    }
+    if (is_numeric($raw)) {
+        $uid = (int)$raw;
+    } else {
+        $r = resolveTargetUser($raw);
+        if (!$r || ($r["kind"] ?? "") !== "id") {
+            // Fall back to the stored username (the user may have
+            // renamed since the grant).
+            $uid = 0;
+            try {
+                $stmt = $db->prepare("SELECT user_id FROM anon_chat_access WHERE username = ?");
+                $stmt->execute([ltrim($raw, "@")]);
+                $uid = (int)($stmt->fetchColumn() ?: 0);
+            } catch (Exception $e) {
+            }
+            if ($uid <= 0) {
+                return ["ok" => false, "error" => "این کاربر توی لیست دسترسی چت ناشناس نیست."];
+            }
+        } else {
+            $uid = (int)$r["id"];
+        }
+    }
+    try {
+        $db->prepare("DELETE FROM anon_chat_access WHERE user_id = ?")->execute([$uid]);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "حذف نشد."];
+    }
+    return ["ok" => true, "user_id" => $uid];
+}
+// Edit 55 — چت ناشناس queued actions. Unlike the per-self mini_*
+// actions, these ALWAYS queue into the MAIN db's helper_actions
+// (action mini_anon_groups / mini_anon_history / mini_anon_send,
+// payload + _nonce + requester_id): the groups/history/send all
+// belong to the main attacker bot + the main owner's self, so the
+// main process is the handler even when a granted user asks. The
+// result comes back in the main selfbot_state as
+// panel_result_anon_<x> = {"text":..,"data":{...contract...},
+// "nonce":..} — the same envelope selfPanelResult() reads.
+function anonQueueAction($action, $payload, $requesterId)
+{
+    global $db;
+    if (!in_array($action, ["anon_groups", "anon_history", "anon_send"], true)) {
+        return false;
+    }
+    ensureEdit55Tables();
+    $payload = is_array($payload) ? $payload : [];
+    // Sanitize to the contract shape; never queue arbitrary keys.
+    $clean = [];
+    if ($action === "anon_history" || $action === "anon_send") {
+        $clean["group_id"] = (int)($payload["group_id"] ?? 0);
+        if ($clean["group_id"] === 0) return false;
+    }
+    if ($action === "anon_history") {
+        $clean["after_id"] = (int)($payload["after_id"] ?? 0);
+    }
+    if ($action === "anon_send") {
+        $mode = (string)($payload["mode"] ?? "chat");
+        if (!in_array($mode, ["chat", "spam", "repeat", "enemy", "for"], true)) {
+            return false;
+        }
+        $clean["mode"] = $mode;
+        $clean["text"] = mb_substr(trim((string)($payload["text"] ?? "")), 0, 4096);
+        $clean["reply_to_id"] = (int)($payload["reply_to_id"] ?? 0);
+        $count = (int)($payload["count"] ?? 0);
+        if ($mode === "for") {
+            if ($count < 5 || $count > 1000) return false;
+            $clean["count"] = $count;
+        } elseif ($mode !== "chat") {
+            if ($count < 1 || $count > 1000) $count = 5;
+            $clean["count"] = $count;
+        }
+        if ($mode !== "enemy" && $clean["text"] === "") return false;
+        // دشمن mode targets a sender (reply target or explicit id).
+        $clean["target_id"] = (int)($payload["target_id"] ?? 0);
+        $clean["target_username"] = ltrim(trim((string)($payload["target_username"] ?? "")), "@");
+    }
+    try {
+        $nonce = bin2hex(random_bytes(8));
+    } catch (Exception $e) {
+        $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
+    }
+    $clean["_nonce"] = $nonce;
+    $clean["requester_id"] = (int)$requesterId;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
+        $db->prepare("INSERT INTO helper_actions (user_id, action, payload, status, created_at) VALUES (?, ?, ?, 'pending', ?)")
+            ->execute([(int)$requesterId, "mini_" . $action,
+                json_encode($clean, JSON_UNESCAPED_UNICODE), time()]);
+    } catch (Exception $e) {
+        return false;
+    }
+    return $nonce;
+}
+function anonPanelResult($action, $nonce = "")
+{
+    global $db;
+    if (!in_array($action, ["anon_groups", "anon_history", "anon_send"], true)) {
+        return ["done" => false, "text" => "", "data" => []];
+    }
+    $raw = "";
+    try {
+        $stmt = $db->prepare("SELECT value FROM selfbot_state WHERE key = ?");
+        $stmt->execute(["panel_result_" . $action]);
+        $raw = (string)($stmt->fetchColumn() ?: "");
+    } catch (Exception $e) {
+    }
+    $text = "";
+    $data = [];
+    $resultNonce = null;
+    $decoded = json_decode($raw, true);
+    if (is_array($decoded) && array_key_exists("text", $decoded)) {
+        $text = (string)$decoded["text"];
+        $data = is_array($decoded["data"] ?? null) ? $decoded["data"] : [];
+        $resultNonce = (string)($decoded["nonce"] ?? "");
+    } elseif (is_array($decoded)) {
+        // Tolerate a bare contract object as the result.
+        $data = $decoded;
+        $resultNonce = (string)($decoded["nonce"] ?? "");
+    } elseif ($raw !== "") {
+        $text = $raw;
+    }
+    if ($nonce !== "" && $resultNonce !== (string)$nonce) {
+        return ["done" => false, "text" => "", "data" => []];
+    }
+    $done = $nonce !== "" && $resultNonce === (string)$nonce;
+    return ["done" => $done, "text" => $text, "data" => $data];
+}
+// Edit 55 — full subscriber detail for the main owner (tap a
+// subscriber profile): subscription, helper, every toggle/status
+// the account page shows the user themselves, enemies/managers,
+// login/session presence (never the session string or any token).
+function selfAccountDetail($uid)
+{
+    global $db;
+    $uid = (int)$uid;
+    ensureEdit55Tables();
+    $row = selfAccountRow($uid);
+    if (!$row) {
+        return ["ok" => false, "error" => "این کاربر اشتراک سلف نداره."];
+    }
+    $now = time();
+    $expires = (int)($row["expires_at"] ?? 0);
+    $remaining = $expires - $now;
+    // The subscriber's own db (may not exist yet / anymore).
+    $pdo = null;
+    $hasDb = false;
+    if ($uid === (int)OWNER_ID) {
+        $pdo = $db;
+        $hasDb = true;
+    } elseif (file_exists(selfUserDbPath($uid))) {
+        try {
+            $pdo = new PDO("sqlite:" . selfUserDbPath($uid));
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            ensureSelfbotSchema($pdo);
+            $hasDb = true;
+        } catch (Exception $e) {
+            $pdo = null;
+        }
+    }
+    if (!$pdo) {
+        $pdo = new PDO("sqlite::memory:");
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        ensureSelfbotSchema($pdo);
+    }
+    // Options/toggles exactly as کنترل تنظیمات reads them, via a
+    // temporary selfDb swap (restored right after).
+    $savedDb = $GLOBALS["selfDb"] ?? null;
+    $savedUid = $GLOBALS["selfUid"] ?? null;
+    $GLOBALS["selfDb"] = $pdo;
+    $GLOBALS["selfUid"] = $uid;
+    try {
+        $options = selfOptionsGet();
+        $summary = selfSummary($uid);
+    } catch (Exception $e) {
+        $options = [];
+        $summary = [];
+    }
+    $GLOBALS["selfDb"] = $savedDb;
+    $GLOBALS["selfUid"] = $savedUid;
+    $state = [];
+    try {
+        foreach ($pdo->query("SELECT key, value FROM selfbot_state")->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $state[$r["key"]] = (string)$r["value"];
+        }
+    } catch (Exception $e) {
+    }
+    $helper = null;
+    try {
+        $stmt = $pdo->prepare("SELECT bot_id, username, set_at FROM self_helper WHERE user_id = ?");
+        $stmt->execute([$uid]);
+        $h = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($h) {
+            $helper = ["bot_id" => (int)($h["bot_id"] ?? 0),
+                "username" => (string)($h["username"] ?? ""),
+                "set_at" => (int)($h["set_at"] ?? 0)];
+        }
+    } catch (Exception $e) {
+    }
+    $sessionPresent = false;
+    $activatedAt = 0;
+    try {
+        $stmt = $pdo->prepare("SELECT activated_at, session_string FROM self_accounts WHERE user_id = ?");
+        $stmt->execute([$uid]);
+        $s = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($s) {
+            $activatedAt = (int)($s["activated_at"] ?? 0);
+            $sessionPresent = trim((string)($s["session_string"] ?? "")) !== "";
+        }
+    } catch (Exception $e) {
+    }
+    $loginState = "";
+    try {
+        $loginState = (string)($pdo->query("SELECT state FROM self_login WHERE id = 1")->fetchColumn() ?: "");
+    } catch (Exception $e) {
+    }
+    $lastBeat = 0;
+    $connected = 0;
+    try {
+        $b = $pdo->query("SELECT last_beat, connected FROM selfbot_status WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+        if ($b) {
+            $lastBeat = (int)($b["last_beat"] ?? 0);
+            $connected = (int)($b["connected"] ?? 0);
+        }
+    } catch (Exception $e) {
+        try {
+            $lastBeat = (int)($pdo->query("SELECT last_beat FROM selfbot_status WHERE id = 1")->fetchColumn() ?: 0);
+        } catch (Exception $e2) {
+        }
+    }
+    $processUp = $lastBeat > 0 && ($now - $lastBeat) < 120;
+    $isOwnerRow = false;
+    $isAdminRow = false;
+    try {
+        $stmt = $db->prepare("SELECT user_id FROM owners WHERE user_id = ?");
+        $stmt->execute([$uid]);
+        $isOwnerRow = $stmt->fetchColumn() !== false;
+        $stmt = $db->prepare("SELECT user_id FROM admins WHERE user_id = ?");
+        $stmt->execute([$uid]);
+        $isAdminRow = $stmt->fetchColumn() !== false;
+    } catch (Exception $e) {
+    }
+    return [
+        "ok" => true,
+        "account" => [
+            "user_id" => $uid,
+            "username" => (string)($row["username"] ?? ""),
+            "first_name" => (string)($row["first_name"] ?? ""),
+            "note" => (string)($row["note"] ?? ""),
+            "status" => (string)($row["status"] ?? "active"),
+            "duration_days" => (int)($row["duration_days"] ?? 0),
+            "created_at" => (int)($row["created_at"] ?? 0),
+            "expires_at" => $expires,
+            "remaining_seconds" => $remaining,
+            "remaining_days" => $remaining > 0 ? (int)ceil($remaining / 86400) : 0,
+            "expired" => $remaining <= 0,
+            "alive" => $processUp && $connected === 1,
+            "process_up" => $processUp,
+            "connected" => $connected === 1,
+            "last_beat" => $lastBeat,
+            "has_db" => $hasDb,
+            "session_present" => $sessionPresent,
+            "activated_at" => $activatedAt,
+            "login_state" => $loginState,
+            "helper" => $helper,
+            "is_owner" => $isOwnerRow,
+            "is_admin" => $isAdminRow,
+            "anon_access" => anonChatHasAccess($uid),
+            "spam_method" => ($state["spam_method"] ?? "") === "helper" ? "helper" : "account",
+            "lastseen_dest" => ($state["lastseen_dest"] ?? "") === "helper" ? "helper" : "saved",
+            "gdrive" => [
+                "connected" => (($state["gdrive_connected"] ?? "0") === "1"),
+                "email" => (string)($state["gdrive_email"] ?? ""),
+            ],
+        ],
+        "options" => $options,
+        "summary" => $summary,
+    ];
+}
+// Edit 55 — ریست سلف for a subscriber, from the detail page: the
+// same selfReset() the user would run, pointed at THEIR db (the
+// queued apply actions carry their uid, into their own queue).
+function selfAccountReset($uid)
+{
+    $uid = (int)$uid;
+    if ($uid === (int)OWNER_ID || !selfAccountRow($uid)) {
+        return ["ok" => false, "error" => "این کاربر اشتراک سلف نداره."];
+    }
+    if (!file_exists(selfUserDbPath($uid))) {
+        return ["ok" => false, "error" => "دیتابیس سلف این کاربر هنوز ساخته نشده."];
+    }
+    try {
+        $pdo = new PDO("sqlite:" . selfUserDbPath($uid));
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        ensureSelfbotSchema($pdo);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "دیتابیس سلف این کاربر باز نشد."];
+    }
+    $savedDb = $GLOBALS["selfDb"] ?? null;
+    $savedUid = $GLOBALS["selfUid"] ?? null;
+    $savedCaller = $GLOBALS["uid"] ?? null;
+    $GLOBALS["selfDb"] = $pdo;
+    $GLOBALS["selfUid"] = $uid;
+    $GLOBALS["uid"] = $uid;
+    try {
+        selfReset();
+    } catch (Exception $e) {
+        $GLOBALS["selfDb"] = $savedDb;
+        $GLOBALS["selfUid"] = $savedUid;
+        $GLOBALS["uid"] = $savedCaller;
+        return ["ok" => false, "error" => "ریست نشد."];
+    }
+    $GLOBALS["selfDb"] = $savedDb;
+    $GLOBALS["selfUid"] = $savedUid;
+    $GLOBALS["uid"] = $savedCaller;
     return ["ok" => true];
 }
 
@@ -4653,7 +5133,8 @@ function selfAccountsRemove($userId)
 function selfBackupMainTables()
 {
     return [
-        "admin_permissions", "admin_states", "admins", "bot_tokens",
+        "admin_permissions", "admin_states", "admins", "anon_chat_access",
+        "attacker_speed", "bot_tokens",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
         "gdrive_tokens", "helper_actions", "helper_panel_state",
         "known_chats", "known_users", "owners", "panel_sessions",
@@ -4675,6 +5156,8 @@ function selfBackupMainTables()
 function selfBackupTableDDL()
 {
     return [
+        "anon_chat_access" => "CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)",
+        "attacker_speed" => "CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)",
         "admin_permissions" => "CREATE TABLE IF NOT EXISTS admin_permissions(admin_id INTEGER, perm_key TEXT, allowed INTEGER DEFAULT 1, PRIMARY KEY(admin_id, perm_key))",
         "admin_states" => "CREATE TABLE IF NOT EXISTS admin_states(admin_id INTEGER, state TEXT, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0, PRIMARY KEY(admin_id))",
         "admins" => "CREATE TABLE IF NOT EXISTS admins(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
@@ -4742,6 +5225,8 @@ function selfBackupTableLabel($table)
         "helper_actions" => "اقدام‌های هلپر",
         "helper_panel_state" => "وضعیت پنل هلپر",
         "gdrive_tokens" => "گوگل درایو",
+        "attacker_speed" => "سرعت اتکر",
+        "anon_chat_access" => "دسترسی چت ناشناس",
         "hidden_groups" => "گروه‌های مخفی",
         "user_attackers" => "اتکرهای کاربران",
         "user_settings" => "تنظیمات کاربران",

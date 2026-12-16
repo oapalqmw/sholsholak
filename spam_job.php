@@ -99,6 +99,30 @@ foreach (array_slice($senders, 1) as $relayToken) {
 $sentPerSender = array_fill(0, count($senders), 0);
 $sendErrors = array_fill(0, count($senders), "");
 
+// Edit 55 — سرعت اتکر (تنظیمات پیشرفته, main owner): mode
+// default = today's behaviour untouched (5-message turns, 1s
+// between turns); fast = same turns, NO rest between turns;
+// custom = msgs_per_attacker per turn, no rest. Missing table /
+// row = default, so old installs see zero change.
+$speedMode = "default";
+$msgsPerAttacker = 5;
+try {
+    $pdoSpeed = $db;
+    $pdoSpeed->exec("CREATE TABLE IF NOT EXISTS attacker_speed (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)");
+    $rowSpeed = $pdoSpeed->query("SELECT mode, msgs FROM attacker_speed WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+    if ($rowSpeed) {
+        if (in_array($rowSpeed["mode"], ["default", "fast", "custom"], true)) {
+            $speedMode = $rowSpeed["mode"];
+        }
+        $msgsPerAttacker = min(max((int)$rowSpeed["msgs"], 1), 1000);
+    }
+} catch (Exception $e) {
+    $speedMode = "default";
+    $msgsPerAttacker = 5;
+}
+$turnChunk = ($speedMode === "custom") ? $msgsPerAttacker : 5;
+$turnRest = ($speedMode === "default") ? 1 : 0;
+
 $remaining = $count;
 $turn = 0;
 $textIndex = 0;
@@ -110,12 +134,12 @@ while ($remaining > 0) {
         break;
     }
 
-    $chunk = min(5, $remaining);
+    $chunk = min($turnChunk, $remaining);
     $senderIndex = $turn % count($senders);
     $sender = $senders[$senderIndex];
 
-    if ($turn > 0) {
-        sleep(1);
+    if ($turn > 0 && $turnRest > 0) {
+        sleep($turnRest);
         if (isLongOperationStopRequested($chatId)) {
             break;
         }

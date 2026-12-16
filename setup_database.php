@@ -536,6 +536,22 @@ $db->exec("CREATE TABLE IF NOT EXISTS selfbot_managers (user_id INTEGER PRIMARY 
 // expires_at passes, that process logs the user out but KEEPS the
 // session, so a renewal reconnects with it.
 $db->exec("CREATE TABLE IF NOT EXISTS selfbot_accounts (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, duration_days INTEGER, expires_at INTEGER, status TEXT DEFAULT 'active', created_at INTEGER)");
+// (Edit 55) تنظیمات پیشرفته: سرعت اتکر (mode default|fast|custom,
+// msgs = messages per attacker in custom mode, default 5 — the
+// Python backend reads this row) + چت ناشناس access grants (the
+// main owner always has access). Byte-identical CREATE in
+// ensureEdit55Tables() (functions.php) and selfBackupTableDDL().
+$db->exec("CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)");
+$db->exec("CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)");
+try {
+    $db->exec("INSERT OR IGNORE INTO attacker_speed (id, mode, msgs) VALUES (1, 'default', 5)");
+} catch (Exception $e) {
+}
+// (Edit 55) Subscription note (یادداشت) on the subscriber row.
+try {
+    $db->exec("ALTER TABLE selfbot_accounts ADD COLUMN note TEXT DEFAULT ''");
+} catch (Exception $e) {
+}
 
 // (Edit 38) Helper bot for the self-bot panel (command 20, ست هلپر):
 // the Python side validates the token via getMe and stores it here
