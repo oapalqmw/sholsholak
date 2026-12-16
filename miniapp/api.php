@@ -275,20 +275,27 @@ $isAdm = isAdmin($uid);
 runScheduledSpam();
 ensureCronLoop();
 
-/* ---- Edit 54 helpers (mini-app mirror of the new options) ----
-   State contracts (selfbot_state in the caller's OWN self db):
+/* ---- Edit 54/56 helpers (mini-app mirror of the options) ----
+   State contracts (selfbot_state in the caller's OWN self db,
+   or the TARGET subscriber's db — see target_user_id below):
      spam_method    "account" (default) | "helper"
      lastseen_dest  "saved"   (default) | "helper"
-     gdrive_connected "1"/"0", gdrive_email — written by the
-       server-side OAuth flow; api.php only reads them.
+     panel_color    blue|yellow|purple|red|white (default
+       purple) — Edit 56 رنگ پنل; writing it also queues
+       mini_panel_color {color} for the self/helper compose.
      group_guards   existing per-group JSON (Edit 53); the group
        shown is helper_panel_state.panel_chat_id for this user.
    Queued mini_* actions (helper_actions, payload carries _nonce,
    result read from panel_result_<action> like every mini_*):
-     mini_gdrive_connect / mini_gdrive_disconnect /
-     mini_gdrive_status / mini_delete_account
-     mini_spam_method {method} / mini_lastseen_dest {dest}
+     mini_delete_account
+     mini_spam_method {method} / mini_lastseen_dest {dest} /
+     mini_panel_color {color}
        (apply notifications; the state key is the source of truth)
+   Edit 56 — گوگل درایو removed entirely (no menu/guide/api/
+   OAuth route). چت ناشناس is MAIN-BOT side and synchronous
+   (anon_groups/anon_history/anon_send actions below, plus the
+   self_panel_action anon_* compat path) — never queued to
+   the self.
 */
 function apiSelfStateSet($key, $value)
 {
@@ -357,10 +364,7 @@ function apiSelfOptionsPayload($uid)
         "spam_method" => $spamMethod,
         "lastseen_dest" => $lastseenDest,
         "group_cmds" => apiGroupCmdsState($uid),
-        "gdrive" => [
-            "connected" => (($state["gdrive_connected"] ?? "0") === "1"),
-            "email" => (string)($state["gdrive_email"] ?? ""),
-        ],
+        "panel_color" => panelColorValue($state["panel_color"] ?? ""),
     ];
 }
 /* Edit 54 — دریافت سشن: the caller's OWN Telethon StringSession
@@ -377,6 +381,48 @@ function apiOwnSession($uid)
     } catch (Exception $e) {
         return "";
     }
+}
+
+/* Edit 56 — subscriber detail mirror: the MAIN OWNER viewing a
+   subscriber in بخش سلف اتکر sees EXACTLY the profile/controls
+   page the user sees, selectable. The client reuses the whole
+   controls UI with target_user_id set; here the self db/uid
+   globals swap to THAT subscriber for the whitelisted self
+   actions, so toggles/options/panel actions/session/delete
+   all route to their db + their helper_actions queue (queued
+   actions carry their uid). Main owner only; the subscriber
+   row must exist. $callerUid stays the authenticated caller
+   (session file is sent to the CALLER's private chat). */
+$callerUid = $uid;
+$isTarget = false;
+$targetUid = (int)($input["target_user_id"] ?? 0);
+if ($targetUid > 0 && $targetUid !== $uid && in_array($action, [
+        "self_summary", "self_ping", "self_toggles", "self_toggle",
+        "self_reset", "self_options_get", "self_option_set",
+        "self_panel_action", "self_panel_result",
+        "self_session_copy", "self_session_file", "self_reset_all",
+        "self_logout"], true)) {
+    if (!$isMain) {
+        apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+    }
+    if (!selfAccountRow($targetUid)) {
+        apiOut(["ok" => false,
+            "error" => "این کاربر اشتراک سلف نداره."], 400);
+    }
+    try {
+        $targetPdo = new PDO("sqlite:" . selfUserDbPath($targetUid));
+        $targetPdo->setAttribute(PDO::ATTR_ERRMODE,
+            PDO::ERRMODE_EXCEPTION);
+        ensureSelfbotSchema($targetPdo);
+    } catch (Exception $e) {
+        apiOut(["ok" => false,
+            "error" => "دیتابیس سلف این کاربر باز نشد."], 400);
+    }
+    $GLOBALS["selfDb"] = $targetPdo;
+    $GLOBALS["selfUid"] = $targetUid;
+    // Top-level $uid IS the global the queue helpers read.
+    $uid = $targetUid;
+    $isTarget = true;
 }
 
 switch ($action) {
@@ -818,12 +864,12 @@ switch ($action) {
         apiOut(["ok" => moveBotToken($id, $dir)]);
 
     case "self_logout":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfLogout($uid);
         apiOut(["ok" => true, "active" => false]);
 
     case "self_status":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         // Edit 39 — two different states: the PROCESS is up (a
         // fresh heartbeat) vs the self is actually LOGGED IN
         // (session + connected + fresh beat). A process that is up
@@ -833,7 +879,7 @@ switch ($action) {
     case "self_send_code":
         // Edit 27 — start the Telethon login: store the phone, the
         // Python process sends the Telegram code for it.
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $prefix = trim((string)($input["prefix"] ?? "+98"));
         if ($prefix === "" || $prefix[0] !== "+") $prefix = "+98";
         $r = selfSendCode((string)($input["phone"] ?? ""), $prefix, $uid);
@@ -843,22 +889,22 @@ switch ($action) {
     case "self_save_api":
         // Edit 28 — API ID/Hash entered in the mini app (masked).
         // Stored only; never returned back to any client.
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfSaveApi((string)($input["api_id"] ?? ""), (string)($input["api_hash"] ?? ""));
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
 
     case "self_api_status":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "configured" => selfbotConfigured()]);
 
     case "self_login_status":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $st = selfLoginStatus($uid);
         apiOut(["ok" => true, "state" => $st["state"], "phone" => $st["phone"], "error" => $st["error"], "process_up" => $st["process_up"]]);
 
     case "self_verify_code":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfVerifyCode((string)($input["code"] ?? ""));
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
@@ -869,19 +915,19 @@ switch ($action) {
         // stored only in the self_login row and NEVER echoed
         // back (not here, not in self_login_status / me /
         // self_summary — those return fixed field lists).
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfSessionLogin((string)($input["session_string"] ?? ""), $uid);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true, "state" => "session_requested"]);
 
     case "self_verify_password":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfVerifyPassword((string)($input["password"] ?? ""));
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut(["ok" => true]);
 
     case "self_summary":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "summary" => selfSummary($uid)]);
 
     case "self_profile":
@@ -890,11 +936,11 @@ switch ($action) {
         // name frozen at open time) and return the fresh profile;
         // the photo is re-fetched by photo.php, cache-busted by
         // the client (photo.php sends max-age=86400).
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "profile" => selfRefreshProfile($uid)]);
 
     case "self_ping":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfPingRequest();
         apiOut(["ok" => true, "ping" => selfPingRequest()]);
 
@@ -902,11 +948,11 @@ switch ($action) {
         // Edit 37 — the control page (کنترل گزینه‌ها): the real
         // on/off state of the six toggleable options, read from
         // the self-bot's DB (not from the UI).
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(["ok" => true, "toggles" => selfToggles()]);
 
     case "self_toggle":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $key = (string)($input["key"] ?? "");
         $on = !empty($input["on"]);
         if (!selfSetToggle($key, $on)) apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
@@ -916,24 +962,30 @@ switch ($action) {
         // Edit 37 — "ریست سلف": wipe the user's data (enemies,
         // managers, recent cache, all toggles off) WITHOUT logging
         // out — the session and the subscription stay.
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfReset();
         apiOut(apiSelfOptionsPayload($uid));
 
     case "self_options_get":
         // Edit 52 — کنترل تنظیمات mirrors the helper options.
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         apiOut(apiSelfOptionsPayload($uid));
 
     case "self_option_set":
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $key = (string)($input["key"] ?? "");
         $on = !empty($input["on"]);
-        // Edit 54 — two-way choices + per-group guard status.
-        if ($key === "spam_method" || $key === "lastseen_dest") {
+        // Edit 54/56 — choices + per-group guard status.
+        // panel_color (رنگ پنل): state key is the contract,
+        // mini_panel_color {color} notifies the self/helper.
+        if ($key === "spam_method" || $key === "lastseen_dest"
+                || $key === "panel_color") {
             $value = (string)($input["value"] ?? "");
             $allowed = $key === "spam_method"
-                ? ["account", "helper"] : ["saved", "helper"];
+                ? ["account", "helper"]
+                : ($key === "lastseen_dest"
+                    ? ["saved", "helper"]
+                    : ["blue", "yellow", "purple", "red", "white"]);
             if (!in_array($value, $allowed, true)) {
                 apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
             }
@@ -941,7 +993,9 @@ switch ($action) {
                 apiOut(["ok" => false, "error" => "ذخیره نشد."]);
             }
             apiQueueMini($key, $key === "spam_method"
-                ? ["method" => $value] : ["dest" => $value]);
+                ? ["method" => $value]
+                : ($key === "lastseen_dest"
+                    ? ["dest" => $value] : ["color" => $value]));
             apiOut(apiSelfOptionsPayload($uid));
         }
         if (in_array($key, ["guard_link", "guard_forward",
@@ -980,26 +1034,31 @@ switch ($action) {
     case "self_panel_action":
         $panelAction = (string)($input["panel_action"] ?? "");
         $payload = $input["payload"] ?? [];
-        // Edit 55 — چت ناشناس (anon_groups/anon_history/anon_send):
-        // gated by the anon grant (main owner always), NOT by a
-        // self subscription, and queued into the MAIN db (see
-        // anonQueueAction). Same mini_* + nonce contract.
+        // Edit 56 — چت ناشناس runs on the MAIN BOT, synchronously
+        // (anonExecute): groups/history/send never touch the
+        // self. Gated by the anon grant (main owner always),
+        // NOT by a self subscription. The nonce + result
+        // envelope keep the Edit 55 poll contract working, and
+        // the data rides along so new clients need no poll.
         if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send"], true)) {
-            if (!anonChatHasAccess($uid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
-            $anonNonce = anonQueueAction($panelAction, is_array($payload) ? $payload : [], $uid);
-            if (!$anonNonce) {
-                apiOut(["ok" => false, "error" => "درخواست چت ناشناس نامعتبره — گروه/متن/تعداد رو چک کن."], 400);
+            if (!anonChatHasAccess($callerUid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
+            $anonRes = anonExecute($panelAction,
+                is_array($payload) ? $payload : [], $callerUid);
+            if (empty($anonRes["ok"])) {
+                apiOut(["ok" => false,
+                    "error" => $anonRes["error"] ?? "درخواست چت ناشناس نامعتبره — گروه/متن/تعداد رو چک کن."], 400);
             }
-            apiOut(["ok" => true, "queued" => true, "nonce" => $anonNonce]);
+            apiOut(["ok" => true, "queued" => true, "done" => true,
+                "nonce" => $anonRes["nonce"],
+                "text" => $anonRes["text"] ?? "",
+                "data" => $anonRes["data"] ?? []]);
         }
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         // Edit 54 — new mini_* actions queue here (selfPanelAction
         // in functions.php has the Edit 52/53 map). Same contract:
         // helper_actions row mini_<action> + _nonce, result in
         // panel_result_<action> for self_panel_result polling.
-        if (in_array($panelAction, ["gdrive_connect",
-                "gdrive_disconnect", "gdrive_status",
-                "delete_account"], true)) {
+        if ($panelAction === "delete_account") {
             $pl = is_array($payload) ? $payload : [];
             if ($panelAction === "delete_account"
                     && empty($pl["confirmed"])) {
@@ -1020,11 +1079,11 @@ switch ($action) {
     case "self_panel_result":
         $panelAction = (string)($input["panel_action"] ?? "");
         if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send"], true)) {
-            if (!anonChatHasAccess($uid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
+            if (!anonChatHasAccess($callerUid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
             $r = anonPanelResult($panelAction, (string)($input["nonce"] ?? ""));
             apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
         }
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $r = selfPanelResult($panelAction, (string)($input["nonce"] ?? ""));
         apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
 
@@ -1033,20 +1092,21 @@ switch ($action) {
         // self option), no-store, never logged / never in errors.
         header("Cache-Control: no-store, no-cache, must-revalidate");
         header("Pragma: no-cache");
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $sess54 = apiOwnSession($uid);
         if ($sess54 === "") apiOut(["ok" => false, "error" => "سشن فعالی پیدا نشد — اول وارد سلف شو."], 400);
         apiOut(["ok" => true, "session_string" => $sess54]);
 
     case "self_session_file":
-        // Edit 54 — دانلود فایل سشن: the MAIN bot sends the session
-        // file to the user's own private chat (botSendDocument,
+        // Edit 54/56 — دانلود فایل سشن: the MAIN bot sends the
+        // session file to the CALLER's private chat (the user
+        // themselves, or the main owner viewing a subscriber),
         // same helper as export_texts / full backup). Temp file
         // is 0600, sent once, always deleted; the session never
         // appears in the response, caption, or any log line here.
         header("Cache-Control: no-store, no-cache, must-revalidate");
         header("Pragma: no-cache");
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $sess54 = apiOwnSession($uid);
         if ($sess54 === "") apiOut(["ok" => false, "error" => "سشن فعالی پیدا نشد — اول وارد سلف شو."], 400);
         $tmp54 = tempnam(sys_get_temp_dir(), "teror_session_");
@@ -1054,7 +1114,7 @@ switch ($action) {
         @chmod($tmp54, 0600);
         file_put_contents($tmp54, $sess54 . "\n");
         $sess54 = "";
-        $sent54 = botSendDocument($uid, $tmp54, "session.txt",
+        $sent54 = botSendDocument($callerUid, $tmp54, "session.txt",
             "🔐 فایل سشن سلف — مثل رمز عبور اکانتته؛ به هیچ‌کس نده و هیچ‌جا نفرستش.");
         @unlink($tmp54);
         if (empty($sent54["ok"])) apiOut(["ok" => false, "error" => "ارسال فایل سشن ناموفق بود — دوباره تلاش کن."]);
@@ -1063,7 +1123,7 @@ switch ($action) {
     case "self_reset_all":
         // Edit 52 — «حذف کامل اطلاعات»: everything wiped incl.
         // session; the user logs in fresh like a new account.
-        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfResetAll($uid);
         apiOut(["ok" => true]);
 
@@ -1130,6 +1190,25 @@ switch ($action) {
         $r = attackerSpeedSet($input["mode"] ?? "default", $input["msgs"] ?? 5);
         if (!($r["ok"] ?? false)) apiOut(["ok" => false, "error" => $r["error"] ?? "خطا."], 400);
         apiOut($r);
+
+    case "anon_groups":
+    case "anon_history":
+    case "anon_send":
+        // Edit 56 — چت ناشناس direct actions (main bot side,
+        // synchronous). Same grant gate as the panel-action path.
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        $anonDirect = anonExecute($action, $input, $callerUid);
+        if (empty($anonDirect["ok"])) {
+            apiOut(["ok" => false,
+                "error" => $anonDirect["error"] ?? "خطا."], 400);
+        }
+        apiOut(["ok" => true, "done" => true,
+            "nonce" => $anonDirect["nonce"],
+            "text" => $anonDirect["text"] ?? "",
+            "data" => $anonDirect["data"] ?? []]);
 
     case "anon_access_list":
         // Edit 55 — چت ناشناس grants (main owner manages them in

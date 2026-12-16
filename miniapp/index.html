@@ -679,6 +679,22 @@
   .opt-back:active{transform:scale(.97)}
   .opt-sep{text-align:center;color:var(--muted);font-weight:800;letter-spacing:2px;margin:10px 0}
   .opt-danger{background:linear-gradient(135deg,#b91c1c,#ef4444);box-shadow:0 6px 22px rgba(239,68,68,.45)}
+  /* Edit 56 — primary/blue glass (رنگ پنل display row) + the
+     five separate رنگ پنل glass options: selected success
+     green, unselected danger red with ✗. */
+  .opt-primary{background:linear-gradient(135deg,#1d4ed8,#38bdf8);box-shadow:0 6px 22px rgba(56,189,248,.45)}
+  .panel-color-label{cursor:default;text-align:center}
+  .panel-color-sep{text-align:center;color:var(--muted);font-weight:800;letter-spacing:2px;margin:10px 0}
+  .panel-color-btn{
+    width:100%;margin-bottom:10px;padding:14px;border-radius:14px;cursor:pointer;
+    font-size:17px;font-weight:800;font-family:inherit;color:#fff;
+    transition:transform .12s ease,filter .2s;
+  }
+  .panel-color-btn:active{transform:scale(.97);filter:brightness(1.15)}
+  .panel-color-btn.sel{border:1.5px solid rgba(74,222,128,.90);background:linear-gradient(135deg,#15803d,#22c55e);box-shadow:0 6px 22px rgba(34,197,94,.40)}
+  .panel-color-btn:not(.sel){border:1.5px solid rgba(248,113,113,.85);background:linear-gradient(135deg,#b91c1c,#ef4444);box-shadow:0 6px 22px rgba(239,68,68,.45)}
+  .anon-media{font-weight:800;color:var(--neon)}
+  button.perm-chip{font-family:inherit;cursor:pointer}
   .opt-green{background:linear-gradient(135deg,#15803d,#22c55e);box-shadow:0 6px 22px rgba(34,197,94,.40)}
   .proxy-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin:4px 0 12px}
   .proxy-link{
@@ -1351,6 +1367,15 @@
   var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
   var selfAllowed = false; // Edit 33 — Ali or an active subscriber (me.self_allowed)
   var anonAccess = false; // Edit 55 — چت ناشناس (me.anon_chat: main owner or granted)
+  /* Edit 56 — subscriber detail mirror: when the main owner
+     opens a subscriber's کنترل تنظیمات, optTargetUid is that
+     subscriber and api() injects target_user_id into the self
+     actions, so the EXACT controls UI the user sees drives
+     THEIR account (server swaps to their db/queue). 0 = own. */
+  var optTargetUid = 0;
+  var optTargetName = "";
+  var optTargetAnon = false;
+  var detailReturn = null; // {a, listHost, detailHost} to go back to
   var meData = null; // full user object from the server (photo + names)
   // Edit 48 — the panel's مینی اپ button deep-links with
   // ?startapp=self: owner/active subscribers land straight in
@@ -1473,7 +1498,6 @@
       self_cmd_cleanup: "شناسایی و پاکسازی چنل‌ها، گپ‌ها، بات‌ها و پیوی‌های قدیمی",
       self_cmd_recent_group: "ریسنت گروه — پیام‌های پاک‌شده گروه رو سیو کن", self_cmd_recent_channel: "ریسنت چنل — پست‌های پاک‌شده چنل رو سیو کن",
       self_cmd_chat: "پیام بولد/کپی شونده/خط خورده و فیلتر کلمه پیوی",
-      self_cmd_gdrive: "اتصال گوگل درایو برای بکاپ",
       self_cmd_delaccount: "حذف کامل اکانت تلگرام",
       self_own_api: "خودم API رو دارم",
       self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها", self_box_helper: "هلپر",
@@ -1529,7 +1553,7 @@
       self_api_title: "API تلگرام", self_api_sub: "برای ورود سلف‌بات، API ID و API Hash اکانتت رو وارد کن (از my.telegram.org). موقع تایپ به‌صورت * نشون داده می‌شن و فقط توی سرور خودت ذخیره می‌شن.",
       self_api_id_ph: "API ID (فقط عدد)", self_api_hash_ph: "API Hash (۳۲ کاراکتر)",
       self_api_save: "ذخیره و ارسال کد",
-      self_session_login: "ورود با سشن", self_session_title: "ورود با سشن",
+      self_session_login: "ورود با سشن",
       self_session_sub: "سشن تلتون (StringSession) اکانتت رو پیست کن — مستقیم وارد همون اکانت می‌شی، بدون شماره و کد.",
       self_session_ph: "سشن رو اینجا پیست کن…", self_session_confirm: "ورود با سشن",
       self_session_bad: "سشن درست نیست — سشن تلتون (StringSession) رو کامل پیست کن.",
@@ -1569,7 +1593,7 @@
       g_owners: "⚙️ تنظیمات پیشرفته", g_setowner: "تنظیم مالک", g_delowner: "حذف مالک", g_owners_list: "لیست مالک‌ها",
       g_admins: "👑 مدیران", g_setadmin: "تنظیم مدیر", g_deladmin: "حذف مدیر", g_admins_list: "لیست مدیران", g_deladmins: "حذف همه مدیران",
       g_tokens: "🤖 توکن‌ها", g_settoken: "ست توکن", g_tokens_list: "لیست توکن‌ها", g_testtokens: "تست توکن‌ها", g_deltoken: "حذف توکن",
-      g_spam: "🔁 اسپم", g_spam_text: "اسپم متن", g_spam_sticker: "اسپم استیکر", g_spam_gif: "اسپم گیف", g_spam_saved: "اسپم متن سیو‌شده", g_spam_enemy: "اسپم دشمن",
+      g_spam: "🔁 اسپم", g_spam_text: "اسپم متن", g_spam_sticker: "اسپم استیکر", g_spam_gif: "اسپم گیف", g_spam_saved: "اسپم متن سیو‌شده", g_spam_enemy: "اسپم دشمن", g_for: "فور اتکر اصلی — روی مدیا ریپلای کن، همون پیام X بار کپی می‌شه (با @یوزرنیم یا لینک پیام هم می‌شه)",
       g_repeat: "🔂 تکرار", g_repeat_tag: "تکرار تگ", g_repeat_enemy: "تکرار دشمن",
       g_enemies: "👥 دشمنان", g_setenemy: "تنظیم دشمن", g_unenemy: "حذف دشمن", g_enemy_list: "لیست دشمنان", g_enemy_on: "روشن کردن دشمن", g_enemy_off: "خاموش کردن دشمن",
       g_texts: "📝 متن‌ها", g_text_add: "اضافه کردن متن", g_text_list: "لیست متن‌ها", g_text_del: "حذف متن",
@@ -1686,7 +1710,6 @@
       self_cmd_cleanup: "Scan and clean channels, groups, bots and old PVs",
       self_cmd_recent_group: "Group recent — save deleted group messages", self_cmd_recent_channel: "Channel recent — save deleted channel posts",
       self_cmd_chat: "Bold/copyable/strikethrough messages and PV word filter",
-      self_cmd_gdrive: "Connect Google Drive for backups",
       self_cmd_delaccount: "Delete the Telegram account for good",
       self_own_api: "I have my own API",
       self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media", self_box_helper: "Helper",
@@ -1737,7 +1760,7 @@
       self_api_title: "Telegram API", self_api_sub: "For the self-bot login, enter your account's API ID and API Hash (from my.telegram.org). They show as * while typing and are stored only on your own server.",
       self_api_id_ph: "API ID (digits only)", self_api_hash_ph: "API Hash (32 chars)",
       self_api_save: "Save and send code",
-      self_session_login: "Log in with session", self_session_title: "Log in with session",
+      self_session_login: "Log in with session",
       self_session_sub: "Paste your account's Telethon session (StringSession) — you log straight into that account, no number or code.",
       self_session_ph: "Paste the session here…", self_session_confirm: "Log in with session",
       self_session_bad: "That session is not valid — paste the full Telethon StringSession.",
@@ -1777,7 +1800,7 @@
       g_owners: "⚙️ Advanced settings", g_setowner: "Set owner", g_delowner: "Delete owner", g_owners_list: "Owner list",
       g_admins: "👑 Admins", g_setadmin: "Set admin", g_deladmin: "Delete admin", g_admins_list: "Admin list", g_deladmins: "Delete all admins",
       g_tokens: "🤖 Tokens", g_settoken: "Set token", g_tokens_list: "Token list", g_testtokens: "Test tokens", g_deltoken: "Delete token",
-      g_spam: "🔁 Spam", g_spam_text: "Text spam", g_spam_sticker: "Sticker spam", g_spam_gif: "GIF spam", g_spam_saved: "Saved-text spam", g_spam_enemy: "Enemy spam",
+      g_spam: "🔁 Spam", g_spam_text: "Text spam", g_spam_sticker: "Sticker spam", g_spam_gif: "GIF spam", g_spam_saved: "Saved-text spam", g_spam_enemy: "Enemy spam", g_for: "Main-attacker forward — reply to media, it is copied X times (@username / message link too)",
       g_repeat: "🔂 Repeat", g_repeat_tag: "Tag repeat", g_repeat_enemy: "Enemy repeat",
       g_enemies: "👥 Enemies", g_setenemy: "Set enemy", g_unenemy: "Remove enemy", g_enemy_list: "Enemy list", g_enemy_on: "Turn enemy on", g_enemy_off: "Turn enemy off",
       g_texts: "📝 Texts", g_text_add: "Add text", g_text_list: "Text list", g_text_del: "Delete text",
@@ -1894,7 +1917,7 @@
       {t:t("g_owners"), items:[[".setowner",t("g_setowner")],[".delowner",t("g_delowner")],[".owners",t("g_owners_list")]]},
       {t:t("g_admins"), items:[[".setadmin",t("g_setadmin")],[".deladmin",t("g_deladmin")],[".admins",t("g_admins_list")],[".deladmins",t("g_deladmins")]]},
       {t:t("g_tokens"), items:[[".settoken TOKEN",t("g_settoken")],[".tokens",t("g_tokens_list")],[".testtokens",t("g_testtokens")],[".deltoken X",t("g_deltoken")]]},
-      {t:t("g_spam"), items:[[".spam X TEXT",t("g_spam_text")],[".spam X استیکر N",t("g_spam_sticker")],[".spam X گیف N",t("g_spam_gif")],[".spam X متن N",t("g_spam_saved")],[".spam enemy X TEXT",t("g_spam_enemy")]]},
+      {t:t("g_spam"), items:[[".spam X TEXT",t("g_spam_text")],[".spam X استیکر N",t("g_spam_sticker")],[".spam X گیف N",t("g_spam_gif")],[".spam X متن N",t("g_spam_saved")],[".spam enemy X TEXT",t("g_spam_enemy")],[".فور X",t("g_for")]]},
       {t:t("g_repeat"), items:[[".repeat X @username",t("g_repeat_tag")],[".repeat enemy X",t("g_repeat_enemy")]]},
       {t:t("g_enemies"), items:[[".setenemy",t("g_setenemy")],[".unenemy",t("g_unenemy")],[".enemy list",t("g_enemy_list")],[".enemy on",t("g_enemy_on")],[".enemy off",t("g_enemy_off")]]},
       {t:t("g_texts"), items:[[".text add TEXT",t("g_text_add")],[".text list",t("g_text_list")],[".text del X",t("g_text_del")]]},
@@ -1986,6 +2009,14 @@
   function api(action, extra){
     var body = {action: action, initData: initData, lang: LANG};
     if (extra) for (var k in extra) body[k] = extra[k];
+    if (optTargetUid && body.target_user_id === undefined &&
+        ["self_summary", "self_ping", "self_toggles", "self_toggle",
+         "self_reset", "self_options_get", "self_option_set",
+         "self_panel_action", "self_panel_result",
+         "self_session_copy", "self_session_file", "self_reset_all",
+         "self_logout"].indexOf(action) !== -1) {
+      body.target_user_id = optTargetUid;
+    }
     return fetch("api.php", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
@@ -2137,6 +2168,7 @@
   /* ---------- navigation ---------- */
   var currentSection = null;
   function showHome(){
+    optTargetUid = 0; detailReturn = null;
     currentSection = null;
     stopSelfLoginPoll();
     stopAnonPoll();
@@ -2148,6 +2180,7 @@
     window.scrollTo(0, 0);
   }
   function openSection(sec){
+    optTargetUid = 0; detailReturn = null;
     stopAnonPoll(); // Edit 55 — leaving the chat page stops its 5s poll
     currentSection = sec;
     var st = $("secTitle");
@@ -3053,7 +3086,11 @@
     buildAnonAccessBox(host);
   }
 
-  /* Edit 55 — چت ناشناس: same box structure as the اسپم box,
+  /* Edit 55/56 — چت ناشناس: same box structure as the اسپم box,
+     but Edit 56 moved it to the MAIN BOT (attacker) side:
+     groups/history/send are direct synchronous api actions
+     (anon_groups/anon_history/anon_send) served from the
+     webhook capture — the self never answers here.
      named چت ناشناس, but instead of «لینک چت رو انتخاب کن» it
      says انتخاب گروه and lists the groups in rows. Tapping a
      group opens the Telegram-look chat inside the same box:
@@ -3094,6 +3131,19 @@
     function p(n){ return (n < 10 ? "0" : "") + n; }
     return p(d.getHours()) + ":" + p(d.getMinutes());
   }
+  /* Edit 56 — direct main-bot anon call (no queue, no poll):
+     cb(err, data, text) like runQueuedAction's shape. */
+  function anonApi(action, payload, cb){
+    var body = {};
+    if (payload) for (var k in payload) body[k] = payload[k];
+    api(action, body).then(function(res){
+      if (!(res && res.ok)) {
+        cb((res && res.error) || t("err_generic"), null, "");
+        return;
+      }
+      cb(null, res.data || {}, res.text || "");
+    }).catch(function(){ cb(t("err_conn"), null, ""); });
+  }
   function buildAnonChat(host){
     stopAnonPoll();
     var box = manageBox(t("s_anon"));
@@ -3133,7 +3183,7 @@
     loading.textContent = "در حال گرفتن گروه‌ها…";
     body.appendChild(loading);
     var gen = anonGen;
-    runQueuedAction("anon_groups", {}, function(err, data){
+    anonApi("anon_groups", {}, function(err, data){
       if (gen !== anonGen) return;
       loading.remove();
       if (err) { anonError(body, err, function(){ renderAnonGroups(body); }); return; }
@@ -3161,7 +3211,8 @@
         nm.textContent = g.title || ("ID: " + g.id);
         var sub = document.createElement("div");
         sub.className = "lr-sub";
-        sub.textContent = (g.members != null ? faNum(g.members) + " عضو" : "");
+        sub.textContent = (g.members != null ? faNum(g.members) + " عضو" : "") +
+          (g.is_admin === false ? " • ربات اصلی ادمین نیست" : "");
         main.appendChild(nm); main.appendChild(sub);
         row.appendChild(main);
         var chev = document.createElement("span");
@@ -3193,7 +3244,8 @@
     hn.textContent = group.title || ("ID: " + group.id);
     var hs = document.createElement("div");
     hs.className = "anon-chat-sub";
-    hs.textContent = group.members != null ? faNum(group.members) + " عضو" : "";
+    hs.textContent = (group.members != null ? faNum(group.members) + " عضو" : "") +
+      (group.is_admin === false ? " • ربات اصلی ادمین نیست" : "");
     ht.appendChild(hn); ht.appendChild(hs);
     head.appendChild(ht);
     var back = document.createElement("button");
@@ -3326,6 +3378,18 @@
           (src.text || "");
         bubble.appendChild(q);
       }
+      if (m.media_kind) {
+        var mediaLbl = document.createElement("div");
+        mediaLbl.className = "anon-media";
+        mediaLbl.textContent = {
+          photo: "🖼 عکس", video: "🎬 ویدیو", animation: "🎞 گیف",
+          document: "📄 فایل", sticker: "🎭 استیکر", voice: "🎤 ویس",
+          audio: "🎵 آهنگ", video_note: "⭕ ویدیو مسیج",
+          poll: "📊 نظرسنجی", contact: "👤 مخاطب",
+          location: "📍 لوکیشن", dice: "🎲 تاس"
+        }[m.media_kind] || "📎 مدیا";
+        bubble.appendChild(mediaLbl);
+      }
       var txt = document.createElement("span");
       txt.className = "anon-text";
       txt.textContent = m.text || "";
@@ -3354,7 +3418,7 @@
     function loadHistory(afterId, isPoll){
       if (state.polling && isPoll) return;
       state.polling = true;
-      runQueuedAction("anon_history",
+      anonApi("anon_history",
         {group_id: group.id, after_id: afterId},
         function(err, data){
           state.polling = false;
@@ -3368,6 +3432,17 @@
           }
           loading.remove();
           var list = (data && data.messages) || [];
+          if (!isPoll && !list.length && data && data.empty_note &&
+              !msgs.querySelector(".anon-empty-note")) {
+            var note = document.createElement("div");
+            note.className = "list-empty anon-empty-note";
+            note.textContent = data.empty_note;
+            msgs.appendChild(note);
+          }
+          if (list.length) {
+            var oldNote = msgs.querySelector(".anon-empty-note");
+            if (oldNote) oldNote.remove();
+          }
           var stick = nearBottom();
           list.slice().sort(function(x, y){
             return Number(x.id || 0) - Number(y.id || 0);
@@ -3411,7 +3486,7 @@
         payload.target_id = Number(state.replyTo.sender_id || 0);
         payload.target_username = state.replyTo.sender_username || "";
       }
-      runQueuedAction("anon_send", payload, function(err, data, text2){
+      anonApi("anon_send", payload, function(err, data, text2){
         sendBtn.disabled = false;
         if (gen !== anonGen) return;
         if (err) { showErr(err); return; }
@@ -3697,7 +3772,8 @@
       hn.textContent = acc.first_name || uname || ("ID: " + acc.user_id);
       var hs = document.createElement("div");
       hs.className = "detail-sub";
-      hs.textContent = (uname ? uname + " • " : "") + "ID: " + acc.user_id;
+      hs.textContent = (uname ? uname + " • " : "") + "ID: " + acc.user_id +
+        " • " + (acc.online ? t("self_online") : t("self_offline"));
       ht.appendChild(hn); ht.appendChild(hs);
       head.appendChild(ht);
       box.appendChild(head);
@@ -3726,9 +3802,10 @@
         acc.spam_method === "helper" ? "اسپم با هلپر" : "اسپم با اکانت");
       detailRow(box, "مقصد چک لست سین",
         acc.lastseen_dest === "helper" ? "هلپر بات" : "سیو مسیج");
-      detailRow(box, "گوگل درایو", acc.gdrive && acc.gdrive.connected
-        ? ("متصل" + (acc.gdrive.email ? " • " + acc.gdrive.email : ""))
-        : "متصل نیست");
+      detailRow(box, "رنگ پنل", {
+        blue: "🔵 آبی", yellow: "🟡 زرد", purple: "🟣 بنفش",
+        red: "🔴 قرمز", white: "⚪️ سفید"
+      }[acc.panel_color || opts.panel_color || "purple"] || "🟣 بنفش");
       detailRow(box, "نقش", (acc.is_owner ? "مالک " : "") +
         (acc.is_admin ? "مدیر" : "") || "کاربر");
       detailRow(box, "دسترسی چت ناشناس", acc.anon_access ? "داره ✅" : "نداره");
@@ -3739,7 +3816,8 @@
       detailRow(box, "مدیرهای سلف", faNum(mg.count || 0) +
         ((mg.names && mg.names.length) ? " — " + mg.names.join("، ") : ""));
       detailRow(box, "تایم‌دارها",
-        faNum((sum.timed && sum.timed.count) || 0));
+        faNum((sum.timed && sum.timed.count) || 0) +
+        (acc.timed_latest ? " — " + acc.timed_latest : ""));
       detailRow(box, "پینگ", sum.ping && sum.ping.ms != null
         ? (faNum(sum.ping.ms) + " میلی‌ثانیه") : "—");
       var counts = opts.counts || {};
@@ -3756,21 +3834,157 @@
         ? ("روشن • @" + (opts.lastseen.username || "")) : "خاموش");
       detailRow(box, "فیلتر کلمه", (opts.word_filter && opts.word_filter.length)
         ? opts.word_filter.join("، ") : "—");
-      // EVERY toggle, shown exactly as کنترل تنظیمات shows them.
+      /* Edit 56 — FULL mirror of the page the user sees:
+         کنترل تنظیمات entry (the exact controls UI, driven
+         on THIS subscriber via target_user_id), دریافت سشن
+         (دانلود فایل سشن / کپی سشن), دیلیت اکانت, حذف کامل
+         اطلاعات, لاگ اوت, پینگ — all selectable, all routed
+         to this user's db/queue by the server. */
+      listHeading(box, t("self_controls_title"));
+      function detailBtn(id, label, cls, onClick){
+        var b = document.createElement("button");
+        b.className = cls || "opt-run";
+        b.id = id;
+        b.textContent = label;
+        b.addEventListener("click", onClick);
+        box.appendChild(b);
+        return b;
+      }
+      detailBtn("detailControlsBtn", t("self_controls_title"), "opt-run",
+        function(){
+          haptic("light");
+          openSubscriberControls(acc, a, listHost, detailHost, null);
+        });
+      var sessLbl = document.createElement("div");
+      sessLbl.className = "opt-sec-lbl";
+      sessLbl.textContent = t("self_session_title");
+      box.appendChild(sessLbl);
+      detailBtn("detailSessionFileBtn", t("self_session_file"), "opt-run",
+        function(){
+          api("self_session_file",
+            {target_user_id: acc.user_id}).then(function(r2){
+            if (r2 && r2.ok) {
+              toast(t("self_session_file_sent")); haptic("success");
+            } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+          }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+        });
+      detailBtn("detailSessionCopyBtn", t("self_session_copy"), "opt-run",
+        function(){
+          var btn = document.getElementById("detailSessionCopyBtn");
+          api("self_session_copy",
+            {target_user_id: acc.user_id}).then(function(r2){
+            if (!(r2 && r2.ok && r2.session_string)) {
+              toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+              return;
+            }
+            var sess = r2.session_string;
+            function done(){
+              sess = "";
+              if (btn) btn.textContent = t("self_session_copied");
+              toast("✅ " + t("self_session_copied"));
+              haptic("success");
+              setTimeout(function(){
+                if (btn) btn.textContent = t("self_session_copy");
+              }, 2200);
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(sess).then(done, function(){
+                fallbackCopy(sess); done();
+              });
+            } else { fallbackCopy(sess); done(); }
+          }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+        });
+      var sessWarn = document.createElement("p");
+      sessWarn.className = "session-warn";
+      sessWarn.textContent = t("self_session_warn");
+      box.appendChild(sessWarn);
+      detailBtn("detailPingBtn", "پینگ", "opt-run", function(){
+        api("self_ping", {target_user_id: acc.user_id}).then(function(){
+          toast("⏳ " + t("opt_doing"));
+          setTimeout(function(){
+            openSubscriberDetail(a, listHost, detailHost);
+          }, 1800);
+        }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+      });
+      detailBtn("detailDelAccountBtn", "دیلیت اکانت",
+        "opt-run opt-danger", function(){
+          haptic("light");
+          openSubscriberControls(acc, a, listHost, detailHost,
+            "delaccount");
+        });
+      detailBtn("detailWipeBtn", t("self_wipe"),
+        "opt-run opt-danger", function(){
+          confirmDelete(t("self_wipe_warn"), function(){
+            api("self_reset_all",
+              {target_user_id: acc.user_id}).then(function(r2){
+              if (r2 && r2.ok) {
+                toast("✅ " + t("self_wipe_done")); haptic("success");
+                openSubscriberDetail(a, listHost, detailHost);
+              } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+          });
+        });
+      detailBtn("detailLogoutBtn", t("self_logout"),
+        "opt-run opt-danger", function(){
+          confirmDelete(t("self_confirm_q"), function(){
+            api("self_logout",
+              {target_user_id: acc.user_id}).then(function(r2){
+              if (r2 && r2.ok) {
+                toast("✅ " + t("self_logged_out")); haptic("success");
+                openSubscriberDetail(a, listHost, detailHost);
+              } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+            }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+          });
+        });
+      // EVERY toggle, selectable exactly like کنترل تنظیمات.
       listHeading(box, "همه گزینه‌ها");
       var grid = document.createElement("div");
       grid.className = "perm-grid";
       grid.id = "detailToggles";
       var toggles = opts.toggles || {};
+      function paintChips(tg){
+        grid.querySelectorAll("[data-toggle-key]").forEach(function(chip){
+          var k = chip.getAttribute("data-toggle-key");
+          var on = !!tg[k];
+          chip.className = "perm-chip " + (on ? "on" : "off");
+          chip.textContent = DETAIL_TOGGLE_LABELS[k] + " " + (on ? "✓" : "✗");
+        });
+      }
       Object.keys(DETAIL_TOGGLE_LABELS).forEach(function(k){
-        var chip = document.createElement("span");
-        var on = !!toggles[k];
-        chip.className = "perm-chip " + (on ? "on" : "off");
+        var chip = document.createElement("button");
+        chip.type = "button";
         chip.setAttribute("data-toggle-key", k);
-        chip.textContent = DETAIL_TOGGLE_LABELS[k] + " " + (on ? "✓" : "✗");
+        chip.addEventListener("click", function(){
+          var on = !(toggles[k]);
+          chip.disabled = true;
+          api("self_option_set", {key: k, on: on,
+            target_user_id: acc.user_id}).then(function(r2){
+            chip.disabled = false;
+            if (r2 && r2.ok) {
+              toggles = r2.toggles || toggles;
+              paintChips(toggles);
+              haptic("light");
+            } else toast("❌ " + ((r2 && r2.error) || t("err_generic")), true);
+          }).catch(function(){
+            chip.disabled = false;
+            toast("❌ " + t("err_conn"), true);
+          });
+        });
         grid.appendChild(chip);
       });
+      paintChips(toggles);
       box.appendChild(grid);
+      // The exact command groups from the user's profile page.
+      listHeading(box, t("self_cmds_title"));
+      selfCmdGroups().forEach(function(g){
+        var gb = document.createElement("div");
+        gb.className = "self-cmd-group";
+        var gh = document.createElement("h3");
+        gh.textContent = g[0];
+        gb.appendChild(gh);
+        g[1].forEach(function(it){ gb.appendChild(cmdRow(it[0], it[1])); });
+        box.appendChild(gb);
+      });
       // Extend / reset / remove — same actions as the main page.
       listHeading(box, t("selfmaker_extend_btn"));
       var extDays = mkInput("7", true);
@@ -4267,6 +4481,7 @@
     if (os && myRole === "main_owner") openSection(os); else showHome();
   });
   function openSelfPage(){
+    optTargetUid = 0; detailReturn = null;
     selfLoginArmed = false;
     selfLoginBusy = false;
     selfLoginStep = "";
@@ -4290,6 +4505,23 @@
     var v = selfPhotoV ? "&v=" + selfPhotoV : "";
     return "photo.php?user=" + uid + v;
   }
+  /* Edit 34/56 — the self commands, grouped (same order as
+     COMMANDS_TEXT in selfbot/main.py). Shared by the user's
+     own profile page AND the main owner's subscriber detail
+     mirror, so both show exactly the same list. */
+  function selfCmdGroups(){
+    return [
+      [t("self_cmd_group_main"), [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]]],
+      [t("self_cmd_group_clock"), [["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ساعت بیو روشن", t("self_cmd_bio_clock_on")], ["ساعت بیو خاموش", t("self_cmd_bio_clock_off")], ["فونت ساعت بیو روشن", t("self_cmd_font_bio_clock_on")], ["فونت ساعت بیو خاموش", t("self_cmd_font_bio_clock_off")]]],
+      [t("self_cmd_group_recent"), [["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["ریسنت گروه روشن", t("self_cmd_recent_group")], ["ریسنت چنل روشن", t("self_cmd_recent_channel")], ["دانلود", t("self_cmd_download")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]]],
+      [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
+      [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
+      [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
+      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]],
+      // Edit 52 — the new commands, unnumbered like the guide.
+      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی اکانت", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")], ["دیلیت اکانت", t("self_cmd_delaccount")]]]
+    ];
+  }
   function renderSelfPage(){
     var u = selfUser();
     $("selfLogoutBtn").textContent = t("self_logout");
@@ -4312,21 +4544,7 @@
     $("selfCmdsTitle").textContent = t("self_cmds_title");
     var cmds = $("selfCmds");
     cmds.innerHTML = "";
-    // Edit 34: the self commands are grouped into separate boxes
-    // (not one long list) — same order as COMMANDS_TEXT in
-    // selfbot/main.py; new panel commands must be added here too.
-    var cmdGroups = [
-      [t("self_cmd_group_main"), [["پنل", t("self_cmd_panel")], ["راهنما", t("self_cmd_guide")], ["پینگ", t("self_cmd_ping")], ["نصب اتکرها", t("self_cmd_install")]]],
-      [t("self_cmd_group_clock"), [["ساعت روشن", t("self_cmd_clock_on")], ["ساعت خاموش", t("self_cmd_clock_off")], ["فونت ساعت روشن", t("self_cmd_font_clock_on")], ["فونت ساعت خاموش", t("self_cmd_font_clock_off")], ["ساعت بیو روشن", t("self_cmd_bio_clock_on")], ["ساعت بیو خاموش", t("self_cmd_bio_clock_off")], ["فونت ساعت بیو روشن", t("self_cmd_font_bio_clock_on")], ["فونت ساعت بیو خاموش", t("self_cmd_font_bio_clock_off")]]],
-      [t("self_cmd_group_recent"), [["ریسنت روشن", t("self_cmd_recent_on")], ["ریسنت خاموش", t("self_cmd_recent_off")], ["ریسنت گروه روشن", t("self_cmd_recent_group")], ["ریسنت چنل روشن", t("self_cmd_recent_channel")], ["دانلود", t("self_cmd_download")], ["دانلودر روشن", t("self_cmd_dl_on")], ["دانلودر خاموش", t("self_cmd_dl_off")]]],
-      [t("self_cmd_group_spam"), [["اسپم", t("self_cmd_spam")], ["اسپم سرعتی", t("self_cmd_spam_fast")]]],
-      [t("self_cmd_group_enemy"), [["تنظیم دشمن", t("self_cmd_enemy_set")], ["حذف دشمن", t("self_cmd_enemy_remove")], ["لیست دشمنان", t("self_cmd_enemy_list")], ["پاکسازی دشمنان", t("self_cmd_enemy_clear")]]],
-      [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
-      [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]],
-      // Edit 52 — the new commands, unnumbered like the guide.
-      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی اکانت", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")], ["گوگل درایو", t("self_cmd_gdrive")], ["دیلیت اکانت", t("self_cmd_delaccount")]]]
-    ];
-    cmdGroups.forEach(function(g){
+    selfCmdGroups().forEach(function(g){
       var gb = document.createElement("div");
       gb.className = "self-cmd-group";
       var h = document.createElement("h3");
@@ -4659,6 +4877,7 @@
         ["سکوت پیوی", "روی پیام طرف ریپلای کن"], ["بن پیوی", "روی پیام طرف ریپلای کن"]] },
     panel: { title: "پنل",
       desc: "این گزینه‌ها برای پنل عکسی هلپرن — چیزی که روی عکس پنل نشون داده میشه رو انتخاب کن. میخوای چه ارز هایی نمایش داده بشن؟",
+      custom: "panel_color", customFirst: true,
       toggles: [["panel_specs", "مشخصات"],
         ["cur_usd", "دلار"], ["cur_eur", "یورو"],
         ["cur_usdt", "تتر"], ["cur_coin", "سکه"],
@@ -4675,8 +4894,7 @@
         ["نمایش درحال بازی روشن", "نمایش درحال بازی"],
         ["نرخ ارز", "دلار، یورو، تتر، طلا و سکه"],
         ["چک لست سین", "چک لست سین @یوزرنیم"],
-        ["شمارش پیام روشن", "شمارش پیام این چت"],
-        ["گوگل درایو", "اتصال گوگل درایو برای بکاپ"]] },
+        ["شمارش پیام روشن", "شمارش پیام این چت"]] },
     proxy: { title: "پروکسی",
       desc: "پروکسی‌های جدید رو از چنل‌ها میاره و تست می‌کنه؛ فقط سالم‌ها نشون داده می‌شن.",
       actions: [["proxy", "گرفتن پروکسی"]],
@@ -4760,7 +4978,7 @@
         ["چت", "استایل پیام و فیلتر کلمه"],
         ["پیام بولد روشن", "پیام بولد"],
         ["فیلتر کلمه", "فیلتر کلمه پیوی"],
-        ["گوگل درایو", "اتصال گوگل درایو برای بکاپ"],
+        [".فور ۱۰", "دستور اتکر اصلی — روی مدیا ریپلای کن، همون پیام کپی می‌شه"],
         ["اسپم با اکانت", "اسپم با خود اکانت (پیش‌فرض)"],
         ["اسپم با هلپر", "اسپم با هلپر بات"],
         ["دیلیت اکانت", "حذف کامل اکانت تلگرام"]] }
@@ -4773,7 +4991,8 @@
     // Edit 54 — defaults: اسپم با اکانت, چک لست سین to سیو مسیج.
     spam_method: "account", lastseen_dest: "saved",
     group_cmds: { chat_id: 0, guards: {} },
-    gdrive: { connected: false, email: "" } };
+    // Edit 56 — رنگ پنل + last stable نرخ ارز result.
+    panel_color: "purple", currency_last: null };
   var optPage = null;       // null = the menu, else an OPT_PAGES key
   var optResultText = "";   // survives toggle re-renders of a page
   var optResultData = {};   // structured result (proxies/cleanup)
@@ -4792,7 +5011,7 @@
     if (res.spam_method) optState.spam_method = res.spam_method;
     if (res.lastseen_dest) optState.lastseen_dest = res.lastseen_dest;
     if (res.group_cmds) optState.group_cmds = res.group_cmds;
-    if (res.gdrive) optState.gdrive = res.gdrive;
+    if (res.panel_color) optState.panel_color = res.panel_color;
   }
   function refreshOptions(cb){
     api("self_options_get", {}).then(function(res){
@@ -4955,23 +5174,23 @@
     optShowResult();
     if (btn) btn.disabled = true;
     function finish(text, data){
+      // Edit 56 — نرخ ارز stable: format from data.prices with
+      // ONE consistent rounding/source and only replace the
+      // shown price when a value actually changed (no
+      // per-second jitter from timestamps/rounding noise).
+      if (action === "currency") {
+        var stable = stableCurrency(text, data || {});
+        text = stable.text;
+        data = stable.data;
+      }
       optResultText = text;
       optResultData = data || {};
       optShowResult();
       if (btn) btn.disabled = false;
       // State-bearing actions (counter/lastseen/word filter/pv
       // lists) re-sync the page from the server afterwards.
-      // Edit 54 — گوگل درایو connect returns data.auth_url (the
-      // OAuth consent link the self queued); open it externally.
-      if (data && data.auth_url) {
-        try {
-          if (tg && tg.openLink) tg.openLink(data.auth_url);
-          else window.open(data.auth_url, "_blank");
-        } catch (e) {}
-      }
       if (["counter", "lastseen", "word_filter", "pv_clear_muted",
-           "pv_clear_banned", "gdrive_connect", "gdrive_disconnect",
-           "gdrive_status"].indexOf(action) !== -1) {
+           "pv_clear_banned"].indexOf(action) !== -1) {
         refreshOptions(function(){
           if (optPage) renderOptPage(optPage);
         });
@@ -5011,7 +5230,8 @@
     optGameRounds = null;
     optDelStep = 0;
     $("selfControlsTitle").textContent = t("self_controls_title");
-    $("selfControlsHint").textContent = t("self_controls_hint");
+    $("selfControlsHint").textContent = t("self_controls_hint") +
+      (optTargetUid ? " — " + optTargetName : "");
     var foot = $("selfControlsFoot");
     if (foot) foot.style.display = "";
     var wipeConfirm = $("selfWipeConfirm");
@@ -5020,8 +5240,14 @@
     host.innerHTML = "";
     OPT_MENU.forEach(function(row){
       var visible = row.filter(function(it){
-        if (it[0] === "anonchat") return anonAccess;
-        if (it[0] === "speed") return myRole === "main_owner";
+        // Edit 56 mirror: a subscriber sees چت ناشناس only with
+        // a grant, and سرعت اتکر never (main-owner only).
+        if (it[0] === "anonchat") {
+          return optTargetUid ? optTargetAnon : anonAccess;
+        }
+        if (it[0] === "speed") {
+          return !optTargetUid && myRole === "main_owner";
+        }
         return true;
       });
       if (!visible.length) return;
@@ -5214,10 +5440,95 @@
     }
     host.appendChild(grid);
   }
+  /* Edit 56 — نرخ ارز, stable display. Contract with the self
+     side: panel_result_currency data.prices = {usd, eur, usdt,
+     coin, gold} (numbers, تومان) + data.source. The mini-app
+     formats every price the same way (nearest integer, comma
+     separators) and keeps showing the LAST price: a new result
+     whose rounded values are unchanged does not replace the
+     displayed text, so nothing jitters. Text-only results are
+     compared by their numbers for the same reason. */
+  function fmtPrice(n){
+    var v = Math.round(Number(n) || 0);
+    return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function stableCurrency(text, data){
+    var labels = [["usd", "دلار"], ["eur", "یورو"],
+      ["usdt", "تتر"], ["coin", "سکه"], ["gold", "طلا"]];
+    var prices = (data && data.prices) || null;
+    var sig = "", outText = text;
+    if (prices) {
+      var lines = [];
+      labels.forEach(function(it){
+        if (prices[it[0]] != null && Number(prices[it[0]]) > 0) {
+          lines.push(it[1] + ": " + fmtPrice(prices[it[0]]) + " تومان");
+          sig += it[0] + "=" + Math.round(Number(prices[it[0]])) + ";";
+        }
+      });
+      if (lines.length) {
+        outText = "💱 نرخ ارز\n" + lines.join("\n") +
+          (data.source ? "\nمنبع: " + data.source : "");
+      }
+    }
+    if (!sig) {
+      sig = String(text || "").replace(/[^0-9]/g, "");
+    }
+    var last = optState.currency_last;
+    if (last && sig && last.sig === sig) {
+      return { text: last.text, data: last.data };
+    }
+    if (sig) {
+      optState.currency_last = { sig: sig, text: outText, data: data };
+    }
+    return { text: outText, data: data };
+  }
+  /* Edit 56 — رنگ پنل (panel page, above مشخصات): display-only
+     «رنگ پنل» primary/blue glass, separator row exactly
+     ----------------, then five separate glass options.
+     Unselected = danger/red + ✗, selected = success/green.
+     Writes panel_color via self_option_set (server queues
+     mini_panel_color {color} for the self/helper compose). */
+  function renderPanelColor(host){
+    var lbl = document.createElement("button");
+    lbl.className = "opt-run opt-primary panel-color-label";
+    lbl.id = "panelColorLabel";
+    lbl.textContent = "رنگ پنل";
+    lbl.disabled = true;
+    host.appendChild(lbl);
+    var sep = document.createElement("div");
+    sep.className = "panel-color-sep";
+    sep.id = "panelColorSep";
+    sep.textContent = "----------------";
+    host.appendChild(sep);
+    var current = optState.panel_color || "purple";
+    [["blue", "🔵"], ["yellow", "🟡"], ["purple", "🟣"],
+     ["red", "🔴"], ["white", "⚪️"]].forEach(function(it){
+      var sel = current === it[0];
+      var b = document.createElement("button");
+      b.className = "panel-color-btn" + (sel ? " sel" : "");
+      b.setAttribute("data-panel-color", it[0]);
+      b.textContent = it[1] + (sel ? " ✓" : " ✗");
+      b.addEventListener("click", function(){
+        if (!sel) optSetChoice("panel_color", it[0]);
+        haptic("light");
+      });
+      host.appendChild(b);
+    });
+  }
   function renderOptCustom(host, page){
-    if (page.custom === "misc") {
+    if (page.custom === "panel_color") {
+      renderPanelColor(host);
+    } else if (page.custom === "misc") {
       optSep(host);
       host.appendChild(optActionButton(["currency", "نرخ ارز"], {}));
+      // Edit 56 — last stable price stays visible on the page.
+      if (optState.currency_last) {
+        var curLast = document.createElement("div");
+        curLast.className = "opt-result";
+        curLast.id = "currencyLast";
+        curLast.textContent = optState.currency_last.text;
+        host.appendChild(curLast);
+      }
       var watch = optState.lastseen || {};
       var lsInput = document.createElement("input");
       lsInput.className = "opt-input";
@@ -5264,32 +5575,6 @@
         function(){
           runPanelAction("counter", { on: !counter.on }, null);
         }));
-      // Edit 54 — گوگل درایو, directly under شمارش پیام: connect /
-      // status / disconnect. OAuth itself is server-side: connect
-      // queues mini_gdrive_connect and the result carries
-      // data.auth_url, which runPanelAction opens.
-      optSep(host);
-      var gdLbl = document.createElement("div");
-      gdLbl.className = "opt-sec-lbl";
-      gdLbl.textContent = "گوگل درایو";
-      host.appendChild(gdLbl);
-      var gd = optState.gdrive || {};
-      var gdStatus = document.createElement("div");
-      gdStatus.className = "opt-result";
-      gdStatus.id = "gdriveStatus";
-      gdStatus.textContent = gd.connected
-        ? ("متصل ✓" + (gd.email ? " — " + gd.email : ""))
-        : "متصل نیست";
-      host.appendChild(gdStatus);
-      if (!gd.connected) {
-        host.appendChild(optActionButton(
-          ["gdrive_connect", "اتصال گوگل درایو"], {}));
-      } else {
-        host.appendChild(optActionButton(
-          ["gdrive_disconnect", "قطع اتصال گوگل درایو"], {}));
-      }
-      host.appendChild(optActionButton(
-        ["gdrive_status", "بررسی وضعیت گوگل درایو"], {}));
     } else if (page.custom === "spam_method") {
       // Edit 54 — انتخاب روش اسپم: active success + ✓, inactive
       // danger; default اسپم با اکانت.
@@ -5514,6 +5799,8 @@
     if (foot) foot.style.display = "none";
     var host = $("selfControlsBoxes");
     host.innerHTML = "";
+    // Edit 56: customFirst really is first (رنگ پنل above مشخصات).
+    if (page.custom && page.customFirst) renderOptCustom(host, page);
     (page.toggles || []).forEach(function(it){
       host.appendChild(optToggleBox(it[0], it[1]));
     });
@@ -5530,7 +5817,6 @@
           function(){ runPanelAction(it[0], {}, null); }));
       });
     }
-    if (page.custom && page.customFirst) renderOptCustom(host, page);
     var inputs = {};
     var inputSpecs = page.inputs || (page.input ? [page.input] : []);
     inputSpecs.forEach(function(spec){
@@ -5593,7 +5879,7 @@
   }
   function openSelfControls(){
     closeDrawer();
-    ["view-home", "view-page", "view-self", "view-self-login"].forEach(function(id){
+    ["view-home", "view-page", "view-section", "view-self", "view-self-login"].forEach(function(id){
       var el = $(id); if (el) el.style.display = "none";
     });
     var v = $("view-self-controls");
@@ -5614,6 +5900,40 @@
       if (optPage) renderOptPage(optPage);
     });
     window.scrollTo(0, 0);
+  }
+  /* Edit 56 — open the EXACT کنترل تنظیمات UI on a subscriber:
+     optTargetUid makes api() inject target_user_id, so every
+     toggle/action/session/reset/wipe/delete in this view
+     routes to their account. State resets first so the owner's
+     own toggles never flash as the subscriber's. */
+  function openSubscriberControls(acc, a, listHost, detailHost, page){
+    optTargetUid = acc.user_id;
+    optTargetName = acc.first_name ||
+      (acc.username ? "@" + acc.username : ("ID: " + acc.user_id));
+    optTargetAnon = !!acc.anon_access;
+    detailReturn = {a: a, listHost: listHost, detailHost: detailHost};
+    optState = { toggles: {}, counts: { pv_muted: 0, pv_banned: 0 },
+      fonts: { clock: [], bio: [] },
+      lastseen: { on: false, username: "", name: "" },
+      counter: { on: false, count: 0, chat_id: 0 },
+      word_filter: [], spam_method: "account",
+      lastseen_dest: "saved", group_cmds: { chat_id: 0, guards: {} },
+      panel_color: acc.panel_color || "purple",
+      currency_last: optState.currency_last || null };
+    openSelfControls();
+    if (page) renderOptPage(page);
+  }
+  function closeSubscriberControls(){
+    optTargetUid = 0;
+    optTargetName = "";
+    optTargetAnon = false;
+    optPage = null;
+    var r = detailReturn;
+    detailReturn = null;
+    $("view-self-controls").style.display = "none";
+    $("view-section").style.display = "";
+    window.scrollTo(0, 0);
+    if (r) openSubscriberDetail(r.a, r.listHost, r.detailHost);
   }
 
   // Edit 33 — logout asks first: "مطمئنی سلف لاگ اوت بزنه؟" with
@@ -5671,6 +5991,7 @@
   // back from the menu returns to the self page.
   $("selfControlsBackBtn").addEventListener("click", function(){
     if (optPage) { renderOptMenu(); window.scrollTo(0, 0); }
+    else if (optTargetUid) closeSubscriberControls();
     else openSelfPage();
   });
   // Edit 37 — ریست سلف: a confirm first (بله green / خیر red,
@@ -5692,7 +6013,7 @@
       if (res && res.ok) {
         optApply(res);
         refreshOptions(function(){ renderOptMenu(); });
-        renderSelfBoxes();
+        if (!optTargetUid) renderSelfBoxes();
         toast("✅ " + t("self_reset_done")); haptic("success");
       } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
     }).catch(function(){ toast("❌ " + t("err_conn"), true); });
@@ -5762,14 +6083,21 @@
     $("selfWipeConfirm").style.display = "none";
     api("self_reset_all", {}).then(function(res){
       if (res && res.ok) {
+        optState = { toggles: {}, counts: { pv_muted: 0, pv_banned: 0 },
+          fonts: { clock: [], bio: [] },
+          lastseen: { on: false, username: "", name: "" },
+          counter: { on: false, count: 0, chat_id: 0 },
+          word_filter: [], spam_method: "account",
+          lastseen_dest: "saved",
+          group_cmds: { chat_id: 0, guards: {} },
+          panel_color: "purple", currency_last: null };
+        optPage = null;
+        toast("✅ " + t("self_wipe_done")); haptic("success");
+        if (optTargetUid) { closeSubscriberControls(); return; }
         selfActive = false;
         selfLoginArmed = false;
         selfLoginStep = "";
         stopSelfLoginPoll();
-        optState = { toggles: {}, counts: { pv_muted: 0, pv_banned: 0 },
-          fonts: { clock: [], bio: [] } };
-        optPage = null;
-        toast("✅ " + t("self_wipe_done")); haptic("success");
         openSelfLogin();
       } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
     }).catch(function(){ toast("❌ " + t("err_conn"), true); });
