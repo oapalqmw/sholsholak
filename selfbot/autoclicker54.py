@@ -356,8 +356,26 @@ def _attr(obj, *names):
 
 
 def message_text(msg):
-    return str(_attr(msg, "text", "message", "caption",
-                     "raw_text") or "")
+    """RAW message text — the text entity offsets index into.
+
+    Edit 58 root cause: Telethon's ``Message.text`` is the
+    MARKDOWN-formatted rendering («[480p](https://t.me/...)»)
+    whenever a client with a parse mode patched the message,
+    while entity offset/length index the raw text.  Slicing
+    the markdown at raw offsets garbled every quality label
+    («0169» buttons), dropped most episodes, and made the
+    TeenMovix labeled links unrecognizable so the VPN ad link
+    got followed.  ``raw_text`` / ``message`` / ``caption``
+    are the raw text; ``text`` is only a fallback for Bot-API
+    dicts and test doubles where it IS the raw text."""
+    for name in ("raw_text", "message", "caption", "text"):
+        if isinstance(msg, dict):
+            value = msg.get(name)
+        else:
+            value = getattr(msg, name, None)
+        if isinstance(value, str) and value:
+            return value
+    return ""
 
 
 def _msg_id(msg):
@@ -452,10 +470,43 @@ def message_links(msg):
     return urls
 
 
+def _is_ad_anchor(label):
+    """True when a text-link/button anchor is an ad, guide or
+    signature link («خرید VPN پرسرعت با قیمت عالی (کلیک کنید)»,
+    «کانال راهنما», @TeenMovix) — Edit 58: such links are
+    NEVER followed, in any path incl. recovery."""
+    text = " ".join(str(label or "").split()).lower()
+    if not text:
+        return False
+    return any(word in text for word in _NEVER_UPLOADER_WORDS)
+
+
 def extract_bot_links(msg):
-    """[(bot, start_param, url)] for bot links in a message."""
+    """[(bot, start_param, url)] for bot links in a message.
+
+    Edit 58: a bot link whose only anchor(s) are ad/guide/
+    signature text-links or buttons is excluded — the
+    TeenMovix VPN ad must never be followed just because the
+    post also contains «دانلود» context.  Bare URLs typed in
+    the raw text (no anchor) still count."""
+    ad_urls = set()
+    ok_urls = set()
+    for _start, _stop, label, url in _entity_links(msg):
+        if _is_ad_anchor(label):
+            ad_urls.add(url)
+        else:
+            ok_urls.add(url)
+    for text, url, _data in message_buttons(msg):
+        if not url:
+            continue
+        if _is_ad_anchor(text):
+            ad_urls.add(url)
+        else:
+            ok_urls.add(url)
     out = []
     for url in message_links(msg):
+        if url in ad_urls and url not in ok_urls:
+            continue
         bot, param = parse_bot_link(url)
         if bot and (bot, param) not in [(b, p) for b, p, _ in out]:
             out.append((bot, param, url))
@@ -718,7 +769,8 @@ _DOWNLOAD_LABEL_WORDS = (
 # Promo / guide / channel / external-info labels are never
 # uploader links, even when they sit next to real ones.
 _NEVER_UPLOADER_WORDS = (
-    "vpn", "فیلترشکن", "خرید", "تبلیغ", "اشتراک ویژه",
+    "vpn", "فیلترشکن", "خرید", "قیمت", "کلیک کنید", "فروش",
+    "تبلیغ", "اشتراک ویژه", "اشتراک",
     "کانال راهنما", "راهنما", "عضویت", "عضو شو", "جوین",
     "join channel", "anilist", "myanimelist", "imdb",
     "اطلاعات بیشتر",
@@ -919,7 +971,8 @@ _STRONG_CONFIRM_WORDS = (
 )
 # Promo/ad buttons and channel-join buttons are never delivery.
 _NEVER_DELIVERY = (
-    "تبلیغ", "اشتراک ویژه", "خرید", "vpn", "فیلترشکن", "عضویت در",
+    "تبلیغ", "اشتراک ویژه", "خرید", "قیمت", "کلیک کنید", "فروش",
+    "vpn", "فیلترشکن", "عضویت در",
     "عضو شو", "جوین شو", "join channel", "لغو", "بازگشت",
     "cancel", "back",
 )

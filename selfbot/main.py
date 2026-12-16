@@ -13457,7 +13457,13 @@ class SelfBot:
                 if len(uploader) == 1:
                     link = uploader[0]["url"]
                 if not link:
-                    link = _extract_bot_link(target)
+                    # Edit 58 — ad/guide/signature anchors are
+                    # excluded here; _extract_bot_link took the
+                    # first bot link blindly (the TeenMovix VPN
+                    # ad).  extract_bot_links is anchor-aware.
+                    found = autoclicker54.extract_bot_links(
+                        target)
+                    link = found[0][2] if found else ""
                 sender = getattr(target, "sender_id", None)
                 if not link and sender:
                     user = await self.client.get_entity(int(sender))
@@ -13471,7 +13477,9 @@ class SelfBot:
             except Exception as e:
                 log("autoclicker target read failed:", e)
         if not link and not has_box:
-            link = _extract_bot_link(event.message)
+            found = autoclicker54.extract_bot_links(
+                event.message)
+            link = found[0][2] if found else ""
         bot_username, _start = _parse_bot_link(link)
         if not bot_username and not has_box:
             await self._notify(
