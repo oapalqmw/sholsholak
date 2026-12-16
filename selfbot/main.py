@@ -271,7 +271,11 @@ CACHE_MAX_AGE = 7 * 24 * 3600
 # Edit 38 — the per-file arrival cap is 500 MB now (it was 50 MB:
 # a 400 MB video was skipped at arrival, so on deletion there was
 # no file to send — a deleted message cannot be fetched afterwards).
-MEDIA_MAX_BYTES = 500 * 1024 * 1024
+# Edit 60 — a 500 MB per-file recent cap on a 500 MB volume was the
+# outage: one big arrival download filled the disk (webhook 500
+# «database or disk is full»). Recent media is now capped well
+# under the volume and checked against ACTUAL free space first.
+MEDIA_MAX_BYTES = 100 * 1024 * 1024
 # Edit 38 — the cache dir shares the Railway volume with the DB and
 # the dl/ files. Edit 52 — the volume is only 500 MB TOTAL (verified
 # on the dashboard: 301 MB used, Errno 28 still firing), so every cap
@@ -303,7 +307,12 @@ DL_RETENTION_OWNER_SECONDS = 24 * 3600
 DL_MAX_BYTES = 150 * 1024 * 1024
 CACHE_GLOBAL_MAX_BYTES = 120 * 1024 * 1024
 STORAGE_RESERVE_BYTES = 40 * 1024 * 1024
-TEMP_MAX_AGE_SECONDS = 24 * 3600
+TEMP_MAX_AGE_SECONDS = 3600
+# Edit 60 — emergency headroom: cleanup evicts oldest dl/cache
+# until at least this much of the volume is free again, so DB
+# writes (webhook dedupe, state, sessions) never hit a full disk.
+EMERGENCY_MIN_FREE_BYTES = 100 * 1024 * 1024
+EMERGENCY_FREE_TARGET_BYTES = 160 * 1024 * 1024
 # Edit 38 — a restart keeps the stored uptime start when the last
 # heartbeat was this recent (a deploy restart is ~1-2 min).
 UPTIME_RESTART_WINDOW = 600
@@ -1433,8 +1442,8 @@ def prune_cache(path=None, max_bytes=None, max_rows=None, now=None):
 # storage() is the self-heal: expired dl files, dl total cap, stale
 # temp files, and a GLOBAL cap across all cache dirs, oldest first.
 _TEMP_PREFIXES = (
-    "panel_profile_", "panel_home_", "panel_spam_", "panel_media_",
-    "id_", "vn_", "dl_", "upd_", "stk_", "gif_",
+    "panel_", "id_", "vn_", "dl_", "upd_", "stk_", "gif_",
+    "ac_", "save_",
 )
 
 
@@ -1491,7 +1500,7 @@ def _evict_oldest(entries, bytes_to_free, base_dir=None,
 
 
 def cleanup_storage(base_dir=None, now=None, dl_max_bytes=None,
-                    cache_max_bytes=None):
+                    cache_max_bytes=None, free_override=None):
     """Edit 51 — startup + periodic whole-volume cleanup (the
     self-heal for a full /data): expired dl/ files and the dl/
     total cap (prune_dl_dir), stale temp downloads in every cache
@@ -1537,6 +1546,44 @@ def cleanup_storage(base_dir=None, now=None, dl_max_bytes=None,
         # Re-count cheaply: files that vanished from the entry list.
         stats["cache_files"] = sum(
             1 for _m, path, _s in entries if not os.path.exists(path))
+    # Edit 60 — emergency headroom pass. Caps alone (dl 150 +
+    # cache 120) do not guarantee free space once DBs/temp/in-
+    # flight downloads are counted, and a single oversized
+    # download used to fill the volume between hourly cleanups.
+    # If free space is under the floor, evict oldest dl/ links
+    # then oldest cache files (protecting the last 5 minutes —
+    # an in-flight download) until the target is reached. Only
+    # dl/ + selfbot_cache* files are ever touched: DBs, sessions
+    # and helper state live outside those dirs and are safe.
+    try:
+        if free_override is not None:
+            # Tests simulate free space BEFORE this cleanup ran.
+            free = int(free_override) + stats["dl_bytes"] \
+                + stats["cache_bytes"] + stats["temp_bytes"]
+        else:
+            free = shutil.disk_usage(base).free
+    except OSError:
+        free = None
+    if free is not None and free < EMERGENCY_MIN_FREE_BYTES:
+        need = EMERGENCY_FREE_TARGET_BYTES - free
+        freed = _evict_oldest(
+            _dir_entries(os.path.join(base, "dl")), need)
+        stats["dl_bytes"] += freed
+        need -= freed
+        if need > 0:
+            cache_entries = []
+            for cache_dir in _cache_dirs(base):
+                cache_entries.extend(_dir_entries(cache_dir))
+            freed = _evict_oldest(
+                cache_entries, need, base_dir=base,
+                protect_newer_than=now - 300)
+            stats["cache_bytes"] += freed
+            need -= freed
+        stats["emergency_freed"] = (
+            EMERGENCY_FREE_TARGET_BYTES - free - max(0, need))
+        log("storage cleanup EMERGENCY: free was %.1f MB, "
+            "freed %.1f MB" % (free / 1048576.0,
+                               stats["emergency_freed"] / 1048576.0))
     if any(stats.values()):
         log("storage cleanup:", stats)
     return stats
@@ -5959,12 +6006,26 @@ class _AutoclickerTransport:
             return True
         except Exception as e:
             log("autoclicker forward-to-saved failed:", e)
+        path = ""
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
             path = os.path.join(
                 CACHE_DIR, "ac_%d_%d" % (
                     int(time.time() * 1000),
                     int(getattr(msg, "id", 0) or 0)))
+            # Edit 60 — a multi-episode run must not fill the
+            # volume: free room (oldest dl/cache) before each
+            # download; refuse cleanly if it cannot fit.
+            fsize = 0
+            try:
+                fsize = int(getattr(getattr(msg, "file", None),
+                                    "size", 0) or 0)
+            except Exception:
+                pass
+            if fsize and not ensure_storage_space(fsize):
+                log("autoclicker save skipped: no room for "
+                    "%d bytes" % fsize)
+                return False
             got = await msg.download_media(file=path)
             if not got or not os.path.exists(path) \
                     or os.path.getsize(path) == 0:
@@ -5982,6 +6043,12 @@ class _AutoclickerTransport:
                     pass
         except Exception as e:
             log("autoclicker save failed:", e)
+            # Edit 60 — never leave a partial episode file behind.
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             return False
 
     async def view_react(self, msg):
@@ -10442,7 +10509,13 @@ class SelfBot:
                 log("recent: skipping a %s-byte file (over the 500 MB arrival cap)"
                     % size)
             elif cache_dir_size() >= CACHE_MAX_BYTES:
-                log("recent: cache dir is over the 2 GB cap — not downloading")
+                log("recent: cache dir is over its cap — not downloading")
+            elif size and not ensure_storage_space(size):
+                # Edit 60 — never start an arrival download that
+                # cannot fit with reserve headroom (disk-full
+                # outage); cleanup inside may free room first.
+                log("recent: skipping a %s-byte file (no room "
+                    "with reserve)" % size)
             else:
                 task = asyncio.create_task(
                     self._recent_download_task(chat_id, msg.id, msg))
@@ -14947,8 +15020,8 @@ class SelfBot:
                 await self.maybe_measure_ping()
             except Exception as e:
                 log("ping measure failed:", e)
-            if now - last_prune >= 3600:
-                # Edit 51 — hourly whole-volume cleanup from the
+            if now - last_prune >= 600:
+                # Edit 60 — 10-minute whole-volume cleanup from the
                 # owner process; subscribers prune their own cache.
                 try:
                     if self.is_owner:
