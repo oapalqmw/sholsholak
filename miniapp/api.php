@@ -59,6 +59,10 @@ function trApi($s)
     static $exact = [
         "احراز هویت ناموفق — مینی اپ رو از داخل تلگرام باز کن." => "Authentication failed — open the mini app from Telegram.",
         "دسترسی نداری." => "No access.",
+        "سشن فعالی پیدا نشد — اول وارد سلف شو." => "No active session found — log into the self first.",
+        "ارسال فایل سشن ناموفق بود — دوباره تلاش کن." => "Could not send the session file — try again.",
+        "اول پنل رو توی یه گروه باز کن." => "Open the panel in a group first.",
+        "تایید حذف کامل نشده." => "Account deletion was not confirmed.",
         "سشن درست نیست — سشن تلتون (StringSession) رو کامل پیست کن." => "That session is not valid — paste the full Telethon StringSession.",
         "فقط مالک‌ها." => "Owners only.",
         "فقط مالک اصلی." => "Main owner only.",
@@ -270,6 +274,110 @@ $isAdm = isAdmin($uid);
 // then START does nothing while TEST still works).
 runScheduledSpam();
 ensureCronLoop();
+
+/* ---- Edit 54 helpers (mini-app mirror of the new options) ----
+   State contracts (selfbot_state in the caller's OWN self db):
+     spam_method    "account" (default) | "helper"
+     lastseen_dest  "saved"   (default) | "helper"
+     gdrive_connected "1"/"0", gdrive_email — written by the
+       server-side OAuth flow; api.php only reads them.
+     group_guards   existing per-group JSON (Edit 53); the group
+       shown is helper_panel_state.panel_chat_id for this user.
+   Queued mini_* actions (helper_actions, payload carries _nonce,
+   result read from panel_result_<action> like every mini_*):
+     mini_gdrive_connect / mini_gdrive_disconnect /
+     mini_gdrive_status / mini_delete_account
+     mini_spam_method {method} / mini_lastseen_dest {dest}
+       (apply notifications; the state key is the source of truth)
+*/
+function apiSelfStateSet($key, $value)
+{
+    try {
+        selfDb()->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            ->execute([$key, (string)$value]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function apiQueueMini($panelAction, $payload)
+{
+    try {
+        $nonce = bin2hex(random_bytes(8));
+    } catch (Exception $e) {
+        $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
+    }
+    $payload = is_array($payload) ? $payload : [];
+    $payload["_nonce"] = $nonce;
+    if (!selfQueueHelperAction("mini_" . $panelAction, $payload)) {
+        return false;
+    }
+    return $nonce;
+}
+function apiGroupCmdsState($uid)
+{
+    $chatId = 0;
+    try {
+        $stmt = selfDb()->prepare("SELECT panel_chat_id FROM helper_panel_state WHERE user_id = ?");
+        $stmt->execute([(int)$uid]);
+        $chatId = (int)($stmt->fetchColumn() ?: 0);
+    } catch (Exception $e) {
+    }
+    $guards = [];
+    foreach (["guard_link", "guard_forward", "guard_media",
+              "guard_sticker", "guard_welcome"] as $k) {
+        $guards[$k] = false;
+    }
+    if ($chatId < 0) {
+        $state = selfStateMap();
+        $all = json_decode($state["group_guards"] ?? "", true);
+        $row = is_array($all) ? ($all[(string)$chatId] ?? []) : [];
+        foreach (array_keys($guards) as $k) {
+            $guards[$k] = !empty($row[$k]);
+        }
+    }
+    return ["chat_id" => $chatId < 0 ? $chatId : 0, "guards" => $guards];
+}
+function apiSelfOptionsPayload($uid)
+{
+    $opts = selfOptionsGet();
+    $state = selfStateMap();
+    $spamMethod = ($state["spam_method"] ?? "") === "helper"
+        ? "helper" : "account";
+    $lastseenDest = ($state["lastseen_dest"] ?? "") === "helper"
+        ? "helper" : "saved";
+    return [
+        "ok" => true,
+        "toggles" => $opts["toggles"],
+        "counts" => $opts["counts"],
+        "fonts" => $opts["fonts"],
+        "lastseen" => $opts["lastseen"],
+        "counter" => $opts["counter"],
+        "word_filter" => $opts["word_filter"],
+        "spam_method" => $spamMethod,
+        "lastseen_dest" => $lastseenDest,
+        "group_cmds" => apiGroupCmdsState($uid),
+        "gdrive" => [
+            "connected" => (($state["gdrive_connected"] ?? "0") === "1"),
+            "email" => (string)($state["gdrive_email"] ?? ""),
+        ],
+    ];
+}
+/* Edit 54 — دریافت سشن: the caller's OWN Telethon StringSession
+   from their own self db (main db for Ali, selfbot_<uid>.db for
+   a subscriber). Never logged, never put in an error, and the
+   copy response is no-store. */
+function apiOwnSession($uid)
+{
+    try {
+        $stmt = selfDb()->prepare("SELECT session_string FROM self_accounts WHERE user_id = ?");
+        $stmt->execute([(int)$uid]);
+        $sess = $stmt->fetchColumn();
+        return is_string($sess) ? trim($sess) : "";
+    } catch (Exception $e) {
+        return "";
+    }
+}
 
 switch ($action) {
 
@@ -807,31 +915,87 @@ switch ($action) {
         // out — the session and the subscription stay.
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         selfReset();
-        $opts = selfOptionsGet();
-        apiOut(["ok" => true, "toggles" => $opts["toggles"],
-            "counts" => $opts["counts"], "fonts" => $opts["fonts"],
-            "lastseen" => $opts["lastseen"],
-            "counter" => $opts["counter"],
-            "word_filter" => $opts["word_filter"]]);
+        apiOut(apiSelfOptionsPayload($uid));
 
     case "self_options_get":
         // Edit 52 — کنترل تنظیمات mirrors the helper options.
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
-        $opts = selfOptionsGet();
-        apiOut(["ok" => true, "toggles" => $opts["toggles"], "counts" => $opts["counts"], "fonts" => $opts["fonts"], "lastseen" => $opts["lastseen"], "counter" => $opts["counter"], "word_filter" => $opts["word_filter"]]);
+        apiOut(apiSelfOptionsPayload($uid));
 
     case "self_option_set":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $key = (string)($input["key"] ?? "");
         $on = !empty($input["on"]);
+        // Edit 54 — two-way choices + per-group guard status.
+        if ($key === "spam_method" || $key === "lastseen_dest") {
+            $value = (string)($input["value"] ?? "");
+            $allowed = $key === "spam_method"
+                ? ["account", "helper"] : ["saved", "helper"];
+            if (!in_array($value, $allowed, true)) {
+                apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
+            }
+            if (!apiSelfStateSet($key, $value)) {
+                apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+            }
+            apiQueueMini($key, $key === "spam_method"
+                ? ["method" => $value] : ["dest" => $value]);
+            apiOut(apiSelfOptionsPayload($uid));
+        }
+        if (in_array($key, ["guard_link", "guard_forward",
+                "guard_media", "guard_sticker", "guard_welcome"], true)) {
+            $gc = apiGroupCmdsState($uid);
+            if (!$gc["chat_id"]) {
+                apiOut(["ok" => false, "error" => "اول پنل رو توی یه گروه باز کن."], 400);
+            }
+            $state = selfStateMap();
+            $all = json_decode($state["group_guards"] ?? "", true);
+            if (!is_array($all)) $all = [];
+            $row = $all[(string)$gc["chat_id"]] ?? [];
+            if (!is_array($row)) $row = [];
+            $row[$key] = $on;
+            // Keep the row shape group_guards_save() writes: drop
+            // an all-off row with no filter words.
+            $anyOn = false;
+            foreach (["guard_link", "guard_forward", "guard_media",
+                      "guard_sticker", "guard_welcome"] as $gk) {
+                if (!empty($row[$gk])) $anyOn = true;
+            }
+            if ($anyOn || !empty($row["words"])) {
+                $all[(string)$gc["chat_id"]] = $row;
+            } else {
+                unset($all[(string)$gc["chat_id"]]);
+            }
+            if (!apiSelfStateSet("group_guards",
+                    json_encode($all, JSON_UNESCAPED_UNICODE))) {
+                apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+            }
+            apiOut(apiSelfOptionsPayload($uid));
+        }
         if (!selfOptionSet($key, $on)) apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
-        $opts = selfOptionsGet();
-        apiOut(["ok" => true, "toggles" => $opts["toggles"], "counts" => $opts["counts"], "fonts" => $opts["fonts"], "lastseen" => $opts["lastseen"], "counter" => $opts["counter"], "word_filter" => $opts["word_filter"]]);
+        apiOut(apiSelfOptionsPayload($uid));
 
     case "self_panel_action":
         if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
         $panelAction = (string)($input["panel_action"] ?? "");
         $payload = $input["payload"] ?? [];
+        // Edit 54 — new mini_* actions queue here (selfPanelAction
+        // in functions.php has the Edit 52/53 map). Same contract:
+        // helper_actions row mini_<action> + _nonce, result in
+        // panel_result_<action> for self_panel_result polling.
+        if (in_array($panelAction, ["gdrive_connect",
+                "gdrive_disconnect", "gdrive_status",
+                "delete_account"], true)) {
+            $pl = is_array($payload) ? $payload : [];
+            if ($panelAction === "delete_account"
+                    && empty($pl["confirmed"])) {
+                apiOut(["ok" => false, "error" => "تایید حذف کامل نشده."], 400);
+            }
+            $nonce54 = apiQueueMini($panelAction, $pl);
+            if (!$nonce54) {
+                apiOut(["ok" => false, "error" => "اکشن نامعتبر."], 400);
+            }
+            apiOut(["ok" => true, "queued" => true, "nonce" => $nonce54]);
+        }
         $nonce = selfPanelAction($panelAction, is_array($payload) ? $payload : []);
         if (!$nonce) {
             apiOut(["ok" => false, "error" => "اکشن نامعتبر."], 400);
@@ -843,6 +1007,38 @@ switch ($action) {
         $panelAction = (string)($input["panel_action"] ?? "");
         $r = selfPanelResult($panelAction, (string)($input["nonce"] ?? ""));
         apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
+
+    case "self_session_copy":
+        // Edit 54 — کپی سشن: own account only (same gate as every
+        // self option), no-store, never logged / never in errors.
+        header("Cache-Control: no-store, no-cache, must-revalidate");
+        header("Pragma: no-cache");
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $sess54 = apiOwnSession($uid);
+        if ($sess54 === "") apiOut(["ok" => false, "error" => "سشن فعالی پیدا نشد — اول وارد سلف شو."], 400);
+        apiOut(["ok" => true, "session_string" => $sess54]);
+
+    case "self_session_file":
+        // Edit 54 — دانلود فایل سشن: the MAIN bot sends the session
+        // file to the user's own private chat (botSendDocument,
+        // same helper as export_texts / full backup). Temp file
+        // is 0600, sent once, always deleted; the session never
+        // appears in the response, caption, or any log line here.
+        header("Cache-Control: no-store, no-cache, must-revalidate");
+        header("Pragma: no-cache");
+        if (!selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        $sess54 = apiOwnSession($uid);
+        if ($sess54 === "") apiOut(["ok" => false, "error" => "سشن فعالی پیدا نشد — اول وارد سلف شو."], 400);
+        $tmp54 = tempnam(sys_get_temp_dir(), "teror_session_");
+        if ($tmp54 === false) apiOut(["ok" => false, "error" => "ارسال فایل سشن ناموفق بود — دوباره تلاش کن."]);
+        @chmod($tmp54, 0600);
+        file_put_contents($tmp54, $sess54 . "\n");
+        $sess54 = "";
+        $sent54 = botSendDocument($uid, $tmp54, "session.txt",
+            "🔐 فایل سشن سلف — مثل رمز عبور اکانتته؛ به هیچ‌کس نده و هیچ‌جا نفرستش.");
+        @unlink($tmp54);
+        if (empty($sent54["ok"])) apiOut(["ok" => false, "error" => "ارسال فایل سشن ناموفق بود — دوباره تلاش کن."]);
+        apiOut(["ok" => true]);
 
     case "self_reset_all":
         // Edit 52 — «حذف کامل اطلاعات»: everything wiped incl.

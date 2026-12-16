@@ -680,8 +680,6 @@
   .opt-sep{text-align:center;color:var(--muted);font-weight:800;letter-spacing:2px;margin:10px 0}
   .opt-danger{background:linear-gradient(135deg,#b91c1c,#ef4444);box-shadow:0 6px 22px rgba(239,68,68,.45)}
   .opt-green{background:linear-gradient(135deg,#15803d,#22c55e);box-shadow:0 6px 22px rgba(34,197,94,.40)}
-  .opt-primary{background:linear-gradient(135deg,#1d4ed8,#3b82f6);box-shadow:0 6px 22px rgba(59,130,246,.45)}
-  .opt-blue{background:linear-gradient(135deg,#1d4ed8,#3b82f6);box-shadow:0 6px 22px rgba(59,130,246,.45)}
   .proxy-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin:4px 0 12px}
   .proxy-link{
     text-align:center;padding:10px 2px;border-radius:11px;font-size:13px;font-weight:800;
@@ -704,9 +702,34 @@
   .game-round{
     flex:1 1 16%;min-width:52px;padding:13px 4px;border-radius:12px;cursor:pointer;
     font-family:inherit;font-size:15px;font-weight:800;color:#fff;
-    border:1.5px solid rgba(59,130,246,.85);
-    background:linear-gradient(135deg,#1d4ed8,#3b82f6);
-    box-shadow:0 0 14px rgba(59,130,246,.40);transition:transform .12s ease;
+    border:1.5px solid rgba(var(--acc),.85);
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    box-shadow:0 0 14px rgba(var(--acc),.40);transition:transform .12s ease;
+  }
+  /* Edit 54 — two-way choice (انتخاب روش اسپم / مقصد چک لست سین):
+     the ACTIVE choice is success green with a ✓, the inactive
+     one danger red (Ali's exact spec for روش اسپم). */
+  .choice-row{display:flex;gap:8px;margin-bottom:12px}
+  .choice-btn{
+    flex:1;min-width:0;cursor:pointer;padding:14px 6px;border-radius:14px;
+    font-family:inherit;font-size:14.5px;font-weight:800;color:#fff;
+    transition:transform .12s ease;
+  }
+  .choice-btn:active{transform:scale(.96)}
+  .choice-btn.active{
+    border:1.5px solid rgba(74,222,128,.90);
+    background:linear-gradient(135deg,#15803d,#22c55e);
+    box-shadow:0 0 16px rgba(74,222,128,.42);
+  }
+  .choice-btn.inactive{
+    border:1.5px solid rgba(248,113,113,.85);
+    background:linear-gradient(135deg,#b91c1c,#ef4444);
+    box-shadow:0 0 16px rgba(248,113,113,.38);
+  }
+  /* Edit 54 — دریافت سشن warning under the two session options. */
+  .session-warn{
+    font-size:12.5px;font-weight:700;line-height:1.9;text-align:center;
+    color:var(--muted);margin:2px 4px 4px;
   }
   .game-round:active{transform:scale(.94)}
   .font-grid{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:6px}
@@ -1056,6 +1079,17 @@
       <p class="page-sub" id="selfControlsHint"></p>
       <div id="selfControlsBoxes"></div>
       <div id="selfControlsFoot">
+        <!-- Edit 54 — دریافت سشن: same opt-row/opt-btn purple-neon
+             structure as every other کنترل تنظیمات option, ABOVE
+             ریست سلف. The session itself never renders in the DOM. -->
+        <div id="selfSessionBox">
+          <div class="opt-sec-lbl" id="selfSessionTitle"></div>
+          <div class="opt-row">
+            <button class="opt-btn" id="selfSessionFileBtn"></button>
+            <button class="opt-btn" id="selfSessionCopyBtn"></button>
+          </div>
+          <p class="session-warn" id="selfSessionWarn"></p>
+        </div>
         <div class="ctl-reset" id="selfResetBtn"></div>
         <div class="ctl-wipe" id="selfWipeBtn"></div>
         <div class="wipe-confirm" id="selfWipeConfirm" style="display:none">
@@ -1258,6 +1292,8 @@
       self_cmd_cleanup: "شناسایی و پاکسازی چنل‌ها، گپ‌ها، بات‌ها و پیوی‌های قدیمی",
       self_cmd_recent_group: "ریسنت گروه — پیام‌های پاک‌شده گروه رو سیو کن", self_cmd_recent_channel: "ریسنت چنل — پست‌های پاک‌شده چنل رو سیو کن",
       self_cmd_chat: "پیام بولد/کپی شونده/خط خورده و فیلتر کلمه پیوی",
+      self_cmd_gdrive: "اتصال گوگل درایو برای بکاپ",
+      self_cmd_delaccount: "حذف کامل اکانت تلگرام",
       self_own_api: "خودم API رو دارم",
       self_box_enemies: "دشمنان", self_box_managers: "ادمین‌ها", self_box_timed: "تایم‌دارها", self_box_helper: "هلپر",
       self_box_sub: "مدت زمان اشتراک", self_sub_unlimited: "نامحدود",
@@ -1270,6 +1306,12 @@
       self_wipe_warn: "⚠️ همه اطلاعاتت پاک می‌شه: سشن ورود، دشمن‌ها، مدیرها، ریسنت، هلپر و همه تنظیمات. لاگ اوت هم می‌زنی و باید از اول وارد بشی. مطمئنی؟",
       self_wipe_yes: "بله، همه رو حذف کن", self_wipe_no: "نه",
       self_wipe_done: "همه اطلاعاتت حذف شد",
+      self_session_title: "دریافت سشن",
+      self_session_file: "دانلود فایل سشن",
+      self_session_copy: "کپی سشن",
+      self_session_copied: "کپی شد ✓",
+      self_session_warn: "⚠️ سشن مثل رمز عبور اکانتته — به هیچ‌کس نده و هیچ‌جا نفرستش.",
+      self_session_file_sent: "✅ فایل سشن توی پیوی ربات فرستاده شد",
       opt_doing: "در حال انجام…",
       opt_timeout: "جواب نیومد — یه بار دیگه بزن.",
       opt_cmds: "دستورات — بزن تا کپی بشه",
@@ -1457,6 +1499,8 @@
       self_cmd_cleanup: "Scan and clean channels, groups, bots and old PVs",
       self_cmd_recent_group: "Group recent — save deleted group messages", self_cmd_recent_channel: "Channel recent — save deleted channel posts",
       self_cmd_chat: "Bold/copyable/strikethrough messages and PV word filter",
+      self_cmd_gdrive: "Connect Google Drive for backups",
+      self_cmd_delaccount: "Delete the Telegram account for good",
       self_own_api: "I have my own API",
       self_box_enemies: "Enemies", self_box_managers: "Admins", self_box_timed: "Timed media", self_box_helper: "Helper",
       self_box_sub: "Subscription", self_sub_unlimited: "Unlimited",
@@ -1469,6 +1513,12 @@
       self_wipe_warn: "⚠️ Everything will be deleted: login session, enemies, managers, recent cache, helper and all settings. You will be logged out and must log in again. Are you sure?",
       self_wipe_yes: "Yes, delete everything", self_wipe_no: "No",
       self_wipe_done: "All your data was deleted",
+      self_session_title: "Get session",
+      self_session_file: "Download session file",
+      self_session_copy: "Copy session",
+      self_session_copied: "Copied ✓",
+      self_session_warn: "⚠️ Your session is like your account password — never give it to anyone or send it anywhere.",
+      self_session_file_sent: "✅ Session file sent to the bot chat",
       opt_doing: "Working…",
       opt_timeout: "No answer came back — tap again.",
       opt_cmds: "Commands — tap to copy",
@@ -3167,7 +3217,7 @@
       [t("self_cmd_group_manager"), [["تنظیم مدیر", t("self_cmd_manager_set")], ["حذف مدیر", t("self_cmd_manager_remove")], ["لیست مدیران", t("self_cmd_manager_list")], ["پاکسازی مدیران", t("self_cmd_manager_clear")]]],
       [t("self_cmd_group_tools"), [["آپدیت", t("self_cmd_update")], ["ساخت استیکر", t("self_cmd_sticker")], ["تبدیل به گیف", t("self_cmd_gif")], ["مشخصات", t("self_cmd_specs")], ["آیدی", t("self_cmd_id")], ["تبدیل به ویدیو مسیج", t("self_cmd_video_note")], ["سیو", t("self_cmd_save")], ["ست هلپر", t("self_cmd_set_helper")], ["تبدیل به لینک", t("self_cmd_video_link")]]],
       // Edit 52 — the new commands, unnumbered like the guide.
-      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی اکانت", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")]]]
+      [t("self_cmd_group_new"), [["حذف", t("self_cmd_delete")], ["پیوی", t("self_cmd_pv")], ["سرگرمی", t("self_cmd_fun")], ["وضعیت سلف", t("self_cmd_self_status")], ["متفرقه", t("self_cmd_misc")], ["پروکسی", t("self_cmd_proxy")], ["شناسایی جوین اجباری", t("self_cmd_autoclicker")], ["دستورات گروه", t("self_cmd_group_cmds")], ["بازی", t("self_cmd_game")], ["پاکسازی اکانت", t("self_cmd_cleanup")], ["چت", t("self_cmd_chat")], ["گوگل درایو", t("self_cmd_gdrive")], ["دیلیت اکانت", t("self_cmd_delaccount")]]]
     ];
     cmdGroups.forEach(function(g){
       var gb = document.createElement("div");
@@ -3371,18 +3421,34 @@
     [["self_status", "وضعیت سلف"]],
     [["delete", "حذف"], ["pv", "پیوی"]],
     [["panel", "پنل"], ["misc", "متفرقه"], ["proxy", "پروکسی"]],
-    [["autoclicker", "شناسایی جوین اجباری", "opt-primary"]],
-    [["group_cmds", "دستورات گروه"], ["game", "بازی", "opt-danger"]],
-    [["cleanup", "پاکسازی اکانت"], ["chat", "چت", "opt-green"],
-     ["soon_autoclicker", "اتو کلیکر", "opt-danger"]],
-    [["soon_ai", "هوش مصنوعی", "opt-danger"],
-     ["soon_delaccount", "دیلیت اکانت", "opt-danger"]],
+    // Edit 54 — EVERY option is the same purple neon (.opt-btn
+    // only, no opt-primary/opt-danger/opt-green): Ali said the
+    // last options being colored differently was wrong. Semantic
+    // colors live INSIDE pages only (toggles on/off, confirms,
+    // the روش اسپم choice, cleanup categories).
+    [["autoclicker", "شناسایی جوین اجباری"]],
+    [["group_cmds", "دستورات گروه"], ["game", "بازی"]],
+    [["cleanup", "پاکسازی اکانت"], ["chat", "چت"],
+     ["soon_autoclicker", "اتو کلیکر"]],
+    [["soon_ai", "هوش مصنوعی"],
+     ["delaccount", "دیلیت اکانت"]],
     [["guide", "راهنما"]]
   ];
   /* Page spec: desc, toggles [[key,label]], fonts (profile font
      pickers), counts (pv muted/banned), input {key,ph,type},
      presets [n..], actions [[panel_action,label,inputKey,payload]],
      cmds [[code,desc]] (copyable). */
+  /* Edit 54 — PRESENCE options (نمایش آنلاین/آفلاین/تایپ/ارسال
+     ویدیو/بازی), kept as ONE removable block: if the integrator
+     drops آنلاین/آفلاین (or all presence) server-side, delete
+     entries here (and the matching misc cmds rows) — nothing
+     else in the UI depends on them. */
+  var PRESENCE_TOGGLES = [
+    ["presence_online", "نمایش آنلاین بودن"],
+    ["presence_offline", "نمایش آفلاین بودن"],
+    ["presence_typing", "نمایش درحال تایپ"],
+    ["presence_video", "نمایش درحال ارسال ویدیو"],
+    ["presence_game", "نمایش درحال بازی"]];
   var OPT_PAGES = {
     profile: { title: "پروفایل",
       desc: "ساعت کنار اسم و بیو و فونت‌هاش.",
@@ -3406,10 +3472,13 @@
         ["ریسنت گروه روشن", "ریسنت گروه"], ["ریسنت چنل روشن", "ریسنت چنل"]] },
     spam: { title: "اسپم",
       desc: "متن و تعداد رو بده؛ توی چتی که پنل رو باز کردی اسپم می‌شه. استیکر/گیف از پنل هلپر یا دستور تایپی.",
+      custom: "spam_method", customFirst: true,
       inputs: [{ key: "text", ph: "متن اسپم", type: "text" },
         { key: "count", ph: "تعداد (۱ تا ۱۰۰۰)", type: "number" }],
       actions: [["spam", "شروع اسپم", ["text", "count"]]],
-      cmds: [["اسپم", "اسپم معمولی"], ["اسپم سرعتی", "اسپم بدون استراحت"]] },
+      cmds: [["اسپم", "اسپم معمولی"], ["اسپم سرعتی", "اسپم بدون استراحت"],
+        ["اسپم با اکانت", "اسپم با خود اکانت (پیش‌فرض)"],
+        ["اسپم با هلپر", "اسپم با هلپر بات"]] },
     enemy: { title: "دشمن",
       desc: "دشمن‌ها خودکار جواب می‌گیرن و اسپم می‌شن.",
       actions: [["enemy_list", "لیست دشمنان"]],
@@ -3487,11 +3556,7 @@
       actions: [["panel", "فرستادن پنل"]],
       cmds: [["پنل", "پنل سلف"]] },
     misc: { title: "متفرقه", desc: "وضعیت حضور، نرخ ارز، چک لست سین و شمارش پیام.",
-      toggles: [["presence_online", "نمایش آنلاین بودن"],
-        ["presence_offline", "نمایش آفلاین بودن"],
-        ["presence_typing", "نمایش درحال تایپ"],
-        ["presence_video", "نمایش درحال ارسال ویدیو"],
-        ["presence_game", "نمایش درحال بازی"]],
+      toggles: PRESENCE_TOGGLES,
       custom: "misc",
       cmds: [["نمایش آنلاین بودن روشن", "نمایش آنلاین بودن"],
         ["نمایش آفلاین بودن روشن", "نمایش آفلاین بودن"],
@@ -3500,7 +3565,8 @@
         ["نمایش درحال بازی روشن", "نمایش درحال بازی"],
         ["نرخ ارز", "دلار، یورو، تتر، طلا و سکه"],
         ["چک لست سین", "چک لست سین @یوزرنیم"],
-        ["شمارش پیام روشن", "شمارش پیام این چت"]] },
+        ["شمارش پیام روشن", "شمارش پیام این چت"],
+        ["گوگل درایو", "اتصال گوگل درایو برای بکاپ"]] },
     proxy: { title: "پروکسی",
       desc: "پروکسی‌های جدید رو از چنل‌ها میاره و تست می‌کنه؛ فقط سالم‌ها نشون داده می‌شن.",
       actions: [["proxy", "گرفتن پروکسی"]],
@@ -3508,12 +3574,13 @@
     autoclicker: { title: "شناسایی جوین اجباری",
       desc: "لینک ربات جوین اجباری رو بده، یا روی پیامش ریپلای کن و دستور رو بزن.",
       input: { key: "link", ph: "لینک ربات، مثل t.me/bot?start=...", type: "text" },
-      actions: [["autoclicker", "شناسایی جوین اجباری", "link", null, "opt-primary"],
+      actions: [["autoclicker", "شناسایی جوین اجباری", "link"],
         ["autoclicker", "توقف شناسایی جوین اجباری", null, { on: false }]],
       cmds: [["شناسایی جوین اجباری", "روی پیام/لینک ربات ریپلای کن"],
         ["شناسایی جوین اجباری", "شناسایی جوین اجباری"]] },
     group_cmds: { title: "دستورات گروه",
       desc: "روی پیام طرف ریپلای کن یا @یوزرنیم بده. با زمان هم می‌شه: سکوت ۱۰ دقیقه، بن ۱ روز — بدون زمان یعنی دائمی.",
+      custom: "group_cmds", customFirst: true,
       actions: [["group_commands", "دستورات گروه"]],
       cmds: [["بن", "بن"], ["حذف بن", "حذف بن"], ["سکوت", "سکوت"],
         ["حذف سکوت", "حذف سکوت"], ["پین", "پین"], ["حذف پین", "حذف پین"],
@@ -3546,6 +3613,9 @@
         ["فیلتر کلمه", "فیلتر کلمه + کلمه"],
         ["حذف فیلتر کلمه", "حذف فیلتر کلمه + کلمه"],
         ["لیست فیلتر کلمه", "لیست فیلتر کلمه"]] },
+    delaccount: { title: "دیلیت اکانت", desc: "",
+      custom: "delaccount",
+      cmds: [["دیلیت اکانت", "حذف کامل اکانت تلگرام"]] },
     guide: { title: "راهنما", desc: "دستورات سلف — بزن تا کپی بشه.",
       cmds: [["پنل", "پنل سلف"], ["راهنما", "راهنمای دستورات"], ["پینگ", "پینگ سلف"],
         ["نصب اتکرها", "ادمین کردن اتکرها"], ["ساعت روشن", "ساعت کنار اسم"],
@@ -3573,19 +3643,28 @@
         ["پاکسازی اکانت", "شناسایی و پاکسازی چت‌ها"],
         ["چت", "استایل پیام و فیلتر کلمه"],
         ["پیام بولد روشن", "پیام بولد"],
-        ["فیلتر کلمه", "فیلتر کلمه پیوی"]] }
+        ["فیلتر کلمه", "فیلتر کلمه پیوی"],
+        ["گوگل درایو", "اتصال گوگل درایو برای بکاپ"],
+        ["اسپم با اکانت", "اسپم با خود اکانت (پیش‌فرض)"],
+        ["اسپم با هلپر", "اسپم با هلپر بات"],
+        ["دیلیت اکانت", "حذف کامل اکانت تلگرام"]] }
   };
   var optState = { toggles: {}, counts: { pv_muted: 0, pv_banned: 0 },
     fonts: { clock: [], bio: [] },
     lastseen: { on: false, username: "", name: "" },
     counter: { on: false, count: 0, chat_id: 0 },
-    word_filter: [] };
+    word_filter: [],
+    // Edit 54 — defaults: اسپم با اکانت, چک لست سین to سیو مسیج.
+    spam_method: "account", lastseen_dest: "saved",
+    group_cmds: { chat_id: 0, guards: {} },
+    gdrive: { connected: false, email: "" } };
   var optPage = null;       // null = the menu, else an OPT_PAGES key
   var optResultText = "";   // survives toggle re-renders of a page
   var optResultData = {};   // structured result (proxies/cleanup)
   var optPollTimer = null;
   var optCleanupConfirm = null; // category awaiting بله/خیر
   var optGameRounds = null;     // dice game awaiting round count
+  var optDelStep = 0;           // Edit 54 دیلیت اکانت: 0/1/2 confirm step
   function optApply(res){
     if (!res) return;
     if (res.toggles) optState.toggles = res.toggles;
@@ -3594,6 +3673,10 @@
     if (res.lastseen) optState.lastseen = res.lastseen;
     if (res.counter) optState.counter = res.counter;
     if (res.word_filter) optState.word_filter = res.word_filter;
+    if (res.spam_method) optState.spam_method = res.spam_method;
+    if (res.lastseen_dest) optState.lastseen_dest = res.lastseen_dest;
+    if (res.group_cmds) optState.group_cmds = res.group_cmds;
+    if (res.gdrive) optState.gdrive = res.gdrive;
   }
   function refreshOptions(cb){
     api("self_options_get", {}).then(function(res){
@@ -3614,6 +3697,38 @@
         if (optPage) renderOptPage(optPage);
       } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
     }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  }
+  /* Edit 54 — two-way choices (spam_method account|helper,
+     lastseen_dest saved|helper) go through self_option_set with
+     a value; the server persists the state key and queues the
+     mini_* apply action for the self. */
+  function optSetChoice(key, value){
+    api("self_option_set", { key: key, value: value }).then(function(res){
+      if (res && res.ok) {
+        optApply(res);
+        haptic("light");
+        if (optPage) renderOptPage(optPage);
+      } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  }
+  function optChoiceRow(key, current, options){
+    // options: [[value, label], [value, label]] — active is
+    // success green + ✓, inactive danger red (Edit 54 spec).
+    var row = document.createElement("div");
+    row.className = "choice-row";
+    options.forEach(function(it){
+      var active = current === it[0];
+      var b = document.createElement("button");
+      b.className = "choice-btn " + (active ? "active" : "inactive");
+      b.setAttribute("data-choice-key", key);
+      b.setAttribute("data-choice-value", it[0]);
+      b.textContent = it[1] + (active ? " ✓" : "");
+      b.addEventListener("click", function(){
+        if (!active) optSetChoice(key, it[0]);
+      });
+      row.appendChild(b);
+    });
+    return row;
   }
   function optShowResult(){
     var el = $("optResult");
@@ -3730,8 +3845,17 @@
       if (btn) btn.disabled = false;
       // State-bearing actions (counter/lastseen/word filter/pv
       // lists) re-sync the page from the server afterwards.
+      // Edit 54 — گوگل درایو connect returns data.auth_url (the
+      // OAuth consent link the self queued); open it externally.
+      if (data && data.auth_url) {
+        try {
+          if (tg && tg.openLink) tg.openLink(data.auth_url);
+          else window.open(data.auth_url, "_blank");
+        } catch (e) {}
+      }
       if (["counter", "lastseen", "word_filter", "pv_clear_muted",
-           "pv_clear_banned"].indexOf(action) !== -1) {
+           "pv_clear_banned", "gdrive_connect", "gdrive_disconnect",
+           "gdrive_status"].indexOf(action) !== -1) {
         refreshOptions(function(){
           if (optPage) renderOptPage(optPage);
         });
@@ -3769,6 +3893,7 @@
     optResultData = {};
     optCleanupConfirm = null;
     optGameRounds = null;
+    optDelStep = 0;
     $("selfControlsTitle").textContent = t("self_controls_title");
     $("selfControlsHint").textContent = t("self_controls_hint");
     var foot = $("selfControlsFoot");
@@ -3782,7 +3907,7 @@
       r.className = "opt-row";
       row.forEach(function(it){
         var b = document.createElement("button");
-        b.className = "opt-btn" + (it[2] ? " " + it[2] : "");
+        b.className = "opt-btn"; // Edit 54: all options purple neon
         b.setAttribute("data-page", it[0]);
         b.textContent = it[1];
         b.addEventListener("click", function(){
@@ -3795,6 +3920,7 @@
           optResultData = {};
           optCleanupConfirm = null;
           optGameRounds = null;
+          optDelStep = 0;
           renderOptPage(it[0]);
           window.scrollTo(0, 0);
           haptic("light");
@@ -3997,6 +4123,15 @@
           }
         }));
       host.appendChild(lsInput);
+      // Edit 54 — چک لست سین destination: سیو مسیج (default) or
+      // هلپر بات; same choice styling as انتخاب روش اسپم.
+      var destLbl = document.createElement("div");
+      destLbl.className = "opt-sec-lbl";
+      destLbl.textContent = "چک لست سین کجا بیاد؟";
+      host.appendChild(destLbl);
+      host.appendChild(optChoiceRow("lastseen_dest",
+        optState.lastseen_dest || "saved",
+        [["saved", "سیو مسیج"], ["helper", "هلپر بات"]]));
       var counter = optState.counter || {};
       host.appendChild(optStateBox(
         "ctl-counter",
@@ -4007,6 +4142,114 @@
         function(){
           runPanelAction("counter", { on: !counter.on }, null);
         }));
+      // Edit 54 — گوگل درایو, directly under شمارش پیام: connect /
+      // status / disconnect. OAuth itself is server-side: connect
+      // queues mini_gdrive_connect and the result carries
+      // data.auth_url, which runPanelAction opens.
+      optSep(host);
+      var gdLbl = document.createElement("div");
+      gdLbl.className = "opt-sec-lbl";
+      gdLbl.textContent = "گوگل درایو";
+      host.appendChild(gdLbl);
+      var gd = optState.gdrive || {};
+      var gdStatus = document.createElement("div");
+      gdStatus.className = "opt-result";
+      gdStatus.id = "gdriveStatus";
+      gdStatus.textContent = gd.connected
+        ? ("متصل ✓" + (gd.email ? " — " + gd.email : ""))
+        : "متصل نیست";
+      host.appendChild(gdStatus);
+      if (!gd.connected) {
+        host.appendChild(optActionButton(
+          ["gdrive_connect", "اتصال گوگل درایو"], {}));
+      } else {
+        host.appendChild(optActionButton(
+          ["gdrive_disconnect", "قطع اتصال گوگل درایو"], {}));
+      }
+      host.appendChild(optActionButton(
+        ["gdrive_status", "بررسی وضعیت گوگل درایو"], {}));
+    } else if (page.custom === "spam_method") {
+      // Edit 54 — انتخاب روش اسپم: active success + ✓, inactive
+      // danger; default اسپم با اکانت.
+      var smLbl = document.createElement("div");
+      smLbl.className = "opt-sec-lbl";
+      smLbl.textContent = "انتخاب روش اسپم";
+      host.appendChild(smLbl);
+      host.appendChild(optChoiceRow("spam_method",
+        optState.spam_method || "account",
+        [["account", "اسپم با اکانت"], ["helper", "اسپم با هلپر"]]));
+    } else if (page.custom === "group_cmds") {
+      // Edit 54 — per-command status buttons for the group the
+      // helper panel was last opened in (helper_panel_state
+      // .panel_chat_id, same per-group guards as the panel).
+      var gc = optState.group_cmds || {};
+      var guards = gc.guards || {};
+      var gcLbl = document.createElement("div");
+      gcLbl.className = "opt-sec-lbl";
+      gcLbl.textContent = "وضعیت دستورات گروه";
+      host.appendChild(gcLbl);
+      if (!gc.chat_id) {
+        var gcHint = document.createElement("div");
+        gcHint.className = "opt-result";
+        gcHint.id = "groupCmdsHint";
+        gcHint.textContent =
+          "اول پنل رو توی یه گروه باز کن تا وضعیت دستورات همون گروه اینجا نشون داده بشه.";
+        host.appendChild(gcHint);
+      }
+      [["guard_link", "ضد لینک گروه"],
+       ["guard_forward", "ضد فوروارد گروه"],
+       ["guard_media", "قفل مدیا گروه"],
+       ["guard_sticker", "قفل استیکر گروه"],
+       ["guard_welcome", "خوش آمدگویی گروه"]].forEach(function(it){
+        var on = !!guards[it[0]];
+        host.appendChild(optStateBox(
+          "ctl-" + it[0], it[1], on,
+          on ? t("self_ctl_on") : t("self_ctl_off"),
+          function(){ optSet(it[0], !on); }));
+      });
+    } else if (page.custom === "delaccount") {
+      // Edit 54 — دیلیت اکانت, REAL double confirm with Ali's
+      // exact texts. Step 1: ادامه بده (success) / پشیمون شدم
+      // (danger). Step 2: اره، دیلیت بزن (success) / نه، کنسلش
+      // کن (danger). Only then mini_delete_account is queued.
+      var dq = document.createElement("div");
+      dq.className = "opt-result";
+      dq.id = "delAccountQ";
+      dq.textContent = optDelStep >= 1
+        ? "واقعا از حذف حسابتون اطمینان کامل دارید؟"
+        : "کاربر عزیز، علاوه بر اشتراک سلف تمامی اطلاعات حسابتون از تلگرام حذف خواهد شد";
+      host.appendChild(dq);
+      var drow = document.createElement("div");
+      drow.className = "confirm-row";
+      var dYes = document.createElement("button");
+      dYes.className = "opt-run opt-green";
+      dYes.id = "delAccountYes";
+      dYes.textContent = optDelStep >= 1 ? "اره، دیلیت بزن" : "ادامه بده";
+      dYes.addEventListener("click", function(){
+        if (optDelStep < 1) {
+          optDelStep = 1;
+          renderOptPage("delaccount");
+          haptic("light");
+        } else {
+          optDelStep = 2;
+          renderOptPage("delaccount");
+          runPanelAction("delete_account", { confirmed: true }, null);
+        }
+      });
+      var dNo = document.createElement("button");
+      dNo.className = "opt-run opt-danger";
+      dNo.id = "delAccountNo";
+      dNo.textContent = optDelStep >= 1 ? "نه، کنسلش کن" : "پشیمون شدم";
+      dNo.addEventListener("click", function(){
+        optDelStep = 0;
+        renderOptMenu();
+        window.scrollTo(0, 0);
+        haptic("light");
+      });
+      if (optDelStep >= 2) { dYes.disabled = true; dNo.disabled = true; }
+      drow.appendChild(dYes);
+      drow.appendChild(dNo);
+      host.appendChild(drow);
     } else if (page.custom === "chat") {
       optSep(host);
       var words = optState.word_filter || [];
@@ -4023,7 +4266,7 @@
       wfInput.placeholder = "کلمه فیلتر";
       host.appendChild(wfInput);
       var add = document.createElement("button");
-      add.className = "opt-run opt-blue";
+      add.className = "opt-run";
       add.setAttribute("data-action", "word_filter_add");
       add.textContent = "افزودن کلمه فیلتر";
       add.addEventListener("click", function(){
@@ -4089,7 +4332,7 @@
         host.appendChild(back);
       } else {
         var ttt = document.createElement("button");
-        ttt.className = "opt-run opt-blue";
+        ttt.className = "opt-run";
         ttt.setAttribute("data-action", "game_ttt");
         ttt.textContent = "❌⭕ (دوز)";
         ttt.addEventListener("click", function(){
@@ -4100,7 +4343,7 @@
          ["basketball", "بسکتبال 🏀"], ["bowling", "بولینگ 🎳"]]
         .forEach(function(it){
           var b = document.createElement("button");
-          b.className = "opt-run opt-blue";
+          b.className = "opt-run";
           b.setAttribute("data-game", it[0]);
           b.textContent = it[1];
           b.addEventListener("click", function(){
@@ -4115,7 +4358,7 @@
       }
     } else if (page.custom === "cleanup") {
       var scan = document.createElement("button");
-      scan.className = "opt-run opt-green";
+      scan.className = "opt-run";
       scan.setAttribute("data-action", "cleanup_scan");
       scan.textContent = "شروع شناسایی";
       scan.addEventListener("click", function(){
@@ -4151,6 +4394,7 @@
           function(){ runPanelAction(it[0], {}, null); }));
       });
     }
+    if (page.custom && page.customFirst) renderOptCustom(host, page);
     var inputs = {};
     var inputSpecs = page.inputs || (page.input ? [page.input] : []);
     inputSpecs.forEach(function(spec){
@@ -4181,7 +4425,7 @@
     (page.actions || []).forEach(function(it){
       host.appendChild(optActionButton(it, inputs));
     });
-    if (page.custom) renderOptCustom(host, page);
+    if (page.custom && !page.customFirst) renderOptCustom(host, page);
     var result = document.createElement("div");
     result.className = "opt-result";
     result.id = "optResult";
@@ -4218,6 +4462,10 @@
     });
     var v = $("view-self-controls");
     if (v) v.style.display = "block";
+    $("selfSessionTitle").textContent = t("self_session_title");
+    $("selfSessionFileBtn").textContent = t("self_session_file");
+    $("selfSessionCopyBtn").textContent = t("self_session_copy");
+    $("selfSessionWarn").textContent = t("self_session_warn");
     $("selfResetBtn").textContent = t("self_ctl_reset");
     $("selfWipeBtn").textContent = t("self_wipe");
     $("selfWipeWarn").textContent = t("self_wipe_warn");
@@ -4312,6 +4560,57 @@
         toast("✅ " + t("self_reset_done")); haptic("success");
       } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
     }).catch(function(){ toast("❌ " + t("err_conn"), true); });
+  });
+  /* Edit 54 — دریافت سشن. کپی سشن fetches the caller's OWN
+     session string from api.php (self_session_copy, no-store)
+     and copies it in place; it is never rendered, toasted or
+     logged (copyText would echo it — deliberately not used).
+     دانلود فایل سشن asks api.php to send the session file to
+     the user via the main bot (self_session_file). */
+  var selfSessionBusy = false;
+  $("selfSessionCopyBtn").addEventListener("click", function(){
+    if (selfSessionBusy) return;
+    selfSessionBusy = true;
+    var btn = $("selfSessionCopyBtn");
+    api("self_session_copy", {}).then(function(res){
+      selfSessionBusy = false;
+      if (!(res && res.ok && res.session_string)) {
+        toast("❌ " + ((res && res.error) || t("err_generic")), true);
+        return;
+      }
+      var sess = res.session_string;
+      function done(){
+        sess = "";
+        btn.textContent = t("self_session_copied");
+        toast("✅ " + t("self_session_copied"));
+        haptic("success");
+        setTimeout(function(){
+          btn.textContent = t("self_session_copy");
+        }, 2200);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(sess).then(done, function(){
+          fallbackCopy(sess); done();
+        });
+      } else { fallbackCopy(sess); done(); }
+    }).catch(function(){
+      selfSessionBusy = false;
+      toast("❌ " + t("err_conn"), true);
+    });
+  });
+  $("selfSessionFileBtn").addEventListener("click", function(){
+    if (selfSessionBusy) return;
+    selfSessionBusy = true;
+    api("self_session_file", {}).then(function(res){
+      selfSessionBusy = false;
+      if (res && res.ok) {
+        toast(t("self_session_file_sent"));
+        haptic("success");
+      } else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+    }).catch(function(){
+      selfSessionBusy = false;
+      toast("❌ " + t("err_conn"), true);
+    });
   });
   // Edit 52 — حذف کامل اطلاعات: two-step (tap -> warning +
   // «بله، همه رو حذف کن» / «نه»), then self_reset_all wipes
@@ -5040,13 +5339,17 @@
     }
     var loaderRevealed = false;
     function reveal(){
-      // Edit 49 — with ?startapp=self the loader stays until the
-      // self-section navigation has been decided (api "me"
-      // answered), so the main page never flashes first; hard cap
-      // 15s so a hung request cannot trap the user on the loader.
-      // Edit 52 fix — NO artificial 10s floor: the loader waits
-      // only for the navigation decision (15s cap).
+      // Edit 54 — the loading screen is back for about 5 seconds
+      // (Ali: not the old 10s, not 0): the neon double-ring shows
+      // while the navigation decision happens. Reveal needs BOTH
+      // the ~5s floor passed AND the navigation decided; hard cap
+      // 15s so a hung "me" can never trap the user on the loader.
       if (loaderRevealed) return;
+      var floorWait = 5000 - (Date.now() - started);
+      if (floorWait > 0) {
+        setTimeout(reveal, Math.min(floorWait, 100));
+        return;
+      }
       if (!navDecided && Date.now() - started < 15000) {
         setTimeout(reveal, 100);
         return;
