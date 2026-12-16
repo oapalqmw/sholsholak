@@ -2452,6 +2452,177 @@ if(
   
 /*
 ====================
+FOR (.فور) — Edit 56, ATTACKER command (main bot, never self)
+
+Reply to any message (media or text) with .فور <5..1000> and
+the MAIN bot copies it N times into the same group
+(copyMessage — caption/entities preserved exactly).
+Variants:
+  .فور 10 @username   copy + tag that user on every copy
+                       (caption append for media, text append
+                       for text, follow-up tag for stickers)
+  .فور 10 <t.me link>  copy the linked message N times here
+                       (t.me/c/<id>/<msg> or t.me/<name>/<msg>;
+                       the main bot must be able to see it)
+Only owner/managers (the isAdmin gate above + the "for"
+permission key), group only, main bot must be group admin.
+The copies run in spam_job.php mode "for" (main bot only,
+5-copy batches, 429 retry, Cancel via the op notice).
+====================
+*/
+
+if (preg_match('/^\.فور(?:\s+(.*))?$/u', $text, $forMatch)) {
+
+    $forUsage = "❌ مثال:\nروی یه مدیا ریپلای کن و بزن:\n.فور 10\n.فور 10 @username\n.فور 10 https://t.me/channel/123";
+
+    if (($message["chat"]["type"] ?? "") === "private") {
+        adminMessage($chat_id, "❌ فور فقط توی گروه کار می‌کنه — ربات اصلی باید توی گروه ادمین باشه.");
+        return;
+    }
+
+    $forArgs = trim(normalizeFaDigits($forMatch[1] ?? ""));
+    $forCount = 0;
+    $forMention = "";
+    $forLink = "";
+    foreach (preg_split('/\s+/', $forArgs, -1, PREG_SPLIT_NO_EMPTY) as $tok) {
+        if (strpos($tok, "t.me/") !== false) {
+            $forLink = $tok;
+        } elseif ($tok !== "" && $tok[0] === "@") {
+            $forMention = $tok;
+        } elseif (ctype_digit($tok) && $forCount === 0) {
+            $forCount = (int)$tok;
+        }
+    }
+    if ($forCount < 5 || $forCount > 1000) {
+        adminMessage($chat_id, "❌ تعداد فور باید بین ۵ تا ۱۰۰۰ باشه.\n\n" . $forUsage);
+        return;
+    }
+
+    // Main bot must be a group admin (Ali's rule for .فور).
+    $forStatus = anonBotStatus($chat_id, true);
+    if (!in_array($forStatus, ["creator", "administrator"], true)) {
+        adminMessage($chat_id, "❌ ربات اصلی باید توی این گروه ادمین باشه تا فور کار کنه.");
+        return;
+    }
+
+    $forPayload = null;
+    if ($forLink !== "") {
+        // Exact-copy from a message link.
+        $srcChat = 0;
+        $srcMsg = 0;
+        if (preg_match('#t\.me/c/(\d+)/(\d+)#', $forLink, $lm)) {
+            $srcChat = (int)("-100" . $lm[1]);
+            $srcMsg = (int)$lm[2];
+        } elseif (preg_match('#t\.me/([A-Za-z0-9_]{3,})/(\d+)#', $forLink, $lm)) {
+            $srcMsg = (int)$lm[2];
+            $chatRes = bot("getChat", ["chat_id" => "@" . $lm[1]]);
+            if (!empty($chatRes["ok"]) && !empty($chatRes["result"]["id"])) {
+                $srcChat = (int)$chatRes["result"]["id"];
+            }
+        }
+        if ($srcChat === 0 || $srcMsg === 0) {
+            adminMessage($chat_id, "❌ لینک پیام درست نیست.\n\n" . $forUsage);
+            return;
+        }
+        $forPayload = ["kind" => "copy", "from_chat_id" => $srcChat,
+            "message_id" => $srcMsg, "media_kind" => ""];
+    } elseif (isset($message["reply_to_message"])) {
+        $src = $message["reply_to_message"];
+        $srcMsg = (int)($src["message_id"] ?? 0);
+        $kind = anonMediaKind($src);
+        if ($forMention === "") {
+            $forPayload = ["kind" => "copy",
+                "from_chat_id" => (int)$chat_id,
+                "message_id" => $srcMsg, "media_kind" => $kind];
+        } else {
+            // Mention: @username tags itself; @<numeric id>
+            // becomes a real text_mention with the display name.
+            $mentionText = $forMention;
+            $mentionEntity = null;
+            $atToken = ltrim($forMention, "@");
+            if (ctype_digit($atToken)) {
+                $resolved = getTelegramUser($atToken);
+                $display = trim($resolved["first_name"] ?? "") !== ""
+                    ? trim($resolved["first_name"]) : "کاربر";
+                $mentionText = $display;
+                $mentionEntity = ["type" => "text_mention",
+                    "user" => ["id" => (int)$atToken,
+                        "is_bot" => false, "first_name" => $display]];
+            }
+            if ($kind === "sticker" || $kind === "video_note") {
+                // No caption on stickers/video notes: copy as-is
+                // and tag right after each copy.
+                $forPayload = ["kind" => "copy",
+                    "from_chat_id" => (int)$chat_id,
+                    "message_id" => $srcMsg, "media_kind" => $kind,
+                    "mention_after" => $mentionText];
+                if ($mentionEntity) {
+                    $mentionEntity["offset"] = 0;
+                    $mentionEntity["length"] = utf16Len($mentionText);
+                    $forPayload["mention_entities"] = [$mentionEntity];
+                }
+            } elseif ($kind !== "") {
+                $caption = (string)($src["caption"] ?? "");
+                $entities = is_array($src["caption_entities"] ?? null)
+                    ? $src["caption_entities"] : [];
+                $prefix = $caption !== "" ? $caption . "\n" : "";
+                if ($mentionEntity) {
+                    $mentionEntity["offset"] = utf16Len($prefix);
+                    $mentionEntity["length"] = utf16Len($mentionText);
+                    $entities[] = $mentionEntity;
+                }
+                $forPayload = ["kind" => "copy",
+                    "from_chat_id" => (int)$chat_id,
+                    "message_id" => $srcMsg, "media_kind" => $kind,
+                    "caption" => $prefix . $mentionText,
+                    "caption_entities" => $entities];
+            } else {
+                $srcText = (string)($src["text"] ?? "");
+                $entities = is_array($src["entities"] ?? null)
+                    ? $src["entities"] : [];
+                $prefix = $srcText !== "" ? $srcText . "\n" : "";
+                if ($mentionEntity) {
+                    $mentionEntity["offset"] = utf16Len($prefix);
+                    $mentionEntity["length"] = utf16Len($mentionText);
+                    $entities[] = $mentionEntity;
+                }
+                $forPayload = ["kind" => "text",
+                    "text" => $prefix . $mentionText,
+                    "entities" => $entities, "media_kind" => ""];
+            }
+        }
+    } else {
+        adminMessage($chat_id, "❌ برای فور روی پیام ریپلای کن یا لینک پیام رو بده.\n\n" . $forUsage);
+        return;
+    }
+
+    $commanderId = (int)($message["from"]["id"] ?? 0);
+    $probeLock = acquireLongOperationLock($chat_id);
+    if ($probeLock === false) {
+        adminMessage($chat_id, "⏳ توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن.");
+        return;
+    }
+    releaseLongOperationLock($probeLock);
+
+    bot("deleteMessage", [
+        "chat_id" => $chat_id,
+        "message_id" => $message_id
+    ]);
+
+    $starterName = trim(($message["from"]["first_name"] ?? "") . (!empty($message["from"]["username"]) ? " (@" . $message["from"]["username"] . ")" : ""));
+    $opIds = notifyOpStarted($commanderId, "فور", $forCount, "", $chat_id, $starterName);
+
+    spawnSpamJob($chat_id, 0, $forCount,
+        json_encode($forPayload, JSON_UNESCAPED_UNICODE),
+        "for", "", $commanderId, false,
+        $opIds["commander"], $opIds["owner"]);
+
+    return;
+}
+
+
+/*
+====================
 REPLAY ENEMY
 ====================
 */

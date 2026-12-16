@@ -3223,6 +3223,7 @@ function adminPermissionKeys()
         "enemy_system" => "📢 سیستم دشمن",
         "spam"   => "🔁 اسپم",
         "spam_enemy" => "🎯 اسپم دشمن",
+        "for"    => "🔁 فور",
         "repeat" => "🔂 تکرار",
         "text"   => "📝 متن‌ها",
         "token"  => "🤖 توکن‌ها",
@@ -3250,6 +3251,8 @@ function commandPermissionKey($text)
         ".تست توکن ها" => "token",
         ".spam enemy" => "spam_enemy",
         ".spam" => "spam", ".اسپم" => "spam",
+        // Edit 56 — .فور is an ATTACKER (main bot) command.
+        ".فور" => "for",
         ".replay" => "repeat", ".تکرار دشمن" => "repeat",
         ".تکرار" => "repeat", ".repeat" => "repeat",
         ".setenemy" => "enemy", ".تنظیم دشمن" => "enemy",
@@ -3444,10 +3447,10 @@ function ensureSelfbotSchema($pdo)
         }
     }
     $pdo->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
-    // Edit 54 — گوگل درایو OAuth refresh token (server-side only,
-    // keyed by uid; encrypted at rest when GDRIVE_ENCRYPTION_KEY
-    // is set). Byte-identical DDL in main.py, setup_database.php
-    // and selfBackupTableDDL().
+    // Edit 56 — گوگل درایو was REMOVED (menu/guide/api/OAuth route
+    // gone: Google blocks OAuth in Telegram's embedded webview).
+    // The gdrive_tokens table DDL stays only so existing DBs /
+    // backups keep their shape — nothing reads or writes it.
     $pdo->exec("CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)");
     // Edit 53 — ورود با سشن: the pasted Telethon session string
     // waits in self_login.session_string until the Python process
@@ -4112,7 +4115,6 @@ function selfReset()
         // swept back to defaults by not being kept.
         $keep = ["clock_base_name", "bio_clock_base",
             "bio_clock_last", "self_uptime_since", "dl_ledger",
-            "gdrive_connected", "gdrive_email",
             "presence_privacy_backup", "presence_original_base",
             "presence_exceptions"];
         $keys = $db->query("SELECT key FROM selfbot_state")
@@ -4168,6 +4170,17 @@ function selfOptionKeys()
         "recent_group_on", "recent_channel_on",
         "cur_usd", "cur_eur", "cur_usdt", "cur_coin",
     ]);
+}
+// Edit 56 — رنگ پنل contract: selfbot_state key `panel_color`,
+// values blue|yellow|purple|red|white, default purple. The
+// mini-app writes it via self_option_set (key panel_color) and
+// queues mini_panel_color {color}; the self/helper compose the
+// photo panel in that color.
+function panelColorValue($v)
+{
+    $v = strtolower(trim((string)$v));
+    return in_array($v, ["blue", "yellow", "purple", "red", "white"], true)
+        ? $v : "purple";
 }
 function selfStateMap()
 {
@@ -4268,6 +4281,7 @@ function selfOptionsGet()
                 ? (int)($counter["chat_id"] ?? 0) : 0,
         ],
         "currencies" => $currencies,
+        "panel_color" => panelColorValue($state["panel_color"] ?? ""),
         "word_filter" => is_array($words)
             ? array_values(array_filter(array_map("strval", $words))) : [],
     ];
@@ -4829,74 +4843,583 @@ function anonChatRevoke($target)
     }
     return ["ok" => true, "user_id" => $uid];
 }
-// Edit 55 — چت ناشناس queued actions. Unlike the per-self mini_*
-// actions, these ALWAYS queue into the MAIN db's helper_actions
-// (action mini_anon_groups / mini_anon_history / mini_anon_send,
-// payload + _nonce + requester_id): the groups/history/send all
-// belong to the main attacker bot + the main owner's self, so the
-// main process is the handler even when a granted user asks. The
-// result comes back in the main selfbot_state as
-// panel_result_anon_<x> = {"text":..,"data":{...contract...},
-// "nonce":..} — the same envelope selfPanelResult() reads.
-function anonQueueAction($action, $payload, $requesterId)
+// ---- Edit 56: چت ناشناس + .فور — MAIN BOT (attacker) side ----
+// ARCHITECTURE (Ali, explicit): the self (his account) and the
+// attacker (main bot + relays) are SEPARATE. چت ناشناس groups,
+// history and sending belong to the MAIN BOT, never the self:
+// Edit 55 queued mini_anon_* into the self process, which is
+// why چت ناشناس اسپم was answered by Rudi — that path is gone.
+// Nothing here queues anything for the self.
+//
+// Bot API limits, honestly: a bot CANNOT fetch old group
+// history. So the webhook captures every group message it sees
+// into anon_group_messages (index.php, before the fast-path
+// gate) and anon_groups is the registry of groups the main bot
+// is in (my_chat_member + group messages + known_chats seed).
+// History = last ~150 CAPTURED messages. Capture only sees
+// everything when the bot is a group ADMIN (privacy mode off
+// for admins); a plain member bot only receives commands,
+// replies to it and mentions — the UI empty-state says so.
+function ensureEdit56Tables()
 {
     global $db;
-    if (!in_array($action, ["anon_groups", "anon_history", "anon_send"], true)) {
-        return false;
+    static $done = false;
+    if ($done || !$db) return;
+    $done = true;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_groups(chat_id INTEGER PRIMARY KEY, title TEXT DEFAULT '', username TEXT DEFAULT '', type TEXT DEFAULT '', member_count INTEGER DEFAULT 0, bot_status TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, last_seen_at INTEGER DEFAULT 0, joined_at INTEGER DEFAULT 0)");
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, PRIMARY KEY(chat_id, message_id))");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_anon_msgs_chat ON anon_group_messages(chat_id, message_id)");
+        // Seed the registry from every group the bot already
+        // knows (known_chats, Edit 17) so groups joined before
+        // Edit 56 list immediately; status is verified lazily.
+        $db->exec("INSERT OR IGNORE INTO anon_groups (chat_id, title, username, type, member_count, last_seen_at) SELECT chat_id, COALESCE(title,''), COALESCE(username,''), COALESCE(type,''), COALESCE(member_count,0), COALESCE(updated_at,0) FROM known_chats");
+    } catch (Exception $e) {
     }
-    ensureEdit55Tables();
+}
+function anonMediaKind($msg)
+{
+    foreach (["photo", "video", "animation", "document", "sticker",
+              "voice", "audio", "video_note", "poll", "contact",
+              "location", "dice"] as $k) {
+        if (!empty($msg[$k])) return $k;
+    }
+    return "";
+}
+function anonRegisterGroup($chat, $status = null)
+{
+    global $db;
+    if (!is_array($chat)) return;
+    $type = (string)($chat["type"] ?? "");
+    if ($type !== "group" && $type !== "supergroup") return;
+    $id = (int)($chat["id"] ?? 0);
+    if ($id === 0) return;
+    ensureEdit56Tables();
+    try {
+        if ($status === null) {
+            $db->prepare("INSERT INTO anon_groups (chat_id, title, username, type, last_seen_at, joined_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, username = excluded.username, type = excluded.type, last_seen_at = excluded.last_seen_at")
+                ->execute([$id, (string)($chat["title"] ?? ""),
+                    (string)($chat["username"] ?? ""), $type,
+                    time(), time()]);
+        } else {
+            $db->prepare("INSERT INTO anon_groups (chat_id, title, username, type, bot_status, checked_at, last_seen_at, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, username = excluded.username, type = excluded.type, bot_status = excluded.bot_status, checked_at = excluded.checked_at, last_seen_at = excluded.last_seen_at")
+                ->execute([$id, (string)($chat["title"] ?? ""),
+                    (string)($chat["username"] ?? ""), $type,
+                    (string)$status, time(), time(), time()]);
+        }
+    } catch (Exception $e) {
+    }
+}
+// Capture one group message (webhook message / edited_message).
+// Service messages (join/leave/pin notices with no text/media)
+// are skipped. INSERT OR REPLACE keeps edits fresh.
+function anonCaptureMessage($msg)
+{
+    global $db;
+    if (!is_array($msg) || !is_array($msg["chat"] ?? null)) return;
+    $chat = $msg["chat"];
+    $type = (string)($chat["type"] ?? "");
+    if ($type !== "group" && $type !== "supergroup") return;
+    $chatId = (int)($chat["id"] ?? 0);
+    $msgId = (int)($msg["message_id"] ?? 0);
+    if ($chatId === 0 || $msgId === 0) return;
+    $text = (string)($msg["text"] ?? $msg["caption"] ?? "");
+    $kind = anonMediaKind($msg);
+    if ($text === "" && $kind === "") return;
+    ensureEdit56Tables();
+    anonRegisterGroup($chat);
+    $from = is_array($msg["from"] ?? null) ? $msg["from"] : [];
+    $senderId = (int)($from["id"] ?? 0);
+    $senderName = trim((string)($from["first_name"] ?? "")
+        . (!empty($from["last_name"]) ? " " . $from["last_name"] : ""));
+    $senderUsername = (string)($from["username"] ?? "");
+    if ($senderId === 0 && is_array($msg["sender_chat"] ?? null)) {
+        // Anonymous group admin: Telegram sends sender_chat.
+        $senderId = (int)($msg["sender_chat"]["id"] ?? 0);
+        $senderName = (string)($msg["sender_chat"]["title"] ?? "");
+        $senderUsername = (string)($msg["sender_chat"]["username"] ?? "");
+    }
+    try {
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            ->execute([$chatId, $msgId, $senderId, $senderName,
+                $senderUsername, $text,
+                (int)($msg["reply_to_message"]["message_id"] ?? 0),
+                $kind, (int)($msg["date"] ?? time())]);
+        // Keep the newest ~1000 captured messages per group;
+        // pruned occasionally, never on every message.
+        if ($msgId % 200 === 0) {
+            $db->prepare("DELETE FROM anon_group_messages WHERE chat_id = ? AND message_id NOT IN (SELECT message_id FROM anon_group_messages WHERE chat_id = ? ORDER BY message_id DESC LIMIT 1000)")
+                ->execute([$chatId, $chatId]);
+        }
+    } catch (Exception $e) {
+    }
+}
+// The main bot's OWN sends never come back through its webhook,
+// so jobs / anon send record them here directly (outgoing rows).
+function anonCaptureBotMessage($chatId, $msgId, $text, $mediaKind = "")
+{
+    global $db;
+    $chatId = (int)$chatId;
+    $msgId = (int)$msgId;
+    if ($chatId >= 0 || $msgId <= 0) return;
+    ensureEdit56Tables();
+    try {
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date) VALUES (?, ?, ?, 'اتکر اصلی', '', ?, 0, ?, ?)")
+            ->execute([$chatId, $msgId, (int)BOT_ID, (string)$text,
+                (string)$mediaKind, time()]);
+    } catch (Exception $e) {
+    }
+}
+// Whole-update capture, called from index.php BEFORE the
+// fast-path/permission gates so ordinary group chatter (the
+// bulk of history) is recorded too, not just commands.
+function anonCaptureUpdate($update)
+{
+    if (!is_array($update)) return;
+    if (is_array($update["my_chat_member"] ?? null)) {
+        $m = $update["my_chat_member"];
+        $status = (string)($m["new_chat_member"]["status"] ?? "");
+        if ($status !== "") {
+            anonRegisterGroup($m["chat"] ?? null, $status);
+        }
+    }
+    foreach (["message", "edited_message"] as $k) {
+        if (is_array($update[$k] ?? null)) {
+            anonCaptureMessage($update[$k]);
+        }
+    }
+}
+// Main bot's status in a group, cached in anon_groups for
+// 10 minutes (getChatMember verify). A transient API error
+// keeps the last known status; only a definitive
+// not-a-member/kicked/chat-not-found marks the bot out.
+function anonBotStatus($chatId, $force = false)
+{
+    global $db;
+    $chatId = (int)$chatId;
+    ensureEdit56Tables();
+    $row = null;
+    try {
+        $stmt = $db->prepare("SELECT * FROM anon_groups WHERE chat_id = ?");
+        $stmt->execute([$chatId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Exception $e) {
+    }
+    if (!$force && $row && ($row["bot_status"] ?? "") !== ""
+        && (time() - (int)($row["checked_at"] ?? 0)) < 600) {
+        return (string)$row["bot_status"];
+    }
+    $res = bot("getChatMember",
+        ["chat_id" => $chatId, "user_id" => (int)BOT_ID]);
+    if (!empty($res["ok"]) && !empty($res["result"]["status"])) {
+        $status = (string)$res["result"]["status"];
+        try {
+            $db->prepare("INSERT INTO anon_groups (chat_id, bot_status, checked_at, last_seen_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET bot_status = excluded.bot_status, checked_at = excluded.checked_at")
+                ->execute([$chatId, $status, time(), time()]);
+        } catch (Exception $e) {
+        }
+        return $status;
+    }
+    $desc = strtolower((string)($res["description"] ?? ""));
+    if (strpos($desc, "not a member") !== false
+        || strpos($desc, "chat not found") !== false
+        || strpos($desc, "kicked") !== false
+        || strpos($desc, "user not found") !== false
+        || strpos($desc, "bot was kicked") !== false) {
+        try {
+            $db->prepare("INSERT INTO anon_groups (chat_id, bot_status, checked_at, last_seen_at) VALUES (?, 'left', ?, ?) ON CONFLICT(chat_id) DO UPDATE SET bot_status = 'left', checked_at = excluded.checked_at")
+                ->execute([$chatId, time(), time()]);
+        } catch (Exception $e) {
+        }
+        return "left";
+    }
+    // Transient failure: trust the registry (known_chats only
+    // ever held groups the bot actually saw messages in).
+    if ($row && ($row["bot_status"] ?? "") !== "") {
+        return (string)$row["bot_status"];
+    }
+    return $row ? "member" : "";
+}
+function anonGroupRow($chatId)
+{
+    global $db;
+    ensureEdit56Tables();
+    try {
+        $stmt = $db->prepare("SELECT * FROM anon_groups WHERE chat_id = ?");
+        $stmt->execute([(int)$chatId]);
+        return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+// Group list for چت ناشناس: ONLY groups the main bot is in
+// (registry + getChatMember verify), never the self's dialogs.
+function anonGroupsList()
+{
+    global $db;
+    ensureEdit56Tables();
+    $rows = [];
+    try {
+        $rows = $db->query("SELECT * FROM anon_groups ORDER BY last_seen_at DESC")
+            ->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    } catch (Exception $e) {
+    }
+    $out = [];
+    $refreshed = 0;
+    foreach ($rows as $r) {
+        $cid = (int)$r["chat_id"];
+        $status = anonBotStatus($cid);
+        if (!in_array($status,
+                ["creator", "administrator", "member", "restricted"],
+                true)) {
+            continue;
+        }
+        $title = (string)($r["title"] ?? "");
+        $username = (string)($r["username"] ?? "");
+        $members = (int)($r["member_count"] ?? 0);
+        // Refresh title/member count when stale or unknown,
+        // capped so a long list never hammers the API.
+        if ($refreshed < 20 && ($members === 0 || $title === ""
+            || (time() - (int)($r["checked_at"] ?? 0)) > 3600)) {
+            $refreshed++;
+            $chat = bot("getChat", ["chat_id" => $cid]);
+            if (!empty($chat["ok"]) && !empty($chat["result"]["id"])) {
+                $title = (string)($chat["result"]["title"] ?? $title);
+                $username = (string)($chat["result"]["username"] ?? $username);
+                $cnt = bot("getChatMemberCount", ["chat_id" => $cid]);
+                if (!empty($cnt["ok"])) $members = (int)($cnt["result"] ?? 0);
+                try {
+                    $db->prepare("UPDATE anon_groups SET title = ?, username = ?, member_count = ? WHERE chat_id = ?")
+                        ->execute([$title, $username, $members, $cid]);
+                } catch (Exception $e) {
+                }
+            }
+        }
+        $out[] = [
+            "id" => $cid,
+            "title" => $title !== "" ? $title : ("ID: " . $cid),
+            "username" => $username,
+            "members" => $members > 0 ? $members : null,
+            "photo" => null,
+            "is_admin" => in_array($status,
+                ["creator", "administrator"], true),
+            "bot_status" => $status,
+        ];
+    }
+    return $out;
+}
+function anonHistory($chatId, $afterId)
+{
+    global $db;
+    $chatId = (int)$chatId;
+    $afterId = (int)$afterId;
+    $row = anonGroupRow($chatId);
+    if (!$row) {
+        return ["ok" => false,
+            "error" => "این گروه رو ربات اصلی نمی‌شناسه — اول ربات اصلی رو توی گروه ادمین کن."];
+    }
+    $status = anonBotStatus($chatId);
+    if (in_array($status, ["left", "kicked"], true)) {
+        return ["ok" => false,
+            "error" => "ربات اصلی دیگه توی این گروه نیست."];
+    }
+    ensureEdit56Tables();
+    $rows = [];
+    try {
+        if ($afterId > 0) {
+            $stmt = $db->prepare("SELECT * FROM anon_group_messages WHERE chat_id = ? AND message_id > ? ORDER BY message_id ASC LIMIT 150");
+            $stmt->execute([$chatId, $afterId]);
+        } else {
+            $stmt = $db->prepare("SELECT * FROM (SELECT * FROM anon_group_messages WHERE chat_id = ? ORDER BY message_id DESC LIMIT 150) ORDER BY message_id ASC");
+            $stmt->execute([$chatId]);
+        }
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    } catch (Exception $e) {
+    }
+    $messages = [];
+    $lastId = $afterId;
+    foreach ($rows as $r) {
+        $mid = (int)$r["message_id"];
+        if ($mid > $lastId) $lastId = $mid;
+        $messages[] = [
+            "id" => $mid,
+            "sender_id" => (int)$r["sender_id"],
+            "sender_name" => (string)($r["sender_name"] ?? ""),
+            "sender_username" => (string)($r["sender_username"] ?? ""),
+            "text" => (string)($r["text"] ?? ""),
+            "media_kind" => (string)($r["media_kind"] ?? ""),
+            "reply_to_id" => (int)($r["reply_to_message_id"] ?? 0),
+            "time" => (int)($r["date"] ?? 0),
+            "out" => (int)$r["sender_id"] === (int)BOT_ID,
+        ];
+    }
+    $data = ["messages" => $messages, "last_id" => $lastId,
+        "group_id" => $chatId,
+        "is_admin" => in_array($status,
+            ["creator", "administrator"], true)];
+    if ($afterId === 0 && !$messages) {
+        $data["empty_note"] = "هنوز پیامی ثبت نشده — پیام‌های گروه از وقتی ربات اصلی ادمین شده اینجا ثبت می‌شن. پیام‌های قبل از اون رو ربات نمی‌تونه ببینه.";
+    }
+    return ["ok" => true, "data" => $data];
+}
+// Spawn spam_job.php exactly like the .spam command does
+// (detached, per-chat lock already probed by the caller).
+function spawnSpamJob($chatId, $replyTo, $count, $text, $mode,
+    $extra, $commanderId, $useHtml, $opMsgId, $ownerMsgId)
+{
+    $job = __DIR__ . "/spam_job.php";
+    $cmd = "nohup php " . escapeshellarg($job)
+        . " " . escapeshellarg((string)(int)$chatId)
+        . " " . escapeshellarg((string)(int)$replyTo)
+        . " " . escapeshellarg((string)(int)$count)
+        . " " . escapeshellarg(base64_encode((string)$text))
+        . " " . escapeshellarg((string)$mode)
+        . " " . escapeshellarg(base64_encode((string)$extra))
+        . " " . escapeshellarg((string)(int)$commanderId)
+        . " " . escapeshellarg($useHtml ? "1" : "0")
+        . " " . escapeshellarg((string)(int)$opMsgId)
+        . " " . escapeshellarg((string)(int)$ownerMsgId)
+        . " > /dev/null 2>&1 &";
+    shell_exec($cmd);
+}
+function spawnRepeatJob($chatId, $userId, $username, $firstName,
+    $count, $replyTo, $commanderId, $random, $opMsgId, $ownerMsgId)
+{
+    $job = __DIR__ . "/repeat_job.php";
+    $cmd = "nohup php " . escapeshellarg($job)
+        . " " . escapeshellarg((string)(int)$chatId)
+        . " " . escapeshellarg((string)(int)$userId)
+        . " " . escapeshellarg((string)$username)
+        . " " . escapeshellarg((string)$firstName)
+        . " " . escapeshellarg((string)(int)$count)
+        . " " . escapeshellarg((string)(int)$replyTo)
+        . " " . escapeshellarg((string)(int)$commanderId)
+        . " " . escapeshellarg($random ? "1" : "0")
+        . " " . escapeshellarg((string)(int)$opMsgId)
+        . " " . escapeshellarg((string)(int)$ownerMsgId)
+        . " > /dev/null 2>&1 &";
+    shell_exec($cmd);
+}
+// چت ناشناس send — every mode runs on attacker infra:
+// chat = main bot sendMessage; اسپم/تکرار = spam/repeat jobs
+// (main bot + relays); دشمن = main-bot enemy + repeat job;
+// فور = copyMessage job (main bot only, see spam_job mode for).
+function anonSend($requesterId, $payload)
+{
+    global $db;
+    $requesterId = (int)$requesterId;
     $payload = is_array($payload) ? $payload : [];
-    // Sanitize to the contract shape; never queue arbitrary keys.
-    $clean = [];
-    if ($action === "anon_history" || $action === "anon_send") {
-        $clean["group_id"] = (int)($payload["group_id"] ?? 0);
-        if ($clean["group_id"] === 0) return false;
+    $chatId = (int)($payload["group_id"] ?? 0);
+    $mode = (string)($payload["mode"] ?? "chat");
+    $text = mb_substr(trim((string)($payload["text"] ?? "")), 0, 4096);
+    $replyTo = (int)($payload["reply_to_id"] ?? 0);
+    $count = (int)($payload["count"] ?? 0);
+    if ($chatId >= 0
+        || !in_array($mode, ["chat", "spam", "repeat", "enemy", "for"], true)) {
+        return ["ok" => false,
+            "error" => "درخواست چت ناشناس نامعتبره — گروه/متن/تعداد رو چک کن."];
     }
-    if ($action === "anon_history") {
-        $clean["after_id"] = (int)($payload["after_id"] ?? 0);
+    if ($mode !== "chat" && ($count < 5 || $count > 1000)) {
+        return ["ok" => false,
+            "error" => "تعداد باید بین ۵ تا ۱۰۰۰ باشه."];
     }
-    if ($action === "anon_send") {
-        $mode = (string)($payload["mode"] ?? "chat");
-        if (!in_array($mode, ["chat", "spam", "repeat", "enemy", "for"], true)) {
-            return false;
+    if ($mode !== "enemy" && $mode !== "for" && $text === "") {
+        return ["ok" => false, "error" => "اول پیام رو بنویس."];
+    }
+    if ($mode === "for" && $replyTo <= 0 && $text === "") {
+        return ["ok" => false,
+            "error" => "برای فور روی یه پیام بزن تا انتخاب بشه، یا متن رو بنویس."];
+    }
+    $row = anonGroupRow($chatId);
+    if (!$row) {
+        return ["ok" => false,
+            "error" => "این گروه رو ربات اصلی نمی‌شناسه — اول ربات اصلی رو توی گروه ادمین کن."];
+    }
+    $status = anonBotStatus($chatId);
+    if (in_array($status, ["left", "kicked"], true)) {
+        return ["ok" => false,
+            "error" => "ربات اصلی دیگه توی این گروه نیست."];
+    }
+    // Target (تکرار/دشمن): explicit payload, else the sender of
+    // the replied-to captured message.
+    $targetId = (int)($payload["target_id"] ?? 0);
+    $targetUsername = ltrim(trim((string)($payload["target_username"] ?? "")), "@");
+    $targetName = "";
+    if ($replyTo > 0) {
+        try {
+            $stmt = $db->prepare("SELECT sender_id, sender_name, sender_username FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
+            $stmt->execute([$chatId, $replyTo]);
+            $src = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($src) {
+                if ($targetId <= 0) $targetId = (int)$src["sender_id"];
+                if ($targetUsername === "") {
+                    $targetUsername = (string)($src["sender_username"] ?? "");
+                }
+                $targetName = (string)($src["sender_name"] ?? "");
+            }
+        } catch (Exception $e) {
         }
-        $clean["mode"] = $mode;
-        $clean["text"] = mb_substr(trim((string)($payload["text"] ?? "")), 0, 4096);
-        $clean["reply_to_id"] = (int)($payload["reply_to_id"] ?? 0);
-        $count = (int)($payload["count"] ?? 0);
-        if ($mode === "for") {
-            if ($count < 5 || $count > 1000) return false;
-            $clean["count"] = $count;
-        } elseif ($mode !== "chat") {
-            if ($count < 1 || $count > 1000) $count = 5;
-            $clean["count"] = $count;
+    }
+    if ($mode === "chat") {
+        $data = ["chat_id" => $chatId, "text" => $text];
+        if ($replyTo > 0) {
+            $data["reply_to_message_id"] = $replyTo;
+            $data["allow_sending_without_reply"] = true;
         }
-        if ($mode !== "enemy" && $clean["text"] === "") return false;
-        // دشمن mode targets a sender (reply target or explicit id).
-        $clean["target_id"] = (int)($payload["target_id"] ?? 0);
-        $clean["target_username"] = ltrim(trim((string)($payload["target_username"] ?? "")), "@");
+        $res = bot("sendMessage", $data);
+        if (empty($res["ok"])) {
+            return ["ok" => false,
+                "error" => "پیام ارسال نشد — ربات اصلی باید توی گروه باشه و اجازه ارسال داشته باشه."];
+        }
+        $mid = (int)($res["result"]["message_id"] ?? 0);
+        anonCaptureBotMessage($chatId, $mid, $text);
+        return ["ok" => true, "text" => "ارسال شد", "data" => [
+            "ok" => true, "mode" => "chat",
+            "message" => [
+                "id" => $mid, "sender_id" => (int)BOT_ID,
+                "sender_name" => "اتکر اصلی", "sender_username" => "",
+                "text" => $text, "media_kind" => "",
+                "reply_to_id" => $replyTo, "time" => time(),
+                "out" => true,
+            ],
+        ]];
+    }
+    // Long modes share the per-chat operation lock with
+    // .spam/.تکرار/.فور — one operation per group at a time.
+    $probe = acquireLongOperationLock($chatId);
+    if ($probe === false) {
+        return ["ok" => false,
+            "error" => "توی این گپ یه عملیات دیگه در حال اجراست. اول متوقفش کن."];
+    }
+    releaseLongOperationLock($probe);
+    if ($mode === "spam") {
+        if (!getActiveSenders($chatId, $requesterId)) {
+            return ["ok" => false,
+                "error" => "همه اتکرها برای این گروه یا برای تو خاموش هستن — اول از بخش گروه‌ها یا دسترسی‌ها یکی رو روشن کن."];
+        }
+        $op = notifyOpStarted($requesterId, "اسپم چت ناشناس",
+            $count, "", $chatId);
+        spawnSpamJob($chatId, $replyTo, $count, $text, "text", "",
+            $requesterId, false, $op["commander"], $op["owner"]);
+        return ["ok" => true, "text" => "اسپم شروع شد",
+            "data" => ["ok" => true, "mode" => $mode, "count" => $count]];
+    }
+    if ($mode === "repeat" || $mode === "enemy") {
+        if ($targetId <= 0 && $targetUsername === "") {
+            return ["ok" => false,
+                "error" => "اول روی پیام طرف بزن تا انتخاب بشه."];
+        }
+        if ($mode === "enemy" && $targetId > 0) {
+            // دشمن on the ATTACKER side: the main bot's enemy
+            // list (auto-reply + scheduled spam), not the self's.
+            addEnemy($targetId, $targetUsername,
+                $targetName !== "" ? $targetName : "Unknown",
+                $requesterId);
+        }
+        if ($mode === "repeat" && $text !== "") {
+            // Typed text repeated with a real tag on the target.
+            $mention = $targetUsername !== ""
+                ? "@" . $targetUsername
+                : '<a href="tg://user?id=' . $targetId . '">'
+                    . htmlspecialchars($targetName !== ""
+                        ? $targetName : "کاربر", ENT_QUOTES, "UTF-8")
+                    . "</a>";
+            $html = htmlspecialchars($text, ENT_QUOTES, "UTF-8")
+                . "\n" . $mention;
+            $op = notifyOpStarted($requesterId, "تکرار چت ناشناس",
+                $count, "", $chatId);
+            spawnSpamJob($chatId, $replyTo, $count, $html, "text",
+                "", $requesterId, true, $op["commander"], $op["owner"]);
+        } else {
+            if (!getEnemyTexts()) {
+                return ["ok" => false,
+                    "error" => "هنوز متنی ثبت نشده — اول از بخش متن‌ها متن اضافه کن."];
+            }
+            $op = notifyOpStarted($requesterId,
+                $mode === "enemy" ? "دشمن چت ناشناس" : "تکرار چت ناشناس",
+                $count, "", $chatId);
+            spawnRepeatJob($chatId, $targetId, $targetUsername,
+                $targetName !== "" ? $targetName : "Unknown",
+                $count, $replyTo, $requesterId,
+                $mode === "enemy", $op["commander"], $op["owner"]);
+        }
+        return ["ok" => true,
+            "text" => $mode === "enemy" ? "دشمن شروع شد" : "تکرار شروع شد",
+            "data" => ["ok" => true, "mode" => $mode, "count" => $count]];
+    }
+    // فور: copy the replied message N times (main bot), or
+    // repeat the typed text when nothing is selected.
+    if ($replyTo > 0) {
+        $kind = "";
+        try {
+            $stmt = $db->prepare("SELECT media_kind FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
+            $stmt->execute([$chatId, $replyTo]);
+            $kind = (string)($stmt->fetchColumn() ?: "");
+        } catch (Exception $e) {
+        }
+        $op = notifyOpStarted($requesterId, "فور چت ناشناس",
+            $count, "", $chatId);
+        spawnSpamJob($chatId, 0, $count,
+            json_encode(["kind" => "copy",
+                "from_chat_id" => $chatId, "message_id" => $replyTo,
+                "media_kind" => $kind], JSON_UNESCAPED_UNICODE),
+            "for", "", $requesterId, false,
+            $op["commander"], $op["owner"]);
+    } else {
+        $op = notifyOpStarted($requesterId, "فور چت ناشناس",
+            $count, "", $chatId);
+        spawnSpamJob($chatId, 0, $count, $text, "text", "",
+            $requesterId, false, $op["commander"], $op["owner"]);
+    }
+    return ["ok" => true, "text" => "فور شروع شد",
+        "data" => ["ok" => true, "mode" => "for", "count" => $count]];
+}
+// Synchronous چت ناشناس execution (Edit 56). The result
+// envelope is ALSO stored as panel_result_anon_<x> in the main
+// db so the Edit 55 queue/poll contract (self_panel_action +
+// self_panel_result with a nonce) keeps working for any client
+// still using it — but nothing is queued for the self anymore.
+function anonExecute($action, $payload, $requesterId)
+{
+    global $db;
+    if (!in_array($action,
+            ["anon_groups", "anon_history", "anon_send"], true)) {
+        return ["ok" => false, "error" => "اکشن نامعتبر."];
+    }
+    ensureEdit56Tables();
+    if ($action === "anon_groups") {
+        $r = ["ok" => true, "text" => "",
+            "data" => ["groups" => anonGroupsList()]];
+    } elseif ($action === "anon_history") {
+        $r = anonHistory((int)($payload["group_id"] ?? 0),
+            (int)($payload["after_id"] ?? 0));
+        if (!empty($r["ok"])) $r["text"] = "";
+    } else {
+        $r = anonSend($requesterId, $payload);
     }
     try {
         $nonce = bin2hex(random_bytes(8));
     } catch (Exception $e) {
         $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
     }
-    $clean["_nonce"] = $nonce;
-    $clean["requester_id"] = (int)$requesterId;
+    $r["nonce"] = $nonce;
     try {
-        $db->exec("CREATE TABLE IF NOT EXISTS helper_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', created_at INTEGER DEFAULT 0)");
-        $db->prepare("INSERT INTO helper_actions (user_id, action, payload, status, created_at) VALUES (?, ?, ?, 'pending', ?)")
-            ->execute([(int)$requesterId, "mini_" . $action,
-                json_encode($clean, JSON_UNESCAPED_UNICODE), time()]);
+        $db->exec("CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)");
+        $db->prepare("INSERT INTO selfbot_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            ->execute(["panel_result_" . $action, json_encode([
+                "text" => (string)($r["text"] ?? ($r["error"] ?? "")),
+                "data" => $r["data"] ?? ["error" => $r["error"] ?? ""],
+                "nonce" => $nonce,
+            ], JSON_UNESCAPED_UNICODE)]);
     } catch (Exception $e) {
-        return false;
     }
-    return $nonce;
+    return $r;
 }
 function anonPanelResult($action, $nonce = "")
 {
     global $db;
-    if (!in_array($action, ["anon_groups", "anon_history", "anon_send"], true)) {
+    if (!in_array($action,
+            ["anon_groups", "anon_history", "anon_send"], true)) {
         return ["done" => false, "text" => "", "data" => []];
     }
     $raw = "";
@@ -4906,26 +5429,28 @@ function anonPanelResult($action, $nonce = "")
         $raw = (string)($stmt->fetchColumn() ?: "");
     } catch (Exception $e) {
     }
-    $text = "";
-    $data = [];
-    $resultNonce = null;
     $decoded = json_decode($raw, true);
-    if (is_array($decoded) && array_key_exists("text", $decoded)) {
-        $text = (string)$decoded["text"];
-        $data = is_array($decoded["data"] ?? null) ? $decoded["data"] : [];
-        $resultNonce = (string)($decoded["nonce"] ?? "");
-    } elseif (is_array($decoded)) {
-        // Tolerate a bare contract object as the result.
-        $data = $decoded;
-        $resultNonce = (string)($decoded["nonce"] ?? "");
-    } elseif ($raw !== "") {
-        $text = $raw;
+    if (!is_array($decoded)) {
+        return ["done" => false, "text" => "", "data" => []];
     }
+    $resultNonce = (string)($decoded["nonce"] ?? "");
     if ($nonce !== "" && $resultNonce !== (string)$nonce) {
         return ["done" => false, "text" => "", "data" => []];
     }
-    $done = $nonce !== "" && $resultNonce === (string)$nonce;
-    return ["done" => $done, "text" => $text, "data" => $data];
+    return ["done" => $nonce !== "" && $resultNonce === (string)$nonce,
+        "text" => (string)($decoded["text"] ?? ""),
+        "data" => is_array($decoded["data"] ?? null)
+            ? $decoded["data"] : []];
+}
+// Persian/Arabic-Indic digits -> ASCII (for .فور ۱۰ etc.).
+function normalizeFaDigits($s)
+{
+    return strtr((string)$s, [
+        "۰" => "0", "۱" => "1", "۲" => "2", "۳" => "3", "۴" => "4",
+        "۵" => "5", "۶" => "6", "۷" => "7", "۸" => "8", "۹" => "9",
+        "٠" => "0", "١" => "1", "٢" => "2", "٣" => "3", "٤" => "4",
+        "٥" => "5", "٦" => "6", "٧" => "7", "٨" => "8", "٩" => "9",
+    ]);
 }
 // Edit 55 — full subscriber detail for the main owner (tap a
 // subscriber profile): subscription, helper, every toggle/status
@@ -5069,10 +5594,13 @@ function selfAccountDetail($uid)
             "anon_access" => anonChatHasAccess($uid),
             "spam_method" => ($state["spam_method"] ?? "") === "helper" ? "helper" : "account",
             "lastseen_dest" => ($state["lastseen_dest"] ?? "") === "helper" ? "helper" : "saved",
-            "gdrive" => [
-                "connected" => (($state["gdrive_connected"] ?? "0") === "1"),
-                "email" => (string)($state["gdrive_email"] ?? ""),
-            ],
+            // Edit 56 — رنگ پنل (panel_color state key, default
+            // purple) + the extra summary bits the user's own
+            // profile page shows (timed latest, ping time).
+            "panel_color" => panelColorValue($state["panel_color"] ?? ""),
+            "online" => $processUp && $connected === 1,
+            "timed_latest" => (string)($summary["timed"]["latest"] ?? ""),
+            "ping_at" => (int)($summary["ping"]["at"] ?? 0),
         ],
         "options" => $options,
         "summary" => $summary,
@@ -5134,6 +5662,7 @@ function selfBackupMainTables()
 {
     return [
         "admin_permissions", "admin_states", "admins", "anon_chat_access",
+        "anon_groups", "anon_group_messages",
         "attacker_speed", "bot_tokens",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
         "gdrive_tokens", "helper_actions", "helper_panel_state",
@@ -5157,6 +5686,8 @@ function selfBackupTableDDL()
 {
     return [
         "anon_chat_access" => "CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)",
+        "anon_groups" => "CREATE TABLE IF NOT EXISTS anon_groups(chat_id INTEGER PRIMARY KEY, title TEXT DEFAULT '', username TEXT DEFAULT '', type TEXT DEFAULT '', member_count INTEGER DEFAULT 0, bot_status TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, last_seen_at INTEGER DEFAULT 0, joined_at INTEGER DEFAULT 0)",
+        "anon_group_messages" => "CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, PRIMARY KEY(chat_id, message_id))",
         "attacker_speed" => "CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)",
         "admin_permissions" => "CREATE TABLE IF NOT EXISTS admin_permissions(admin_id INTEGER, perm_key TEXT, allowed INTEGER DEFAULT 1, PRIMARY KEY(admin_id, perm_key))",
         "admin_states" => "CREATE TABLE IF NOT EXISTS admin_states(admin_id INTEGER, state TEXT, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0, PRIMARY KEY(admin_id))",
@@ -5227,6 +5758,8 @@ function selfBackupTableLabel($table)
         "gdrive_tokens" => "گوگل درایو",
         "attacker_speed" => "سرعت اتکر",
         "anon_chat_access" => "دسترسی چت ناشناس",
+        "anon_groups" => "گروه‌های چت ناشناس",
+        "anon_group_messages" => "پیام‌های چت ناشناس",
         "hidden_groups" => "گروه‌های مخفی",
         "user_attackers" => "اتکرهای کاربران",
         "user_settings" => "تنظیمات کاربران",

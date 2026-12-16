@@ -120,7 +120,13 @@ while ($remaining > 0) {
             $msgEntities = [$e];
         }
 
-        sendTaggedMessage($sender, $chatId, $msgText, $msgEntities, $replyTo);
+        $sendRes = sendTaggedMessage($sender, $chatId, $msgText, $msgEntities, $replyTo);
+        // Edit 56 — چت ناشناس history: record the main bot's
+        // own sends (they never return via the webhook).
+        if ($sender === null && !empty($sendRes["ok"])) {
+            anonCaptureBotMessage($chatId,
+                (int)($sendRes["result"]["message_id"] ?? 0), $msgText);
+        }
     }
 
     $remaining -= $chunk;

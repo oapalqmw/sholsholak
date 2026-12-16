@@ -86,6 +86,16 @@ foreach (["message", "edited_message", "callback_query"] as $updKey) {
     }
 }
 
+// Edit 56 — چت ناشناس capture (MAIN BOT side, never the self):
+// every group message the webhook sees is recorded into
+// anon_group_messages + the anon_groups registry, BEFORE the
+// fast-path/permission gates — ordinary chatter is the history.
+// Bot API cannot fetch old messages, so this capture (complete
+// only while the bot is a group admin) IS the history source.
+// NOTE: my_chat_member updates only arrive if the webhook's
+// allowed_updates includes them (deploy-time setWebhook).
+anonCaptureUpdate($update);
+
 // Edit 17 — text-file import: an admin who tapped "load text
 // file" in the mini app is expected to send a .txt document in
 // the bot's private chat. Each non-empty line becomes a text.

@@ -19,6 +19,13 @@ Modes (same as .spam):
   sticker   — extra_b64 is the saved sticker file_id.
   gif       — extra_b64 is the saved gif file_id.
   savedtext — extra_b64 is the saved enemy text.
+  for       — Edit 56 .فور / چت ناشناس فور: text_b64 is a JSON
+              payload {kind:"copy", from_chat_id, message_id,
+              caption?, caption_entities?, mention_after?,
+              media_kind?} copied N times with copyMessage, or
+              {kind:"text", text, entities?} sent N times.
+              MAIN BOT ONLY (relays may not see the source
+              chat), 5-copy batches with 1s rest, 429 retry.
 
 Usage:
   php spam_job.php <chat_id> <reply_to|0> <count> <text_b64> <mode> <extra_b64> <commander_id> <use_html> [op_msg_id] [owner_msg_id]
@@ -47,10 +54,17 @@ if ($text === false) {
     $text = "";
 }
 $text = trim($text);
-$mode = in_array($argv[5], ["text", "sticker", "gif", "savedtext"], true) ? $argv[5] : "text";
+$mode = in_array($argv[5], ["text", "sticker", "gif", "savedtext", "for"], true) ? $argv[5] : "text";
 $extra = base64_decode($argv[6], true);
 if ($extra === false) {
     $extra = "";
+}
+$forPayload = null;
+if ($mode === "for") {
+    $forPayload = json_decode($text, true);
+    if (!is_array($forPayload)) {
+        exit(0);
+    }
 }
 $commanderId = (int)$argv[7];
 $useHtml = (int)$argv[8] === 1;
@@ -85,6 +99,11 @@ clearLongOperationStop($chatId);
 // (Edit 17: muted bots never send), exactly like .spam:
 // 5-message turns, cycling senders in order, 1s between turns.
 $senders = getActiveSenders($chatId, $commanderId > 0 ? $commanderId : null);
+if ($mode === "for") {
+    // .فور copies with the MAIN bot only: a relay that is not
+    // in the source chat cannot copyMessage from it.
+    $senders = [null];
+}
 if (!$senders) {
     releaseLongOperationLock($operationLock);
     exit(0);
@@ -120,7 +139,7 @@ try {
     $speedMode = "default";
     $msgsPerAttacker = 5;
 }
-$turnChunk = ($speedMode === "custom") ? $msgsPerAttacker : 5;
+$turnChunk = ($mode === "for") ? 5 : (($speedMode === "custom") ? $msgsPerAttacker : 5);
 $turnRest = ($speedMode === "default") ? 1 : 0;
 
 $remaining = $count;
@@ -151,7 +170,31 @@ while ($remaining > 0) {
             break 2;
         }
 
-        if ($mode === "sticker") {
+        if ($mode === "for") {
+            if (($forPayload["kind"] ?? "copy") === "text") {
+                $sendMethod = "sendMessage";
+                $data = ["chat_id" => $chatId,
+                    "text" => (string)($forPayload["text"] ?? "")];
+                if (!empty($forPayload["entities"])) {
+                    $data["entities"] = json_encode(
+                        $forPayload["entities"], JSON_UNESCAPED_UNICODE);
+                }
+            } else {
+                $sendMethod = "copyMessage";
+                $data = ["chat_id" => $chatId,
+                    "from_chat_id" => (int)($forPayload["from_chat_id"] ?? $chatId),
+                    "message_id" => (int)($forPayload["message_id"] ?? 0)];
+                if (array_key_exists("caption", $forPayload)
+                    && $forPayload["caption"] !== null) {
+                    $data["caption"] = (string)$forPayload["caption"];
+                    if (!empty($forPayload["caption_entities"])) {
+                        $data["caption_entities"] = json_encode(
+                            $forPayload["caption_entities"],
+                            JSON_UNESCAPED_UNICODE);
+                    }
+                }
+            }
+        } elseif ($mode === "sticker") {
             $sendMethod = "sendSticker";
             $data = ["chat_id" => $chatId, "sticker" => $extra, "reply_to_message_id" => $replyTo];
         } elseif ($mode === "gif") {
@@ -193,6 +236,46 @@ while ($remaining > 0) {
 
         if (!empty($sendResult["ok"])) {
             $sentPerSender[$senderIndex]++;
+            // Edit 56 — record the main bot's own group sends
+            // for چت ناشناس history (they never come back
+            // through the webhook). Relay sends DO arrive via
+            // the webhook as ordinary group messages.
+            if ($sender === null) {
+                $capText = "";
+                $capKind = "";
+                if ($mode === "for") {
+                    $capText = (string)($forPayload["caption"]
+                        ?? $forPayload["text"] ?? "");
+                    $capKind = (string)($forPayload["media_kind"] ?? "");
+                } elseif ($mode === "sticker") {
+                    $capKind = "sticker";
+                } elseif ($mode === "gif") {
+                    $capKind = "animation";
+                } else {
+                    $capText = strip_tags((string)($data["text"] ?? ""));
+                }
+                anonCaptureBotMessage($chatId,
+                    (int)($sendResult["result"]["message_id"] ?? 0),
+                    $capText, $capKind);
+            }
+            // .فور on a sticker + @user: stickers take no
+            // caption, so the tag follows as its own message.
+            if ($mode === "for"
+                && !empty($forPayload["mention_after"])) {
+                $mData = ["chat_id" => $chatId,
+                    "text" => (string)$forPayload["mention_after"]];
+                if (!empty($forPayload["mention_entities"])) {
+                    $mData["entities"] = json_encode(
+                        $forPayload["mention_entities"],
+                        JSON_UNESCAPED_UNICODE);
+                }
+                $mRes = bot("sendMessage", $mData);
+                if (!empty($mRes["ok"])) {
+                    anonCaptureBotMessage($chatId,
+                        (int)($mRes["result"]["message_id"] ?? 0),
+                        (string)$forPayload["mention_after"]);
+                }
+            }
         } else {
             // Keep the last failure reason per sender so the PV
             // report can say WHY a relay bot sent nothing.
@@ -235,8 +318,10 @@ if ($commanderId > 0) {
         $modeLabel = "\n🎞️ گیف";
     } elseif ($mode === "savedtext") {
         $modeLabel = "\n📝 متن ذخیره‌شده";
+    } elseif ($mode === "for") {
+        $modeLabel = "\n🔁 فور";
     }
-    $reportText = "📊 نتیجه اسپم (ارسال شده: {$totalSent} از {$count}):{$modeLabel}\n" . implode("\n", $reportLines);
+    $reportText = "📊 نتیجه " . ($mode === "for" ? "فور" : "اسپم") . " (ارسال شده: {$totalSent} از {$count}):{$modeLabel}\n" . implode("\n", $reportLines);
     // Edit 18: when the spam ends WITHOUT Cancel, the very
     // "started" notice is edited into the result — no second
     // message, and the edit drops the Cancel button. When it was
