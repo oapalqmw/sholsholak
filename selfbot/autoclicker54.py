@@ -152,6 +152,24 @@ paginated episode pickers; selected episode links are then
 fetched sequentially through the normal flow (joined channels
 kept across episodes).  <3 episodes keeps Edit 55 behaviour.
 
+Edit 57 (uploader-link detection)
+---------------------------------
+Quality text-links are UPLOADER links: >2 of them in one
+message = an uploader box, never a forced-join gate and never
+a channel link presented as «دانلود کنم؟».  The picker shows
+the qualities as glass options first; tapping a quality asks
+فقط یه قسمت / ادامه تا کدوم قسمت؟ (range) / همه قسمت‌ها با
+همین کیفیت, then fetches with that same quality.  The Edit 56
+«انتخاب تکی» / «انتخاب گرفتن قسمت» modes stay below the
+quality grid.  Two labeled download links (TeenMovix «دانلود
+تریلر» / «دانلود زیرنویس چسبیده») show both with their own
+text on the buttons, tap fetches that one, plus «هر دو رو
+بگیر».  Promo/guide/channel links (خرید VPN, کانال راهنما,
+@TeenMovix, Anilist/MyAnimeList, Season One) are never
+uploader links, never join demands and never delivery
+candidates.  Episodes×qualities and labeled-link posts share
+one parser (parse_download_box) and one picker.
+
 Messages are duck-typed Telethon messages (``.id``, ``.text``,
 ``.entities``, ``.reply_markup.rows[].buttons[]`` with
 ``.text``/``.url``, ``.media``, ``.grouped_id``, ``.date``) or
@@ -217,6 +235,10 @@ __all__ = [
     "channel_display",
     "parse_episode_box",
     "find_episode_box",
+    "parse_uploader_links",
+    "parse_download_box",
+    "find_download_box",
+    "is_download_box",
 ]
 
 # The 7 checklist steps, Ali's exact labels/order (screenshot).
@@ -259,13 +281,16 @@ class _Failed(Exception):
 
 
 class _EpisodeBox(Exception):
-    """A >=3-episode download box arrived mid-flow (Edit 56);
-    run() catches it, opens the picker and queues the picks."""
+    """A download box arrived mid-flow (Edit 56 episode box;
+    Edit 57: any uploader-link box — episodes×qualities,
+    qualities only, or labeled download links).  run() catches
+    it, opens the picker and queues the picks."""
 
-    def __init__(self, msg, episodes):
+    def __init__(self, msg, episodes, box=None):
         super().__init__("episode box")
         self.msg = msg
         self.episodes = episodes
+        self.box = box
 
 
 class RealClock:
@@ -463,6 +488,12 @@ def extract_channels(msgs, bot=""):
             channels.append(name)
 
     for msg in msgs or []:
+        # Edit 57 — a download box's @mentions / guide-channel
+        # links (TeenMovix @TeenMovix, «کانال راهنما») are NOT
+        # forced-join demands; its uploader links go to the
+        # picker, never to the join step.
+        if is_download_box(msg):
+            continue
         for url in message_links(msg):
             invite = _INVITE_RE.search(url)
             if invite:
@@ -652,13 +683,161 @@ def parse_episode_box(msg):
 
 def find_episode_box(msgs, min_episodes=3):
     """(msg, episodes) of the first >=min_episodes box in msgs,
-    else (None, []).  Single/few-episode messages are NOT a
-    box — they keep the normal Edit 55 flow."""
+    else (None, []).  Edit 57: this is the legacy Edit 56
+    detector; the engine now uses find_download_box (uploader
+    links), which also catches <3-episode quality boxes and
+    labeled-link posts."""
     for msg in msgs or []:
         episodes = parse_episode_box(msg)
         if len(episodes) >= min_episodes:
             return msg, episodes
     return None, []
+
+
+# ---------------------------------------------------------------------------
+# Edit 57: uploader-link detection (quality + labeled text-links)
+# ---------------------------------------------------------------------------
+# Ali's screenshots:
+# * TeenMovix film post: «دانلود ⬅️ دانلود تریلر» and
+#   «دانلود ⬅️ دانلود زیرنویس چسبیده» text-links (uploader bots),
+#   plus «خرید VPN ... (کلیک کنید)», «کانال راهنما» and the
+#   @TeenMovix signature — promo/guide/channel links that must
+#   NEVER be presented as a download («دانلود کنم؟»).
+# * AniPlus: قسمت 04..25 × 480p|720p|1080p|720p x265|1080p x265.
+# * Download Box: Episode 01..10 × 480|720|1080, plus Season
+#   One / Anilist / MyAnimeList links (not uploader links).
+# Rule (Ali): quality text-links are UPLOADER links; more than
+# two of them in one message = an uploader box (picker, not a
+# gate).  Two labeled download links = show both with their own
+# text + fetch-both.  One uploader link keeps the normal flow.
+
+_DOWNLOAD_LABEL_WORDS = (
+    "دانلود", "دریافت فایل", "دریافت", "download", "get file",
+    "تریلر", "زیرنویس", "trailer", "subtitle",
+)
+# Promo / guide / channel / external-info labels are never
+# uploader links, even when they sit next to real ones.
+_NEVER_UPLOADER_WORDS = (
+    "vpn", "فیلترشکن", "خرید", "تبلیغ", "اشتراک ویژه",
+    "کانال راهنما", "راهنما", "عضویت", "عضو شو", "جوین",
+    "join channel", "anilist", "myanimelist", "imdb",
+    "اطلاعات بیشتر",
+)
+
+
+def _is_uploader_label(label):
+    """True when a text-link label marks an uploader link:
+    a quality label (480p / 720 / 1080p x265) or a download
+    label (دانلود تریلر / دانلود زیرنویس چسبیده / Download).
+    Promo/guide/external labels never qualify."""
+    text = " ".join(str(label or "").split())
+    if not text:
+        return False
+    low = text.lower()
+    if any(word in low for word in _NEVER_UPLOADER_WORDS):
+        return False
+    if _quality_key(text) is not None:
+        return True
+    return any(word in low for word in _DOWNLOAD_LABEL_WORDS)
+
+
+def parse_uploader_links(msg):
+    """Uploader text-links in a message, in message order:
+    [{label, url, bot, param, quality_key, episode}].
+    quality_key is (res, codec) for quality labels else None;
+    episode is the nearest قسمت/Episode marker before the link
+    (None when the post has no episode markers).  Promo, guide
+    and channel links are excluded (see _is_uploader_label)."""
+    text = message_text(msg)
+    if not text:
+        return []
+    normalized = _norm_digits(text)
+    markers = [(m.start(), int(m.group(2)))
+               for m in _EPISODE_MARKER_RE.finditer(normalized)]
+    links = []
+    seen = set()
+    for start, _stop, label, url in _entity_links(msg):
+        label = " ".join(str(label).split())
+        if not _is_uploader_label(label):
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        episode = None
+        for pos, number in markers:
+            if pos <= start:
+                episode = number
+            else:
+                break
+        bot, param = parse_bot_link(url)
+        links.append({
+            "label": label, "url": url, "bot": bot,
+            "param": param, "quality_key": _quality_key(label),
+            "episode": episode})
+    return links
+
+
+def parse_download_box(msg):
+    """The unified Edit 57 download box in a message, or None.
+
+    Returns {kind, episodes, qualities, labeled, links}:
+    * kind 'episodes' — قسمت/Episode × quality grid (AniPlus,
+      Download Box); qualities = distinct quality options in
+      first-seen order [{label, key, episodes:[numbers]}].
+    * kind 'qualities' — quality links without episode
+      markers (one film, several qualities).
+    * kind 'labeled' — labeled download links only (TeenMovix
+      دانلود تریلر / دانلود زیرنویس چسبیده).
+    labeled holds the non-quality uploader links (extras next
+    to a quality grid, or the whole box when kind='labeled').
+    A box needs >=2 uploader links (>2 quality links is the
+    classic box; exactly 2 labeled links is the TeenMovix
+    case); a single uploader link is NOT a box — it keeps the
+    normal single-link flow."""
+    links = parse_uploader_links(msg)
+    if len(links) < 2:
+        return None
+    episodes = parse_episode_box(msg)
+    quality_links = [l for l in links if l["quality_key"]]
+    labeled = [l for l in links if not l["quality_key"]]
+    qualities = []
+    by_key = {}
+    for link in quality_links:
+        key = link["quality_key"]
+        entry = by_key.get(key)
+        if entry is None:
+            entry = {"label": link["label"], "key": key,
+                     "episodes": [], "link": link}
+            by_key[key] = entry
+            qualities.append(entry)
+        if link["episode"] is not None \
+                and link["episode"] not in entry["episodes"]:
+            entry["episodes"].append(link["episode"])
+    if episodes and quality_links:
+        kind = "episodes"
+    elif quality_links:
+        kind = "qualities"
+    else:
+        kind = "labeled"
+    return {"kind": kind, "episodes": episodes,
+            "qualities": qualities, "labeled": labeled,
+            "links": links}
+
+
+def find_download_box(msgs):
+    """(msg, box) of the first download box in msgs, else
+    (None, None).  Edit 57 replacement for find_episode_box
+    in the engine: quality boxes with <3 episodes and
+    labeled-link posts are boxes too."""
+    for msg in msgs or []:
+        box = parse_download_box(msg)
+        if box is not None:
+            return msg, box
+    return None, None
+
+
+def is_download_box(msg):
+    return parse_download_box(msg) is not None
 
 
 def _btn_norm(text):
@@ -809,6 +988,12 @@ def rank_delivery_candidates(msgs, current_bot="",
     current = (str(current_bot or "").lower(),
                str(current_param or ""))
     for msg in msgs or []:
+        # Edit 57 — a download box is a picker, never a delivery
+        # candidate: its first quality/labeled link must not be
+        # followed blindly, and its channel/guide links must
+        # never be presented as «دانلود کنم؟».
+        if is_download_box(msg):
+            continue
         for text, url, _data in message_buttons(msg):
             label = _btn_norm(text)
             if not label or any(w in label
@@ -1092,12 +1277,31 @@ class AutoclickerEngine:
                 keyboard = [[b] for b in buttons]
             else:
                 # Picker grids (episodes/qualities): pack cols
-                # per row, لغو always alone on the last row.
+                # per row; a choice marked full (Edit 57 mode
+                # rows under the quality grid) gets its own
+                # row; لغو always alone on the last row.
                 cancel = [b for b in buttons
                           if b["callback_data"].endswith(":cancel")]
                 rest = [b for b in buttons if b not in cancel]
-                keyboard = [rest[i:i + cols]
-                            for i in range(0, len(rest), cols)]
+                full = {c["id"] for c in self._choices
+                        if c.get("full")}
+                keyboard = []
+                row = []
+                for button in rest:
+                    cid = button["callback_data"].rsplit(
+                        ":", 1)[-1]
+                    if cid in full:
+                        if row:
+                            keyboard.append(row)
+                            row = []
+                        keyboard.append([button])
+                        continue
+                    row.append(button)
+                    if len(row) >= cols:
+                        keyboard.append(row)
+                        row = []
+                if row:
+                    keyboard.append(row)
                 keyboard.extend([[b] for b in cancel])
         elif self.status == "running" or self.phase in (
                 "leaving", "leaving_old"):
@@ -1318,8 +1522,9 @@ class AutoclickerEngine:
         if kind == "problem" and len(self.problems) \
                 - self._problems_base >= self.max_problems:
             raise _Failed("too many problems")
-        choices = [{"id": cid, "label": label, "style": style}
-                   for cid, label, style in choices]
+        choices = [{"id": c[0], "label": c[1], "style": c[2],
+                    "full": bool(c[3]) if len(c) > 3 else False}
+                   for c in choices]
         if add_cancel and "cancel" not in [c["id"] for c in choices]:
             choices.append({"id": "cancel", "label": "لغو",
                             "style": "danger"})
@@ -2030,18 +2235,22 @@ class AutoclickerEngine:
         return "nested"
 
     def _check_episode_box(self, msgs):
-        """Raise _EpisodeBox when msgs carry a fresh >=3-episode
-        download box (Edit 56).  Same box (msg id + episode
-        set) never triggers twice in one run."""
-        msg, episodes = find_episode_box(msgs)
+        """Raise _EpisodeBox when msgs carry a fresh download
+        box (Edit 56 episode box; Edit 57 any uploader-link
+        box).  Same box (msg id + uploader-link urls) never
+        triggers twice in one run."""
+        msg, box = find_download_box(msgs)
         if msg is None:
             return
         signature = (_msg_id(msg) or id(msg),
-                     tuple(ep["episode"] for ep in episodes))
+                     tuple(l["url"] for l in box["links"]))
         if signature in self._handled_boxes:
             return
         self._handled_boxes.add(signature)
-        raise _EpisodeBox(msg, episodes)
+        raise _EpisodeBox(msg, box["episodes"], box=box)
+
+    # Edit 57 name; same check.
+    _check_download_box = _check_episode_box
 
     async def _gate(self, msgs):
         """Steps 2-4: channels -> join -> confirm / delivery.
@@ -2057,8 +2266,7 @@ class AutoclickerEngine:
             self._check_episode_box(msgs)
             # An already-handled box (history merge) must not be
             # re-read as channels/candidates on later episodes.
-            msgs = [m for m in msgs
-                    if len(parse_episode_box(m)) < 3]
+            msgs = [m for m in msgs if not is_download_box(m)]
             if any(_msg_media(m) for m in msgs):
                 await self._step(6, "running", "در حال سیو فایل...",
                                  phase="saving")
@@ -2479,19 +2687,152 @@ class AutoclickerEngine:
                 "url": quality["url"], "bot": quality["bot"],
                 "param": quality["param"]}
 
-    async def _episode_box_picker(self, episodes):
-        """«انتخاب تکی» / «انتخاب گرفتن قسمت» under the
-        checklist; returns [{episode,label,quality,url,bot,
-        param}] to fetch sequentially.  لغو raises _Cancelled."""
-        detail = "%d قسمت پیدا شد: %s تا %s" % (
-            len(episodes), episodes[0]["label"],
-            episodes[-1]["label"])
+    @staticmethod
+    def _labeled_item(link):
+        return {"episode": link.get("episode"),
+                "label": link["label"], "quality": "",
+                "url": link["url"], "bot": link["bot"],
+                "param": link["param"]}
+
+    def _items_for_quality(self, episodes, quality):
+        """Queue items for one quality across episodes;
+        episodes lacking it are reported, not silently dropped."""
+        items = []
+        for ep in episodes:
+            match = [q for q in ep["qualities"]
+                     if q["key"] == quality["key"]]
+            if match:
+                items.append(self._episode_item(ep, match[0]))
+            else:
+                self._episode_lines.append(
+                    "⚠️ %s کیفیت %s رو نداره — رد شد"
+                    % (ep["label"], quality["label"]))
+        return items
+
+    async def _quality_first(self, box, quality, detail):
+        """Edit 57 quality-first flow: Ali tapped a quality;
+        ask فقط یه قسمت / ادامه تا کدوم قسمت (range) / همه با
+        همین کیفیت, then fetch with that same quality.
+        Returns items, or 'back'."""
+        episodes = [ep for ep in box["episodes"]
+                    if any(q["key"] == quality["key"]
+                           for q in ep["qualities"])]
+        if not episodes:
+            # Quality links without episode markers (one film):
+            # the tapped quality IS the download.
+            return [self._labeled_item(quality["link"])]
+        if len(episodes) == 1:
+            return self._items_for_quality(episodes, quality)
         while True:
             mode = await self._ask_prompt(
-                "episode_box", "📺 باکس دانلود چندقسمتی", detail,
-                [("ep_single", "انتخاب تکی", "primary"),
-                 ("ep_range", "انتخاب گرفتن قسمت", "success")],
+                "quality_mode",
+                "📥 کیفیت %s" % quality["label"],
+                "%d قسمت با کیفیت %s هست — چجوری بگیرم؟"
+                % (len(episodes), quality["label"]),
+                [("qm_single", "فقط یه قسمت", "primary"),
+                 ("qm_range", "ادامه تا کدوم قسمت؟", "success"),
+                 ("qm_all", "همه قسمت‌ها با همین کیفیت",
+                  "success"),
+                 ("ep_back", "بازگشت", "danger")],
                 kind="question")
+            if mode == "ep_back":
+                return "back"
+            if mode == "qm_all":
+                return self._items_for_quality(episodes, quality)
+            if mode == "qm_single":
+                episode = await self._pick_episode(
+                    "episode_pick",
+                    "کدوم قسمت؟ (کیفیت %s)" % quality["label"],
+                    detail, episodes)
+                if episode == "back":
+                    continue
+                return self._items_for_quality([episode], quality)
+            # qm_range: از کدوم قسمت تا کدوم قسمت, same quality.
+            first = await self._pick_episode(
+                "episode_range_from",
+                "از قسمت (کیفیت %s)" % quality["label"],
+                detail, episodes)
+            if first == "back":
+                continue
+            rest = [ep for ep in episodes
+                    if ep["episode"] >= first["episode"]]
+            last = await self._pick_episode(
+                "episode_range_to", "تا قسمت",
+                "از %s تا کدوم قسمت؟ (کیفیت %s)"
+                % (first["label"], quality["label"]), rest)
+            if last == "back":
+                continue
+            selected = [ep for ep in box["episodes"]
+                        if first["episode"] <= ep["episode"]
+                        <= last["episode"]]
+            return self._items_for_quality(selected, quality)
+
+    async def _download_box_picker(self, box):
+        """Unified Edit 57 picker under the checklist; returns
+        [{episode,label,quality,url,bot,param}] to fetch
+        sequentially.  لغو raises _Cancelled.
+
+        * episodes×qualities / qualities: quality glass options
+          first (tap -> فقط یه قسمت / ادامه تا کدوم قسمت / همه),
+          with the Edit 56 «انتخاب تکی» / «انتخاب گرفتن قسمت»
+          modes kept below them.
+        * labeled links (TeenMovix): each link with its OWN
+          text on its button; tap fetches that one, plus
+          «هر دو رو بگیر» / «همه رو بگیر».  Channel/guide/promo
+          links never appear here."""
+        episodes = box["episodes"]
+        labeled = box["labeled"]
+        if box["kind"] == "labeled":
+            choices = [("lbl_%d" % i, link["label"], "success")
+                       for i, link in enumerate(labeled)]
+            choices.append((
+                "lbl_all",
+                "هر دو رو بگیر" if len(labeled) == 2
+                else "همه رو بگیر (%d)" % len(labeled),
+                "primary"))
+            choice = await self._ask_prompt(
+                "uploader_links", "📥 لینک‌های دانلود",
+                "%d لینک آپلودر پیدا شد — کدوم رو بگیرم؟"
+                % len(labeled),
+                choices, kind="question")
+            if choice == "lbl_all":
+                return [self._labeled_item(l) for l in labeled]
+            return [self._labeled_item(
+                labeled[int(choice.split("_", 1)[1])])]
+        if episodes:
+            detail = "%d قسمت پیدا شد: %s تا %s" % (
+                len(episodes), episodes[0]["label"],
+                episodes[-1]["label"])
+            title = "📺 باکس دانلود چندقسمتی"
+        else:
+            detail = "%d کیفیت پیدا شد — کدوم رو بگیرم؟" \
+                % len(box["qualities"])
+            title = "📥 کیفیت‌های دانلود"
+        while True:
+            choices = [("qual_%d" % i, q["label"], "success")
+                       for i, q in enumerate(box["qualities"])]
+            if len(episodes) >= 2:
+                choices.append(("ep_single", "انتخاب تکی",
+                                "primary", True))
+                choices.append(("ep_range", "انتخاب گرفتن قسمت",
+                                "primary", True))
+            for i, link in enumerate(labeled):
+                choices.append(("lbl_%d" % i, link["label"],
+                                "primary", True))
+            mode = await self._ask_prompt(
+                "episode_box", title, detail, choices,
+                kind="question", cols=3)
+            if mode.startswith("qual_"):
+                quality = box["qualities"][
+                    int(mode.split("_", 1)[1])]
+                items = await self._quality_first(
+                    box, quality, detail)
+                if items == "back":
+                    continue
+                return items
+            if mode.startswith("lbl_"):
+                return [self._labeled_item(
+                    labeled[int(mode.split("_", 1)[1])])]
             if mode == "ep_single":
                 while True:
                     episode = await self._pick_episode(
@@ -2538,18 +2879,24 @@ class AutoclickerEngine:
                     detail, qualities)
                 if quality == "back":
                     continue
-                items = []
-                for ep in selected:
-                    match = [q for q in ep["qualities"]
-                             if q["key"] == quality["key"]]
-                    if match:
-                        items.append(
-                            self._episode_item(ep, match[0]))
-                    else:
-                        self._episode_lines.append(
-                            "⚠️ %s کیفیت %s رو نداره — رد شد"
-                            % (ep["label"], quality["label"]))
-                return items
+                return self._items_for_quality(selected, quality)
+
+    async def _episode_box_picker(self, episodes):
+        """Edit 56 entry point kept: episodes-only box."""
+        qualities = []
+        seen = set()
+        for ep in episodes:
+            for quality in ep["qualities"]:
+                if quality["key"] not in seen:
+                    seen.add(quality["key"])
+                    qualities.append({
+                        "label": quality["label"],
+                        "key": quality["key"], "episodes": [],
+                        "link": quality})
+        return await self._download_box_picker({
+            "kind": "episodes", "episodes": episodes,
+            "qualities": qualities, "labeled": [],
+            "links": []})
 
     async def _run_link_flow(self):
         """One top-level bot link: start -> gate -> collect,
@@ -2571,18 +2918,25 @@ class AutoclickerEngine:
 
     # -- main entry --------------------------------------------------------------
     async def run_message(self, msg, link=""):
-        """Run invoked ON a message (reply): an episode box on
-        it opens the picker; otherwise its first bot link."""
-        if not link:
-            links = extract_bot_links(msg)
-            link = links[0][2] if links else ""
+        """Run invoked ON a message (reply): a download box on
+        it opens the Edit 57 picker; a single uploader link is
+        fetched directly; otherwise its first bot link.  A
+        channel/guide link is never the download."""
+        if not link and not is_download_box(msg):
+            uploader = parse_uploader_links(msg)
+            if len(uploader) == 1:
+                link = uploader[0]["url"]
+            else:
+                links = extract_bot_links(msg)
+                link = links[0][2] if links else ""
         return await self.run(link, source_msg=msg)
 
     async def run(self, link, source_msg=None):
         """Run the whole flow for a bot link.  ``source_msg`` is
-        the message the run was invoked on: a >=3-episode box
-        there opens the Edit 56 picker instead of starting its
-        first quality link.  Emits the initial snapshot before
+        the message the run was invoked on: a download box
+        there (episodes×qualities, qualities, or labeled
+        uploader links — Edit 57) opens the picker instead of
+        starting its first quality/channel link.  Emits the initial snapshot before
         any transport call; always ends with a final snapshot
         (no buttons) and a result dict.  Never raises for flow
         problems."""
@@ -2597,12 +2951,12 @@ class AutoclickerEngine:
         try:
             queue = []
             if source_msg is not None:
-                box_msg, episodes = find_episode_box([source_msg])
+                box_msg, box = find_download_box([source_msg])
                 if box_msg is not None:
                     self._handled_boxes.add((
                         _msg_id(box_msg) or id(box_msg),
-                        tuple(ep["episode"] for ep in episodes)))
-                    queue = await self._episode_box_picker(episodes)
+                        tuple(l["url"] for l in box["links"])))
+                    queue = await self._download_box_picker(box)
             if not queue:
                 if not bot:
                     await self._ask(
@@ -2620,10 +2974,11 @@ class AutoclickerEngine:
                 item = queue[index]
                 index += 1
                 label = item.get("label") or ""
+                desc = label + ((" — " + item["quality"])
+                                if item.get("quality") else "")
                 if label:
-                    self._current_episode = "%s — %s (%d از %d)" % (
-                        label, item.get("quality") or "",
-                        index, len(queue))
+                    self._current_episode = "%s (%d از %d)" % (
+                        desc, index, len(queue))
                 else:
                     self._current_episode = ""
                 if not item.get("bot"):
@@ -2637,8 +2992,7 @@ class AutoclickerEngine:
                         [("skip_episode", "ردش کن، قسمت بعدی",
                           "primary")])
                     self._episode_lines.append(
-                        "❌ %s — %s: لینک ربات نبود"
-                        % (label, item.get("quality") or ""))
+                        "❌ %s: لینک ربات نبود" % desc)
                     continue
                 self.bot = item["bot"]
                 self.start_param = item.get("param") or ""
@@ -2655,8 +3009,10 @@ class AutoclickerEngine:
                 try:
                     await self._run_link_flow()
                 except _EpisodeBox as box:
-                    selected = await self._episode_box_picker(
-                        box.episodes)
+                    selected = await self._download_box_picker(
+                        box.box) if box.box is not None else \
+                        await self._episode_box_picker(
+                            box.episodes)
                     queue[index:index] = selected
                     continue
                 except (_ChoiceTimeout, _Failed) as exc:
@@ -2666,9 +3022,7 @@ class AutoclickerEngine:
                     self._problem = None
                     self._choices = []
                     self._episode_lines.append(
-                        "❌ %s — %s نشد: %s"
-                        % (label or "لینک",
-                           item.get("quality") or "", exc))
+                        "❌ %s نشد: %s" % (desc or "لینک", exc))
                     continue
                 except _Cancelled:
                     raise
@@ -2676,15 +3030,12 @@ class AutoclickerEngine:
                     if len(queue) == 1 and not self._episode_lines:
                         raise
                     self._episode_lines.append(
-                        "❌ %s — %s خطا داد: %s"
-                        % (label or "لینک",
-                           item.get("quality") or "", exc))
+                        "❌ %s خطا داد: %s" % (desc or "لینک", exc))
                     continue
                 if label:
                     self._episode_lines.append(
-                        "✅ %s — %s: %d فایل سیو شد"
-                        % (label, item.get("quality") or "",
-                           self._round_saved))
+                        "✅ %s: %d فایل سیو شد"
+                        % (desc, self._round_saved))
             self._current_episode = ""
             if not self.saved_count:
                 raise _Failed("no file saved")

@@ -457,7 +457,7 @@ def main_menu_keyboard(token=""):
     Edit 53 — شناسایی جوین اجباری primary, بازی danger,
     [پاکسازی اکانت danger|چت success|اتو کلیکر danger],
     [هوش مصنوعی danger|دیلیت اکانت danger] (placeholders)."""
-    return [
+    rows = [
         [btn("پروفایل", "hm:profile", "primary")],
         [btn("دانلودر", "hm:downloader", "success"), btn("ریسنت", "hm:recent", "success")],
         [btn("اسپم", "hm:spam", "primary"), btn("دشمن", "hm:enemy", "primary")],
@@ -480,6 +480,23 @@ def main_menu_keyboard(token=""):
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
+    # Edit 57 — globally disabled options vanish from the menu
+    # for every user (بازگشت/وضعیت سلف always stay).
+    disabled = M.global_disabled_features()
+    if disabled:
+        def _feat_of(b):
+            d = str(b.get("callback_data") or "")
+            if d.startswith("hm:"):
+                return d[3:].split(":")[0]
+            if d.startswith("hsoon:"):
+                return d[6:] + "_soon" if d == "hsoon:autoclicker" else d[6:]
+            if d.startswith("hdel:"):
+                return "delete_account"
+            return ""
+        rows = [[b for b in row if _feat_of(b) not in disabled]
+                for row in rows]
+        rows = [row for row in rows if row]
+    return rows
 
 
 def home_keyboard(token=""):
@@ -1937,6 +1954,37 @@ def handle_callback(uid, token, cb, db_path=None):
                                         "hac54:cancel", "hdel:")):
             answer(token, cb_id,
                    "سلف خاموشه — از وضعیت سلف روشنش کن", alert=True)
+            answered[0] = True
+            return True
+        # Edit 57 — global kill-switch gate: disabled feature
+        # pages/actions refused for everyone (cancel/close/menu/
+        # home/self-status always pass so nobody gets locked in).
+        _gfeat = None
+        if data.startswith("hm:"):
+            _gfeat = data[3:].split(":")[0]
+        elif data.startswith("ht:"):
+            _gfeat = {"recent_on": "recent",
+                      "downloader_on": "downloader",
+                      "video_link_on": "videolink"}.get(
+                          data[3:], data[3:])
+        elif data.startswith("hsoon:"):
+            _gfeat = ("autoclicker_soon"
+                      if data == "hsoon:autoclicker" else data[6:])
+        elif data.startswith("hdel:"):
+            _gfeat = "delete_account"
+        elif data.startswith(("hs:", "hsp:")):
+            _gfeat = "spam"
+        elif data.startswith("hd:"):
+            _gfeat = "delete"
+        elif data.startswith("hv:"):
+            _gfeat = "pv"
+        elif data.startswith("hac54:") and "cancel" not in data:
+            _gfeat = "autoclicker"
+        if _gfeat and _gfeat not in ("menu", "home", "selfstatus") \
+                and not M.global_feature_enabled(_gfeat):
+            answer(token, cb_id,
+                   "این گزینه توسط مالک اصلی غیرفعال شده",
+                   alert=True)
             answered[0] = True
             return True
         # Legacy (Edit 41) aliases.

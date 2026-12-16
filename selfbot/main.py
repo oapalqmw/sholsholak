@@ -622,43 +622,139 @@ def set_state(key, value, path=None):
         log("state write failed:", e)
 
 
+
+# Edit 57 — global feature switches (main-owner kill-switches):
+# every panel option + mini-app control option, stored in the
+# MAIN db so one tap disables the feature for ALL users.
+GLOBAL_FEATURES = (
+    ("profile", "پروفایل"),
+    ("downloader", "دانلودر"),
+    ("recent", "ریسنت"),
+    ("spam", "اسپم"),
+    ("enemy", "دشمن"),
+    ("ping", "پینگ"),
+    ("specs", "مشخصات"),
+    ("id", "آیدی"),
+    ("install", "نصب اتکرها"),
+    ("manager", "مدیر"),
+    ("download", "دانلود"),
+    ("update", "آپدیت"),
+    ("sticker", "ساخت استیکر"),
+    ("gif", "تبدیل به گیف"),
+    ("videonote", "تبدیل به ویدیو مسیج"),
+    ("videolink", "تبدیل به لینک"),
+    ("fun", "سرگرمی"),
+    ("save", "سیو"),
+    ("sethelper", "ست هلپر"),
+    ("delete", "حذف"),
+    ("pv", "پیوی"),
+    ("panelopts", "گزینه\u200cهای پنل"),
+    ("misc", "متفرقه"),
+    ("proxy", "پروکسی"),
+    ("autoclicker", "شناسایی جوین اجباری"),
+    ("group", "دستورات گروه"),
+    ("games", "بازی"),
+    ("cleanup", "پاکسازی اکانت"),
+    ("chat", "چت"),
+    ("autoclicker_soon", "اتو کلیکر"),
+    ("ai", "هوش مصنوعی"),
+    ("delete_account", "دیلیت اکانت"),
+    ("guide", "راهنما"),
+    ("clock_on", "ساعت"),
+    ("font_clock_on", "فونت ساعت"),
+    ("bio_clock_on", "ساعت بیو"),
+    ("font_bio_clock_on", "فونت ساعت بیو"),
+    ("recent_group_on", "ریسنت گروه"),
+    ("recent_channel_on", "ریسنت چنل"),
+    ("helper_on", "هلپر"),
+    ("pv_lock", "قفل پیوی"),
+    ("pv_block", "پیوی بلاک"),
+    ("panel_specs", "مشخصات پنل"),
+    ("panel_currency", "قیمت ارز پنل"),
+    ("panel_bio", "بیوگرافی پنل"),
+    ("panel_color", "رنگ پنل"),
+    ("presence_online", "نمایش آنلاین"),
+    ("presence_offline", "نمایش آفلاین"),
+    ("presence_typing", "درحال تایپ"),
+    ("presence_video", "ارسال ویدیو"),
+    ("presence_game", "درحال بازی"),
+    ("msg_bold", "پیام بولد"),
+    ("msg_copy", "پیام کپی شونده"),
+    ("msg_strike", "پیام خط خورده"),
+    ("msg_edit", "ادیت پیام"),
+    ("spam_method", "انتخاب روش اسپم"),
+    ("counter", "شمارش پیام"),
+    ("lastseen", "چک لست سین"),
+    ("currency", "نرخ ارز"),
+    ("group_guards", "گاردهای گروه"),
+)
+GLOBAL_FEATURE_KEYS = tuple(k for k, _ in GLOBAL_FEATURES)
+_global_features_cache = {"at": 0.0, "disabled": frozenset()}
+
+
+def global_disabled_features(path=None):
+    """Disabled feature keys (5s cache; missing table = none)."""
+    import time as _time
+    now = _time.time()
+    if path is None and now - _global_features_cache["at"] < 5:
+        return _global_features_cache["disabled"]
+    disabled = set()
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            rows = c.execute(
+                "SELECT feature_key FROM global_feature_switches "
+                "WHERE enabled = 0").fetchall()
+            disabled = {str(r[0]) for r in rows}
+    except Exception:
+        disabled = set()
+    out = frozenset(disabled)
+    if path is None:
+        _global_features_cache["at"] = now
+        _global_features_cache["disabled"] = out
+    return out
+
+
+def global_feature_enabled(key, path=None):
+    return str(key) not in global_disabled_features(path)
+
+
 def clock_is_on(path=None):
-    return get_state("clock_on", "0", path) == "1"
+    return global_feature_enabled("clock_on") and get_state("clock_on", "0", path) == "1"
 
 
 def font_clock_is_on(path=None):
-    return get_state("font_clock_on", "0", path) == "1"
+    return global_feature_enabled("font_clock_on") and get_state("font_clock_on", "0", path) == "1"
 
 
 def bio_clock_is_on(path=None):
     """Edit 37 — the bio clock (ساعت بیو) is on."""
-    return get_state("bio_clock_on", "0", path) == "1"
+    return global_feature_enabled("bio_clock_on") and get_state("bio_clock_on", "0", path) == "1"
 
 
 def font_bio_clock_is_on(path=None):
     """Edit 37 — the bio clock font is on."""
-    return get_state("font_bio_clock_on", "0", path) == "1"
+    return global_feature_enabled("font_bio_clock_on") and get_state("font_bio_clock_on", "0", path) == "1"
 
 
 def recent_is_on(path=None):
-    return get_state("recent_on", "0", path) == "1"
+    return global_feature_enabled("recent") and get_state("recent_on", "0", path) == "1"
 
 
 def recent_group_is_on(path=None):
     """Edit 53 — ریسنت گروه (deleted group messages), default OFF."""
-    return get_state("recent_group_on", "0", path) == "1"
+    return global_feature_enabled("recent_group_on") and get_state("recent_group_on", "0", path) == "1"
 
 
 def recent_channel_is_on(path=None):
     """Edit 53 — ریسنت چنل (deleted channel posts), default OFF."""
-    return get_state("recent_channel_on", "0", path) == "1"
+    return global_feature_enabled("recent_channel_on") and get_state("recent_channel_on", "0", path) == "1"
 
 
 def msg_edit_is_on(path=None):
     """Edit 53 — ادیت پیام: DEFAULT ON (the Edit 52 behaviour:
     send, then quickly edit into the formatted form). Off =
     delete the original and resend formatted."""
-    return get_state("msg_edit", "1", path) == "1"
+    return global_feature_enabled("msg_edit") and get_state("msg_edit", "1", path) == "1"
 
 
 def spam_method(path=None):
@@ -735,7 +831,7 @@ def group_guards_save(chat_id, row, path=None):
 
 
 def downloader_is_on(path=None):
-    return get_state("downloader_on", "0", path) == "1"
+    return global_feature_enabled("downloader") and get_state("downloader_on", "0", path) == "1"
 
 
 def self_is_on(path=None):
@@ -750,14 +846,14 @@ def helper_is_on(path=None):
     never summons the helper even when one is set — the text panel
     is used instead. Default ON (a missing key = the Edit 41
     behaviour)."""
-    return get_state("helper_on", "1", path) == "1"
+    return global_feature_enabled("helper_on") and get_state("helper_on", "1", path) == "1"
 
 
 def video_link_is_on(path=None):
     """Edit 41 — the تبدیل به لینک toggle (کنترل گزینه‌ها):
     when off the command stays silent, like downloader-off.
     Default ON (a missing key = the command works as before)."""
-    return get_state("video_link_on", "1", path) == "1"
+    return global_feature_enabled("videolink") and get_state("video_link_on", "1", path) == "1"
 
 
 # ---- Edit 50: پیوی guard / پنل photo options / clock font sets ----
@@ -767,12 +863,12 @@ def video_link_is_on(path=None):
 # key = the feature never ran), exactly like the clock toggles.
 def pv_lock_is_on(path=None):
     """قفل پیوی: incoming PV messages are deleted for both sides."""
-    return get_state("pv_lock_on", "0", path) == "1"
+    return global_feature_enabled("pv_lock") and global_feature_enabled("pv") and get_state("pv_lock_on", "0", path) == "1"
 
 
 def pv_block_is_on(path=None):
     """پیوی بلاک: anyone messaging in PV is deleted + blocked."""
-    return get_state("pv_block_on", "0", path) == "1"
+    return global_feature_enabled("pv_block") and global_feature_enabled("pv") and get_state("pv_block_on", "0", path) == "1"
 
 
 def _pv_user_set(key, path=None):
@@ -874,7 +970,12 @@ PANEL_OPTION_KEYS = ("panel_opt_specs", "panel_opt_currency",
 
 
 def panel_option_is_on(key, path=None):
-    return get_state(key, "0", path) == "1"
+    feat = {"panel_opt_specs": "panel_specs",
+            "panel_opt_currency": "panel_currency",
+            "panel_opt_bio": "panel_bio"}.get(key, "panelopts")
+    return (global_feature_enabled("panelopts")
+            and global_feature_enabled(feat)
+            and get_state(key, "0", path) == "1")
 
 
 def clock_font_selection(path=None):
@@ -893,11 +994,15 @@ CHAT_FORMAT_KEYS = tuple(CHAT_FORMAT_COMMANDS.values())
 
 
 def presence_is_on(key, path=None):
-    return get_state(key, "0", path) == "1"
+    return (global_feature_enabled("misc")
+            and global_feature_enabled(key)
+            and get_state(key, "0", path) == "1")
 
 
 def chat_format_is_on(key, path=None):
-    return get_state(key, "0", path) == "1"
+    return (global_feature_enabled("chat")
+            and global_feature_enabled(key)
+            and get_state(key, "0", path) == "1")
 
 
 def word_filter_words(path=None):
@@ -5891,40 +5996,73 @@ class _AutoclickerTransport:
 
 
 
-# Edit 56 — تبدیل به گیف quality. The old chain forced fps=12,
-# scale=320 wide, palette 128 colors: every video came out
-# choppy, tiny and banded. Now: source fps preserved (capped at
-# 30 — above that GIF size explodes for no visible gain),
-# resolution preserved (scaled only when wider than 720, to
-# 720 wide), full 256-color palette with diff stats + sierra
-# dithering, palettegen/paletteuse two-pass via split.
-GIF_MAX_FPS = 30
-GIF_MAX_WIDTH = 720
+# Edit 57 — تبدیل به گیف is now a muted MP4 ANIMATION, not a
+# palette GIF.  Edit 56's 720-wide/30fps/256-color palette GIF
+# was both terrible quality (256 colors, dither banding) and
+# enormous (tens of MB for seconds of video), so the helper
+# upload / inline delivery regularly failed and Ali saw
+# «کیفیتش افتضاحه / فرستاده نمیشه».  Telegram's own GIFs are
+# muted MP4s (DocumentAttributeAnimated / Bot API animation):
+# full color, ~10-20x smaller, loops in chat.  Now: source
+# resolution preserved (only >1280 wide is scaled to 1280,
+# dimensions forced even for yuv420p), source fps preserved
+# (only >60 downsampled), NO audio track, H.264 CRF 20 with a
+# resolution-scaled maxrate cap, +faststart so it plays while
+# downloading.  Oversize output (>45MB, the Bot API animation
+# ceiling for the helper handoff) retries once at CRF 27 /
+# half bitrate, then fails cleanly instead of sending junk.
+GIF_MAX_WIDTH = 720          # photo -> static GIF thumbnail cap
+ANIM_MAX_WIDTH = 1280
+ANIM_MAX_FPS = 60
+ANIM_MAX_BYTES = 45 * 1024 * 1024
 
 
-def gif_filter_chain(width=None, fps=None):
-    """The ffmpeg -vf chain for تبدیل به گیف. width/fps are the
-    SOURCE values (None = unknown: cap filters still apply —
-    fps=30 never upsamples a slower source, and the scale
-    expression only shrinks wider-than-720 frames)."""
-    steps = []
-    if fps is None or fps > GIF_MAX_FPS:
-        steps.append("fps=%d" % GIF_MAX_FPS)
-    if width is None:
-        steps.append(
-            "scale='min(%d,iw)':-1:flags=lanczos" % GIF_MAX_WIDTH)
-    elif width > GIF_MAX_WIDTH:
-        steps.append("scale=%d:-1:flags=lanczos" % GIF_MAX_WIDTH)
-    steps.append("split[s0][s1]")
-    return (",".join(steps)
-            + ";[s0]palettegen=max_colors=256:stats_mode=diff[p]"
-            + ";[s1][p]paletteuse=dither=sierra2_4a"
-              ":diff_mode=rectangle")
+def animation_bitrate_cap_kbps(width, height, fps):
+    """Sensible maxrate for the animation: ~0.10 bits/pixel/
+    frame at the (capped) source size/fps, clamped to
+    700..6000 kbps.  640x360@24 -> ~530->700k, 720p30 ->
+    ~2.8M, 1080p30 -> ~6M cap.  Unknown size -> 2500k."""
+    if not width or not height:
+        return 2500
+    scale = min(1.0, ANIM_MAX_WIDTH / float(width))
+    pixels = width * scale * height * scale
+    rate = min(float(fps or 30), float(ANIM_MAX_FPS))
+    kbps = int(pixels * rate * 0.10 / 1000)
+    return max(700, min(6000, kbps))
+
+
+def animation_ffmpeg_args(src, out, width=None, height=None,
+                          fps=None, crf=20, maxrate_kbps=None):
+    """The exact ffmpeg argv for تبدیل به گیف (pure, tested):
+    muted (-an), faststart MP4, preserved resolution/fps."""
+    filters = []
+    if fps is None or fps > ANIM_MAX_FPS:
+        filters.append("fps=%d" % ANIM_MAX_FPS)
+    # Preserve resolution; cap width at 1280; force even dims.
+    filters.append(
+        "scale='min(%d,trunc(iw/2)*2)':-2:flags=lanczos"
+        % ANIM_MAX_WIDTH)
+    if maxrate_kbps is None:
+        maxrate_kbps = animation_bitrate_cap_kbps(
+            width, height, fps)
+    return [
+        "ffmpeg", "-y", "-i", src,
+        "-vf", ",".join(filters),
+        "-an",                       # muted: no audio track
+        "-c:v", "libx264", "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
+        "-crf", str(int(crf)),
+        "-maxrate", "%dk" % int(maxrate_kbps),
+        "-bufsize", "%dk" % (int(maxrate_kbps) * 2),
+        "-preset", "veryfast",
+        "-movflags", "+faststart",
+        out,
+    ]
 
 
 def probe_video(path):
     """(width, height, fps) of a video via ffprobe, (None,)*3
-    on any failure — gif_filter_chain still caps safely."""
+    on any failure — animation caps still apply safely."""
     try:
         res = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -5943,22 +6081,74 @@ def probe_video(path):
         return None, None, None
 
 
-def convert_video_to_gif(src, out):
-    """Blocking ffmpeg conversion (run in a thread). Returns
-    (width, height, fps) of the SOURCE for logging/tests.
-    Raises RuntimeError on ffmpeg failure."""
+def probe_media(path):
+    """{width,height,fps,has_audio,codec,duration} via ffprobe
+    ({} on failure) — output verification for the animation."""
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name,width,height,"
+             "avg_frame_rate", "-show_entries", "format=duration",
+             "-of", "json", path],
+            capture_output=True, timeout=30)
+        data = json.loads(res.stdout.decode("utf-8", "replace"))
+        out = {"has_audio": False}
+        for stream in data.get("streams") or []:
+            if stream.get("codec_type") == "audio":
+                out["has_audio"] = True
+            elif stream.get("codec_type") == "video" \
+                    and "width" not in out:
+                out["codec"] = stream.get("codec_name")
+                out["width"] = int(stream.get("width") or 0)                     or None
+                out["height"] = int(stream.get("height") or 0)                     or None
+                num, _, den = str(
+                    stream.get("avg_frame_rate")
+                    or "").partition("/")
+                out["fps"] = (float(num) / float(den or 1)
+                              if num else None)
+        duration = (data.get("format") or {}).get("duration")
+        out["duration"] = float(duration) if duration else None
+        return out
+    except Exception:
+        return {}
+
+
+def convert_video_to_animation(src, out):
+    """Blocking ffmpeg conversion (run in a thread): video ->
+    muted faststart MP4 animation.  Returns (width, height,
+    fps) of the SOURCE for logging/tests.  Raises RuntimeError
+    with a clean message on ffmpeg failure / oversize."""
     width, height, fps = probe_video(src)
-    res = subprocess.run(
-        ["ffmpeg", "-y", "-i", src, "-vf",
-         gif_filter_chain(width, fps), "-loop", "0", out],
-        capture_output=True, timeout=300)
-    if res.returncode != 0 or not os.path.exists(out) \
-            or os.path.getsize(out) == 0:
-        raise RuntimeError("ffmpeg failed")
-    log("make_gif: source %sx%s@%sfps -> %s (%d bytes)"
-        % (width, height, fps, os.path.basename(out),
-           os.path.getsize(out)))
+    cap = animation_bitrate_cap_kbps(width, height, fps)
+    for crf, maxrate in ((20, cap), (27, max(400, cap // 2))):
+        res = subprocess.run(
+            animation_ffmpeg_args(src, out, width, height, fps,
+                                  crf=crf, maxrate_kbps=maxrate),
+            capture_output=True, timeout=300)
+        if res.returncode != 0 or not os.path.exists(out) \
+                or os.path.getsize(out) == 0:
+            tail = res.stderr.decode(
+                "utf-8", "replace").strip().splitlines()
+            raise RuntimeError(
+                "ffmpeg failed: %s"
+                % (tail[-1][:120] if tail else "no output"))
+        size = os.path.getsize(out)
+        if size <= ANIM_MAX_BYTES:
+            break
+        log("make_gif: animation %d bytes > cap, retrying "
+            "smaller (crf %d)" % (size, crf))
+    else:
+        raise RuntimeError(
+            "animation too large (%d bytes)" % size)
+    log("make_gif: source %sx%s@%sfps -> animation %s "
+        "(%d bytes)" % (width, height, fps,
+                        os.path.basename(out), size))
     return width, height, fps
+
+
+# Back-compat name (Edit 56 callers/tests); output is an MP4
+# animation now, the caller must name it .mp4.
+convert_video_to_gif = convert_video_to_animation
 
 
 class SelfBot:
@@ -8564,10 +8754,12 @@ class SelfBot:
 
     async def make_gif(self, event, target=None, src_path=None,
                        dest_chat_id=None, panel=False):
-        """تبدیل به گیف — reply to a photo (PIL) or a video (ffmpeg).
+        """تبدیل به گیف — reply to a photo (PIL static GIF) or a
+        video (Edit 57: muted MP4 animation via ffmpeg, sent as
+        Telegram animation/GIF — full color, small, loops).
         Edit 42 — the panel params work as in make_sticker: the
-        target message + an already-downloaded file, the GIF goes to
-        dest_chat_id, the outcome is returned as (ok, text)."""
+        target message + an already-downloaded file, the result
+        goes to dest_chat_id, outcome is (ok, text)."""
         msg = event.message if event is not None else None
         if target is None:
             reply_to = getattr(msg, "reply_to", None) if msg is not None else None
@@ -8594,8 +8786,15 @@ class SelfBot:
             return False, err
         dest = dest_chat_id if dest_chat_id is not None else (
             event.chat_id if event is not None else None)
-        src = src_path or os.path.join(CACHE_DIR, "gif_%s%s" % (int(time.time()), ".jpg" if kind == "photo" else ".mp4"))
-        out = os.path.join(CACHE_DIR, "gif_%s.gif" % int(time.time()))
+        src = src_path or os.path.join(CACHE_DIR, "gif_%s_src%s" % (int(time.time() * 1000), ".jpg" if kind == "photo" else ".mp4"))
+        # Edit 57 — video output is an MP4 animation (.mp4 +
+        # DocumentAttributeAnimated), photo stays a static GIF.
+        # Distinct name from src (both were gif_<ts>.mp4 in the
+        # same second — ffmpeg refuses input == output).
+        out = os.path.join(CACHE_DIR, "gif_%s_out%s" % (
+            int(time.time() * 1000),
+            ".gif" if kind == "photo" else ".mp4"))
+        deliver_kind = "gif" if kind == "photo" else "animation"
         try:
             if src_path is None:
                 got = await target.download_media(file=src)
@@ -8614,17 +8813,20 @@ class SelfBot:
                     if not panel:
                         await self._reply(event, err)
                     return False, err
-                # Edit 56 — preserve fps/resolution (see
-                # gif_filter_chain); in a thread, not blocking
-                # the event loop like the old subprocess.run.
-                await asyncio.to_thread(convert_video_to_gif,
-                                        src, out)
+                # Edit 57 — muted faststart MP4 animation,
+                # preserved resolution/fps; in a thread, not
+                # blocking the event loop.
+                await asyncio.to_thread(
+                    convert_video_to_animation, src, out)
             if not await self._deliver_file_inline(
-                    dest, out, "gif",
+                    dest, out, deliver_kind,
                     reply_to=(msg.id if msg is not None
                               and not panel else None)):
+                attrs = ([DocumentAttributeAnimated()]
+                         if deliver_kind == "animation"
+                         else None)
                 sent = await self.client.send_file(
-                    dest, out,
+                    dest, out, attributes=attrs,
                     reply_to=(msg.id if msg is not None and not panel else None))
                 self._mark_own(sent)
             return True, "گیف ساخته شد"
@@ -8644,6 +8846,39 @@ class SelfBot:
     async def dispatch_command(self, key, payload, event, is_manager=False):
         """Run one parsed command. `is_manager` = a manager's
         dot-prefixed command (only MANAGER_COMMANDS may run)."""
+
+        # Edit 57 — global kill-switches: a disabled feature's
+        # typed command is refused cleanly for every user.
+        _feat = {
+            "guide": "guide", "ping": "ping", "install": "install",
+            "clock": "clock_on", "bio_clock": "bio_clock_on",
+            "font_clock": "font_clock_on",
+            "font_bio_clock": "font_bio_clock_on",
+            "recent": "recent", "download": "download",
+            "enemy": "enemy", "update": "update",
+            "sticker": "sticker", "gif": "gif",
+            "manager": "manager", "downloader": "downloader",
+            "specs": "specs", "id": "id",
+            "video_note": "videonote", "save": "save",
+            "set_helper": "sethelper",
+            "delete_helper": "sethelper",
+            "video_link": "videolink", "fun": "fun",
+            "delete": "delete", "spam_method": "spam_method",
+            "delete_account": "delete_account", "pv": "pv",
+            "proxy": "proxy", "autoclicker": "autoclicker",
+            "group": "group", "chat": "chat", "game": "games",
+            "spam": "spam",
+        }.get(key)
+        if key == "misc":
+            _feat = {"presence": "misc", "currency": "currency",
+                     "lastseen": "lastseen",
+                     "counter": "counter"}.get(
+                         (payload or ("",))[0], "misc")
+        if _feat and not global_feature_enabled(_feat):
+            await self._notify(
+                event, "این گزینه توسط مالک اصلی غیرفعال شده",
+                is_manager)
+            return
         if key == "panel":
             # Edit 41 — the helper bot is SUMMONED into this chat
             # (inline_query + click): the panel arrives as the
@@ -11012,6 +11247,47 @@ class SelfBot:
         if not isinstance(payload, dict):
             payload = {}
         try:
+
+            # Edit 57 — global kill-switches for queued panel /
+            # mini-app actions (cancel/stop always allowed).
+            _afeat = {
+                "spam_start": "spam", "ping": "ping",
+                "install": "install", "specs": "specs",
+                "fun": "fun", "delete_start": "delete",
+                "shorts_download": "downloader",
+                "presence_apply": "misc", "currency": "currency",
+                "proxy": "proxy", "cleanup_scan": "cleanup",
+                "cleanup_run": "cleanup",
+                "delete_account": "delete_account",
+                "game_dice": "games", "game_ttt": "games",
+                "autoclicker_decide": "autoclicker",
+                "autoclicker_choice": "autoclicker",
+                "counter": "counter",
+            }.get(action)
+            if action.startswith("mini_"):
+                _afeat = {
+                    "currency": "currency", "proxy": "proxy",
+                    "cleanup_scan": "cleanup",
+                    "cleanup_run": "cleanup",
+                    "counter": "counter", "lastseen": "lastseen",
+                    "word_filter": "group_guards",
+                    "game_ttt": "games", "game_dice": "games",
+                    "ping": "ping", "specs": "specs", "id": "id",
+                    "install": "install", "enemy_list": "enemy",
+                    "manager_list": "manager", "update": "update",
+                    "group_commands": "group",
+                    "pv_clear_muted": "pv",
+                    "pv_clear_banned": "pv", "spam": "spam",
+                    "delete": "delete", "download": "download",
+                    "fun": "fun", "autoclicker": "autoclicker",
+                    "panel_color": "panel_color",
+                    "spam_method": "spam_method",
+                }.get(action[5:], _afeat)
+            if _afeat and not global_feature_enabled(_afeat):
+                log("helper action %s ignored: feature %s "
+                    "globally disabled" % (action, _afeat))
+                mark_helper_action(row_id, "done")
+                return
             if action == "self_status":
                 # Edit 48 — وضعیت سلف flipped in the panel: stop a
                 # running panel spam when turning off, and apply
@@ -11365,7 +11641,41 @@ class SelfBot:
 
     async def _fun_verify_gone(self, entity, chat_id, mid):
         """True = message confirmed gone, False = still there,
-        None = cannot tell (fetch failed)."""
+        None = cannot tell (every fetch failed).
+
+        Edit 57 — fresh eyes on «تاس توی پیوی پاک نمیشه»: Edit 56
+        trusted pts_count>0 as proof and only refetched when
+        pts was 0, so a delete Telegram ACKed in pts but did
+        not apply to the PV (or applied to a different id
+        space) counted as success and the loser stayed, with
+        the log claiming ok.  Verification is now authoritative
+        and peer-independent first: raw messages.GetMessages
+        (the same id space messages.DeleteMessages uses for
+        PV/basic groups), then get_messages on the resolved
+        entity and on the raw chat id.  MessageEmpty / None
+        entries are gone; a fetched message is alive whatever
+        pts said."""
+        def _alive(got):
+            if got is None:
+                return False
+            items = got if isinstance(got, (list, tuple)) \
+                else [got]
+            # Raw GetMessages wraps in .messages.
+            wrapped = getattr(got, "messages", None)
+            if wrapped is not None:
+                items = list(wrapped)
+            return any(g is not None
+                       and type(g).__name__ != "MessageEmpty"
+                       for g in items)
+
+        is_channel = int(chat_id or 0) <= -1000000000000
+        if not is_channel:
+            try:
+                got = await self.client(
+                    MessageGetMessagesRequest([int(mid)]))
+                return not _alive(got)
+            except Exception as e:
+                log("fun cheat verify raw GetMessages failed:", e)
         for target in (entity, chat_id):
             if target is None:
                 continue
@@ -11374,12 +11684,7 @@ class SelfBot:
                     target, ids=[mid])
             except Exception:
                 continue
-            if got is None:
-                return True
-            items = got if isinstance(got, (list, tuple)) else [got]
-            alive = [g for g in items if g is not None
-                     and type(g).__name__ != "MessageEmpty"]
-            return not alive
+            return not _alive(got)
         return None
 
     async def _fun_delete_one(self, msg, entity, chat_id):
@@ -11397,20 +11702,31 @@ class SelfBot:
             "pv" if int(chat_id or 0) > 0 else "group")
 
         async def _confirmed(result, label):
+            # Edit 57 — pts_count is NOT proof on its own (see
+            # _fun_verify_gone): refetch decides.  pts>0 only
+            # counts when verification itself cannot tell, and
+            # is then logged as unverified so the final sweep
+            # re-checks it.
             pts = self._affected_pts(result)
-            if pts:
-                log("fun cheat delete ok: chat=%s kind=%s id=%d "
-                    "via=%s pts=%d" % (chat_id, kind, mid, label, pts))
-                return True
             gone = await self._fun_verify_gone(entity, chat_id, mid)
             if gone:
                 log("fun cheat delete ok: chat=%s kind=%s id=%d "
                     "via=%s pts=%s verified-gone"
                     % (chat_id, kind, mid, label, pts))
                 return True
+            if gone is False:
+                log("fun cheat delete REFUSED/no-op: chat=%s "
+                    "kind=%s id=%d via=%s pts=%s still-there=True"
+                    % (chat_id, kind, mid, label, pts))
+                return False
+            if pts:
+                log("fun cheat delete pts-ok but UNVERIFIED: "
+                    "chat=%s kind=%s id=%d via=%s pts=%d"
+                    % (chat_id, kind, mid, label, pts))
+                return True
             log("fun cheat delete NOT confirmed: chat=%s kind=%s "
-                "id=%d via=%s pts=%s still-there=%s"
-                % (chat_id, kind, mid, label, pts, gone is False))
+                "id=%d via=%s pts=%s still-there=unknown"
+                % (chat_id, kind, mid, label, pts))
             return False
 
         # 1) Raw TL request for the chat kind — no peer
@@ -11503,7 +11819,15 @@ class SelfBot:
         verified-gone refetch, failures sweep with retries and
         re-resolution, and a per-chat lock stops two cheat
         loops (typed + panel tap) interleaving. Diagnostics
-        log every attempt/delete outcome."""
+        log every attempt/delete outcome.  Edit 57: pts_count
+        alone is no longer proof — every delete is verified by
+        refetch (raw messages.GetMessages first in PV), the
+        final sweep batch-deletes then verifies EVERY loser
+        gone, and a refusal is reported honestly (log +
+        _fun_last_report + private helper/Saved notice) instead
+        of claimed as success.  The self sends the dice, never
+        the helper, so own-outgoing PV revoke is legitimate;
+        sender/out/chat of each roll are logged to prove it."""
         if emoji not in FUN_EMOJIS or not self.client:
             return None
         locks = getattr(self, "_fun_locks", None)
@@ -11529,20 +11853,82 @@ class SelfBot:
                 entity = await self.client.get_entity(int(chat_id))
             except Exception as e:
                 log("fun cheat: entity resolve failed, raw id:", e)
-        attempts = []   # every roll: {msg, id, value, deleted}
+        if int(chat_id or 0) > 0 and int(chat_id or 0) \
+                != self.owner_id:
+            # Edit 57 — PV opponent: make sure the entity really
+            # is that user WITH an access_hash.  A bare int id /
+            # hash-less InputPeerUser can send (cached peer) yet
+            # make get_messages/delete_messages resolve a
+            # different or empty peer, so verification lied.
+            # The SELF sends the dice (never the helper bot), so
+            # own-outgoing revoke delete in PV is legitimate;
+            # if Telegram still refuses, the diagnostic below
+            # says so honestly instead of claiming success.
+            ah = getattr(entity, "access_hash", None)
+            if isinstance(entity, int) or ah in (None, 0):
+                try:
+                    resolved = await self.client.get_entity(
+                        int(chat_id))
+                    if resolved is not None:
+                        entity = resolved
+                except Exception as e:
+                    log("fun cheat: PV entity resolve failed:", e)
+        kind = ("channel" if int(chat_id or 0)
+                <= -1000000000000 else
+                "pv" if int(chat_id or 0) > 0
+                and int(chat_id or 0) != self.owner_id
+                else "saved" if int(chat_id or 0)
+                == self.owner_id else "group")
+        attempts = []   # every roll: {msg,id,value,deleted,...}
         last = None
 
-        async def sweep(final=False):
-            pending = [a for a in attempts
-                       if a["value"] is not None
-                       and best is not None
-                       and a["value"] < best
-                       and not a["deleted"]
-                       and a["msg"] is not last]
+        def losers(keep_id):
+            return [a for a in attempts
+                    if a["value"] is not None
+                    and best is not None
+                    and a["value"] < best
+                    and a["id"] != keep_id]
+
+        async def sweep(keep_id, final=False):
+            pending = [a for a in losers(keep_id)
+                       if not a["deleted"]]
             rounds = 4 if final else 2
             for round_no in range(rounds):
                 if not pending:
                     return
+                if final and round_no == 0 and len(pending) > 1:
+                    # Batch revoke first (one request, all
+                    # loser ids), verified per id; per-one
+                    # strategies mop up whatever survives.
+                    ids = [a["id"] for a in pending]
+                    try:
+                        if kind == "channel":
+                            input_channel = \
+                                self._fun_input_channel(
+                                    entity, pending[0]["msg"],
+                                    chat_id)
+                            if input_channel is not None:
+                                await self.client(
+                                    ChannelDeleteMessagesRequest(
+                                        input_channel, ids))
+                        else:
+                            await self.client(
+                                MessageDeleteMessagesRequest(
+                                    ids, True))
+                    except Exception as e:
+                        log("fun cheat batch delete failed:", e)
+                    still = []
+                    for a in pending:
+                        if await self._fun_verify_gone(
+                                entity, chat_id, a["id"]):
+                            a["deleted"] = True
+                            self._note_self_deleted(
+                                chat_id, a["id"])
+                        else:
+                            still.append(a)
+                    pending = still
+                    if not pending:
+                        return
                 still = []
                 for a in pending:
                     if await self._fun_delete_one(
@@ -11552,7 +11938,7 @@ class SelfBot:
                         still.append(a)
                 pending = still
                 if pending and round_no + 1 < rounds:
-                    await asyncio.sleep(0.6 * (round_no + 1))
+                    await asyncio.sleep(0.8 * (round_no + 1))
             if pending:
                 log("fun cheat: %d losing rolls could NOT be "
                     "deleted in chat %s (ids %s) — only-best "
@@ -11560,18 +11946,66 @@ class SelfBot:
                     % (len(pending), chat_id,
                        [a["id"] for a in pending]))
 
+        async def finish(kept, reason):
+            """Final sweep + self-diagnostic (Edit 57): verify
+            EVERY loser is gone via get_messages, log/report
+            honestly if Telegram refused.  Report dict lands on
+            self._fun_last_report for tests/diagnostics."""
+            keep_id = int(getattr(kept, "id", 0) or 0)
+            await sweep(keep_id, final=True)
+            verified, alive, unknown = [], [], []
+            for a in losers(keep_id):
+                gone = await self._fun_verify_gone(
+                    entity, chat_id, a["id"])
+                if gone:
+                    a["deleted"] = True
+                    verified.append(a["id"])
+                elif gone is False:
+                    alive.append(a["id"])
+                else:
+                    unknown.append(a["id"])
+            report = {
+                "chat_id": int(chat_id or 0), "kind": kind,
+                "emoji": emoji, "reason": reason,
+                "attempts": len(attempts),
+                "kept_id": keep_id,
+                "kept_value": self._fun_value(kept)
+                if kept is not None else None,
+                "loser_ids": [a["id"] for a in losers(keep_id)],
+                "deleted_verified": verified,
+                "still_alive": alive,
+                "unverified": unknown,
+                "entity_type": type(entity).__name__,
+            }
+            self._fun_last_report = report
+            log("fun cheat report: %s" % report)
+            if alive:
+                # Honest private report (helper PV / Saved,
+                # never the opponent chat): Telegram refused
+                # or no-op'd the revoke delete for these ids.
+                try:
+                    await self._deliver_text_private(
+                        "<b>🎲 تاس: حذف بازنده‌ها نشد</b>\n"
+                        "چت %s (%s) — %d تاس بازنده هنوز توی "
+                        "چته (آیدی‌ها: %s). تلگرام حذفشون رو "
+                        "قبول نکرد؛ لاگ سرور جزئیات هر تلاش رو "
+                        "داره." % (
+                            chat_id, kind, len(alive),
+                            ", ".join(str(i) for i in alive)))
+                except Exception as e:
+                    log("fun cheat failure report failed:", e)
+            return kept
+
         for attempt in range(1, self.FUN_CHEAT_MAX_ATTEMPTS + 1):
             try:
                 msg = await self.client.send_file(
                     entity, InputMediaDice(emoji))
             except FloodWaitError as e:
                 log("fun emoji flood-wait:", e.seconds)
-                await sweep(final=True)
-                return last
+                return await finish(last, "flood_wait")
             except Exception as e:
                 log("fun emoji send failed:", e)
-                await sweep(final=True)
-                return last
+                return await finish(last, "send_failed")
             self._mark_own(msg)
             last = msg
             value = self._fun_value(msg)
@@ -11592,40 +12026,49 @@ class SelfBot:
                     log("fun cheat: value refetch failed:", e)
             record = {"msg": msg, "id": int(
                 getattr(msg, "id", 0) or 0),
-                "value": value, "deleted": False}
+                "value": value, "deleted": False,
+                "out": getattr(msg, "out", None),
+                "sender_id": getattr(msg, "sender_id", None),
+                "msg_chat_id": getattr(msg, "chat_id", None)}
             attempts.append(record)
-            log("fun cheat attempt %d: chat=%s id=%d value=%s "
-                "best=%s" % (attempt, chat_id, record["id"],
-                             value, best))
+            log("fun cheat attempt %d: chat=%s kind=%s id=%d "
+                "value=%s best=%s out=%s sender=%s msg_chat=%s "
+                "entity=%s" % (
+                    attempt, chat_id, kind, record["id"], value,
+                    best, record["out"], record["sender_id"],
+                    record["msg_chat_id"],
+                    type(entity).__name__))
+            if record["out"] is False:
+                # Not our outgoing message: delete rights and
+                # id space differ (helper/other sender).  Say
+                # so; the sweep verification will judge.
+                log("fun cheat WARNING: dice id=%d is not "
+                    "outgoing (sender=%s) — self did not send "
+                    "it, revoke delete may be refused"
+                    % (record["id"], record["sender_id"]))
             if value is None or best is None:
                 log("fun cheat: value unreadable, keeping the "
                     "roll (no blind delete-retry)")
-                await sweep(final=True)
-                return msg
+                return await finish(msg, "value_unreadable")
             if value >= best:
-                await sweep(final=True)
+                kept = await finish(msg, "best")
                 log("fun cheat done: chat=%s attempts=%d "
                     "kept id=%d value=%d losers=%d deleted=%d"
                     % (chat_id, len(attempts), record["id"],
-                       value,
-                       sum(1 for a in attempts
-                           if a["value"] is not None
-                           and a["value"] < best),
+                       value, len(losers(record["id"])),
                        sum(1 for a in attempts if a["deleted"])))
-                return msg
+                return kept
             if attempt >= self.FUN_CHEAT_MAX_ATTEMPTS:
                 log("fun cheat: %s never rolled %d in %d tries "
                     "(last %d) — keeping last, deleting rest"
                     % (emoji, best, attempt, value))
-                await sweep(final=True)
-                return msg
+                return await finish(msg, "max_attempts")
             # Loser: delete NOW (verified); sweep retries later
             # if every strategy failed this round.
             if await self._fun_delete_one(msg, entity, chat_id):
                 record["deleted"] = True
             await asyncio.sleep(self.FUN_CHEAT_DELAY)
-        await sweep(final=True)
-        return last
+        return await finish(last, "exhausted")
 
     # ----- Edit 52: متفرقه (presence / currency / last-seen / counter) -----
     async def presence_command(self, key, on, event):
@@ -12986,9 +13429,11 @@ class SelfBot:
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         reply_to = getattr(getattr(event.message, "reply_to", None),
                            "reply_to_msg_id", None)
-        # Edit 56 — keep the replied-to message: a multi-episode
-        # download box there opens the episode picker instead of
-        # starting its first quality link.
+        # Edit 56/57 — keep the replied-to message: a download
+        # box there (episodes×qualities, qualities, or labeled
+        # uploader links like TeenMovix دانلود تریلر/زیرنویس)
+        # opens the picker instead of starting its first
+        # quality/channel link.
         target = None
         if reply_to:
             try:
@@ -12996,26 +13441,38 @@ class SelfBot:
                     chat_id, ids=int(reply_to))
             except Exception as e:
                 log("autoclicker target read failed:", e)
-        if not link and target is not None:
-            try:
-                link = _extract_bot_link(target)
-                sender = getattr(target, "sender_id", None)
-                if not link and sender:
-                    user = await self.client.get_entity(int(sender))
-                    if getattr(user, "username", None):
-                        link = "https://t.me/" + user.username
-            except Exception as e:
-                log("autoclicker target read failed:", e)
-        if not link:
-            link = _extract_bot_link(event.message)
-        bot_username, _start = _parse_bot_link(link)
         has_box = False
         if target is not None:
             try:
-                has_box = autoclicker54.find_episode_box(
+                has_box = autoclicker54.find_download_box(
                     [target])[0] is not None
             except Exception:
                 has_box = False
+        if not link and target is not None and not has_box:
+            try:
+                # A single uploader link is fetched directly;
+                # promo/guide/channel links never qualify.
+                uploader = autoclicker54.parse_uploader_links(
+                    target)
+                if len(uploader) == 1:
+                    link = uploader[0]["url"]
+                if not link:
+                    link = _extract_bot_link(target)
+                sender = getattr(target, "sender_id", None)
+                if not link and sender:
+                    user = await self.client.get_entity(int(sender))
+                    username = getattr(user, "username", None)
+                    # Edit 57 — the sender fallback is for a BOT
+                    # sender only.  A channel sender (TeenMovix)
+                    # must never be presented as the download.
+                    if username and username.lower().endswith(
+                            "bot"):
+                        link = "https://t.me/" + username
+            except Exception as e:
+                log("autoclicker target read failed:", e)
+        if not link and not has_box:
+            link = _extract_bot_link(event.message)
+        bot_username, _start = _parse_bot_link(link)
         if not bot_username and not has_box:
             await self._notify(
                 event, "لینک ربات پیدا نشد — روی پیامش ریپلای کن "
