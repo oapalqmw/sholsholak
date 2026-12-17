@@ -1244,6 +1244,8 @@
   }
   .anon-role.creator{color:#fef3c7;border-color:rgba(250,204,21,.8);background:rgba(250,204,21,.18);box-shadow:0 0 8px rgba(250,204,21,.35)}
   .anon-thumb{
+    display:flex;align-items:center;justify-content:center;
+    font-size:34px;color:#fff;text-align:center;
     width:120px;max-width:120px;height:120px;border-radius:12px;
     margin:3px 0 5px;background-size:cover;background-position:center;
     background-repeat:no-repeat;background-color:rgba(255,255,255,.08);
@@ -1254,6 +1256,14 @@
     width:96px;max-width:96px;height:96px;background-size:contain;
     background-color:transparent;border:none;border-radius:0;
   }
+  .anon-bot-label{color:#bae6fd;border-color:rgba(56,189,248,.8);background:rgba(56,189,248,.20)}
+  .anon-older-btn{
+    display:block;width:100%;cursor:pointer;padding:9px;margin-bottom:9px;
+    border-radius:12px;font-family:inherit;font-size:13px;font-weight:900;
+    color:#e9d5ff;border:1.5px solid rgba(168,85,247,.65);
+    background:rgba(168,85,247,.16);
+  }
+  .anon-older-btn:disabled{opacity:.55}
   .anon-search-row{display:flex;align-items:center;gap:8px;margin-bottom:10px}
   .anon-search{
     flex:1;min-width:0;padding:11px 14px;border-radius:14px;font-size:14px;
@@ -2145,7 +2155,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=61", { // Edit 61 cache-buster
+    return fetch("api.php?v=62", { // Edit 62 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3225,6 +3235,14 @@
     status.id = "railwayStatus";
     status.textContent = "در حال گرفتن وضعیت…";
     box.appendChild(status);
+    var accounts = document.createElement("div");
+    accounts.className = "railway-status";
+    accounts.id = "railwayAccounts";
+    box.appendChild(accounts);
+    var stepsEl = document.createElement("div");
+    stepsEl.className = "railway-status";
+    stepsEl.id = "railwaySteps";
+    box.appendChild(stepsEl);
     var keyInput = mkInput("کلید API ریلوی", true);
     keyInput.type = "password";
     keyInput.id = "railwayKeyInput";
@@ -3237,30 +3255,110 @@
     keySave.textContent = "ذخیره کلید";
     keyRow.appendChild(keyInput);
     keyRow.appendChild(keySave);
-    box.appendChild(mkField("کلید API ریلوی", keyRow));
+    box.appendChild(mkField("کلید API ریلوی اکانت جدید", keyRow));
+    var pollTimer = null, lastRes = null;
+    function fmtBytes(n){
+      if (n === null || n === undefined) return "نامشخص";
+      var mb = n / 1048576;
+      if (mb >= 1024) return (mb / 1024).toFixed(2) + " گیگ";
+      return Math.round(mb) + " مگ";
+    }
+    function acctLine(title, a, active){
+      if (!a) return title + ": —";
+      var v = a.volume || {};
+      var s = title + (active ? " ✅ فعال" : "") + "\n";
+      s += "👤 " + (a.account_name || "نامشخص")
+        + (a.email ? " (" + a.email + ")" : "") + "\n";
+      if (a.workspace_name) s += "🗂 " + a.workspace_name + "\n";
+      if (a.service_name) s += "⚙️ سرویس: " + a.service_name + "\n";
+      if (a.domain) s += "🌐 " + a.domain + "\n";
+      s += "💾 فضا: " + fmtBytes(v.used_bytes) + " از "
+        + fmtBytes(v.limit_bytes)
+        + (v.free_bytes !== null && v.free_bytes !== undefined
+          ? " — آزاد: " + fmtBytes(v.free_bytes) : "") + "\n";
+      if (a.plan) s += "📦 پلن: " + a.plan
+        + (a.is_trialing ? " (تریال" + (a.trial_days_remaining !== null && a.trial_days_remaining !== undefined ? "، " + a.trial_days_remaining + " روز مانده" : "") + ")" : "") + "\n";
+      if (a.credit_remaining !== null && a.credit_remaining !== undefined)
+        s += "💳 اعتبار مانده: $" + a.credit_remaining + "\n";
+      if (a.error) s += "⚠️ " + a.error + "\n";
+      return s;
+    }
     function paintRailway(res){
-      var hasKey = !!(res && res.has_key);
+      lastRes = res || lastRes;
+      res = lastRes || {};
+      var hasKey = !!res.has_key;
       keyInput.placeholder = hasKey
         ? "•••••••• (کلید ذخیره شده)" : "کلید API ریلوی";
-      var msg = (res && (res.message || res.error)) || "در حال آماده‌سازی";
+      var msg = res.phase_fa || res.message || res.error_message
+        || res.error || "—";
       status.textContent = "🚂 وضعیت ریلوی: " + msg
-        + "\nکلید API: " + (hasKey ? "ذخیره شده ✅" : "ثبت نشده");
+        + (res.percent !== null && res.percent !== undefined
+          ? " (" + res.percent + "٪)" : "")
+        + "\nسرور فعال: " + (res.active_target === "new"
+          ? "سرور جدید" : "سرور فعلی")
+        + "\nکلید API: " + (hasKey ? "ذخیره شده ✅" : "ثبت نشده")
+        + (res.error_message ? "\n❌ " + res.error_message : "");
+      var acc = res.accounts || {};
+      accounts.textContent =
+        acctLine("🖥 اکانت فعلی ریلوی", acc.current,
+          res.active_target !== "new")
+        + "\n" + acctLine("🆕 اکانت جدید ریلوی", acc["new"],
+          res.active_target === "new");
+      var steps = res.steps || [], lines = [];
+      for (var i = 0; i < steps.length; i++) {
+        var st = steps[i];
+        var icon = st.state === "done" ? "✅"
+          : st.state === "failed" ? "❌"
+          : (st.state === "running" || st.state === "waiting") ? "⏳" : "⬜";
+        lines.push(icon + " " + (st.label_fa || st.label_en || st.id)
+          + (st.detail ? " — " + st.detail : ""));
+      }
+      stepsEl.textContent = lines.length
+        ? "مراحل انتقال:\n" + lines.join("\n") : "";
+      startBtn.style.display = res.can_start ? "" : "none";
+      switchBtn.style.display = res.can_switch ? "" : "none";
+      retryBtn.style.display = res.can_retry ? "" : "none";
+      rollbackBtn.style.display = res.can_rollback ? "" : "none";
+      resetBtn.style.display = res.can_reset ? "" : "none";
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      if (res.status === "in_progress") {
+        pollTimer = setTimeout(function(){
+          railwayCall("railway_status", {}, null, true);
+        }, Math.max(1500, res.next_poll_ms || 3000));
+      }
     }
-    function railwayCall(action, payload, btn){
+    function railwayCall(action, payload, btn, quiet){
       if (btn) btn.disabled = true;
       api(action, payload || {}).then(function(res){
         if (btn) btn.disabled = false;
         paintRailway(res);
-        if (res && res.ok && action === "railway_set_key") {
+        if (!quiet && res && res.ok) {
           haptic("success");
-          toast("✅ " + (res.message || "کلید ذخیره شد"));
-        } else if (!(res && res.ok)) {
-          toast("🚂 " + ((res && res.error) || "در حال آماده‌سازی"), true);
+          if (res.message) toast("🚂 " + res.message);
+        } else if (!quiet && !(res && res.ok)) {
+          toast("🚂 " + ((res && (res.error_message || res.error))
+            || "خطا"), true);
         }
       }).catch(function(){
         if (btn) btn.disabled = false;
         status.textContent = "🚂 وضعیت ریلوی: " + t("err_conn");
+        if (lastRes && lastRes.status === "in_progress") {
+          pollTimer = setTimeout(function(){
+            railwayCall("railway_status", {}, null, true);
+          }, 4000);
+        }
       });
+    }
+    function confirmWarnings(cb){
+      var w = (lastRes && lastRes.warnings) || [];
+      var text = "انتقال به سرور جدید شروع بشه؟";
+      if (w.length) {
+        text += "\n\n⚠️ قبلش اینا رو بدون:";
+        for (var i = 0; i < w.length; i++)
+          text += "\n• " + (w[i].message || w[i].id);
+      }
+      text += "\n\nاگه انتقال شکست بخوره روی همین سرور فعلی می‌مونیم.";
+      if (window.confirm(text)) cb();
     }
     keySave.addEventListener("click", function(){
       var v = (keyInput.value || "").trim();
@@ -3268,23 +3366,45 @@
       keyInput.value = "";
       railwayCall("railway_set_key", {api_key: v}, keySave);
     });
-    var startBtn = submitBtn("شروع انتقال به ریلوی", function(btn){
-      railwayCall("railway_start", {}, btn);
+    var startBtn = submitBtn("🚀 انتقال به سرور جدید", function(btn){
+      confirmWarnings(function(){
+        railwayCall("railway_start",
+          {auto_switch: true, ack_warnings: true}, btn);
+      });
     });
     startBtn.id = "railwayStartBtn";
     box.appendChild(startBtn);
     var switchBtn = submitBtn("تعویض به سرور جدید", function(btn){
-      railwayCall("railway_switch", {}, btn);
+      confirmWarnings(function(){
+        railwayCall("railway_switch", {ack_warnings: true}, btn);
+      });
     });
     switchBtn.id = "railwaySwitchBtn";
     box.appendChild(switchBtn);
+    var retryBtn = submitBtn("🔁 تلاش دوباره", function(btn){
+      railwayCall("railway_retry", {auto_switch: true}, btn);
+    });
+    retryBtn.id = "railwayRetryBtn";
+    box.appendChild(retryBtn);
+    var rollbackBtn = submitBtn("↩️ برگشت به سرور فعلی", function(btn){
+      if (window.confirm("برگردیم روی سرور فعلی؟"))
+        railwayCall("railway_rollback", {}, btn);
+    });
+    rollbackBtn.id = "railwayRollbackBtn";
+    box.appendChild(rollbackBtn);
+    var resetBtn = submitBtn("🧹 پاک کردن وضعیت انتقال", function(btn){
+      if (window.confirm("وضعیت انتقال پاک بشه؟ سرور فعال عوض نمیشه."))
+        railwayCall("railway_reset", {}, btn);
+    });
+    resetBtn.id = "railwayResetBtn";
+    box.appendChild(resetBtn);
     var refreshBtn = submitBtn("بررسی وضعیت", function(btn){
       railwayCall("railway_status", {}, btn);
     });
     refreshBtn.id = "railwayStatusBtn";
     box.appendChild(refreshBtn);
     host.appendChild(box);
-    railwayCall("railway_status", {}, null);
+    railwayCall("railway_status", {}, null, true);
     return box;
   }
   function buildAdvancedSettings(host){
@@ -3302,7 +3422,9 @@
      says انتخاب گروه and lists the groups in rows. Tapping a
      group opens the Telegram-look chat inside the same box:
      chat background, bubbles, sender avatar + name, time under
-     the text; last ~150 messages, then a 5s incremental poll
+     the text; ALL captured messages (Edit 62: latest page
+     first, older pages load on scroll-up / the older button,
+     no count cap), then a 5s incremental poll
      (after_id = last_id) with slide/fade-in for new messages.
      Polling stops when leaving the page. Modes: چت معمولی |
      اسپم | تکرار | دشمن | فور (فور count 5..1000). */
@@ -3446,9 +3568,13 @@
     var gen = anonGen;
     body.innerHTML = "";
     var state = {
-      group: group, lastId: 0, seen: {}, byId: {},
+      group: group, lastId: 0, firstId: 0, seen: {}, byId: {},
       replyTo: null, mode: "chat", polling: false,
-      opLocal: false, opSeenRunning: false
+      opLocal: false, opSeenRunning: false,
+      // Edit 62 pagination: hasMoreOlder until the server
+      // says the oldest captured message is loaded.
+      hasMoreOlder: false, loadingOlder: false,
+      loadingAllOlder: false, searchTimer: null
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
@@ -3495,6 +3621,14 @@
     loading.className = "list-empty";
     loading.textContent = "در حال گرفتن پیام‌ها…";
     msgs.appendChild(loading);
+    // Edit 62 — load older pages (also auto-loads on
+    // scroll-up); hidden once every captured message is in.
+    var olderBtn = document.createElement("button");
+    olderBtn.className = "anon-older-btn";
+    olderBtn.id = "anonOlderBtn";
+    olderBtn.textContent = "⬆ پیام‌های قدیمی‌تر";
+    olderBtn.style.display = "none";
+    body.appendChild(olderBtn);
     body.appendChild(msgs);
     var errHost = document.createElement("div");
     errHost.id = "anonErrHost";
@@ -3736,11 +3870,21 @@
             cell.setAttribute("data-anon-sticker-id", String(st.id));
             cell.setAttribute("aria-label",
               "استیکر" + (st.emoji ? " " + st.emoji : ""));
+            // Edit 62: label first, thumbnail only once it
+            // really loads — a failed/animated-without-thumb
+            // sticker is never a blank cell.
+            cell.textContent = st.emoji || "🎭";
             if (st.thumb_url) {
-              cell.style.backgroundImage =
-                'url("' + st.thumb_url + '")';
-            } else {
-              cell.textContent = st.emoji || "🎭";
+              var preSt = new Image();
+              preSt.onload = function(){
+                cell.textContent = "";
+                cell.style.backgroundImage =
+                  'url("' + st.thumb_url + '")';
+              };
+              preSt.onerror = function(){
+                cell.textContent = st.emoji || "🎭";
+              };
+              preSt.src = st.thumb_url;
             }
             cell.addEventListener("click", function(){
               haptic("light");
@@ -3866,20 +4010,43 @@
     function scrollBottom(){
       msgs.scrollTop = msgs.scrollHeight;
     }
-    function appendMessage(m, isNew){
-      if (m.id != null && state.seen[m.id]) return;
-      if (m.id != null) {
-        state.seen[m.id] = true;
-        state.byId[m.id] = m;
-        if (Number(m.id) > state.lastId) state.lastId = Number(m.id);
+    function registerMessage(m){
+      if (m.id == null) return;
+      state.seen[m.id] = true;
+      state.byId[m.id] = m;
+      var nid = Number(m.id);
+      if (nid > 0) {
+        if (nid > state.lastId) state.lastId = nid;
+        if (!state.firstId || nid < state.firstId) {
+          state.firstId = nid;
+        }
       }
+    }
+    function anonMediaLabel(m){
+      if (m.media_kind === "sticker") {
+        return "🎭 استیکر"
+          + (m.sticker_animated ? " متحرک"
+            : m.sticker_video ? " ویدیویی" : "")
+          + (m.sticker_emoji ? " " + m.sticker_emoji : "");
+      }
+      return {
+        photo: "🖼 عکس", video: "🎬 ویدیو", animation: "🎞 گیف",
+        document: "📄 فایل", voice: "🎤 ویس",
+        audio: "🎵 آهنگ", video_note: "⭕ ویدیو مسیج",
+        poll: "📊 نظرسنجی", contact: "👤 مخاطب",
+        location: "📍 لوکیشن", dice: "🎲 تاس"
+      }[m.media_kind] || "📎 مدیا";
+    }
+    function buildMessageRow(m, isNew){
       var row = document.createElement("div");
       row.className = "anon-msg-row" + (m.out ? " out" : "") +
         (isNew ? " anon-new" : "");
       if (m.id != null) row.setAttribute("data-anon-msg-id", String(m.id));
       row.setAttribute("data-anon-search",
         ((m.sender_name || "") + " " + (m.sender_username || "")
-          + " " + (m.text || "")).toLowerCase());
+          + " " + (m.text || "") + " " + (m.sticker_emoji || "")
+          + ((m.sender_is_bot || m.out) ? " ربات" : "")
+          ).toLowerCase());
       row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null, m.sender_id || 0));
       var bubble = document.createElement("div");
       bubble.className = "anon-bubble";
@@ -3887,8 +4054,17 @@
       nameRow.className = "anon-name-row";
       var nameEl = document.createElement("div");
       nameEl.className = "anon-name";
-      nameEl.textContent = m.sender_name || "";
+      nameEl.textContent = m.sender_name
+        || ((m.sender_is_bot || m.out) ? "ربات" : "کاربر");
       nameRow.appendChild(nameEl);
+      // Edit 62 — bot senders (ours recorded at send time;
+      // external bots never reach the webhook) get a label.
+      if (m.sender_is_bot || m.out) {
+        var botEl = document.createElement("span");
+        botEl.className = "anon-role anon-bot-label";
+        botEl.textContent = "🤖 ربات";
+        nameRow.appendChild(botEl);
+      }
       // Edit 61 — مالک/مدیر label beside the name, like Telegram.
       if (m.sender_role_label) {
         var roleEl = document.createElement("span");
@@ -3898,38 +4074,51 @@
         nameRow.appendChild(roleEl);
       }
       bubble.appendChild(nameRow);
-      if (m.reply_to_id && state.byId[m.reply_to_id]) {
+      if (m.reply_to_id) {
         var q = document.createElement("div");
         q.className = "anon-reply-quote";
         var src = state.byId[m.reply_to_id];
-        q.textContent = (src.sender_name ? src.sender_name + ": " : "") +
-          (src.text || "");
+        q.textContent = src
+          ? ((src.sender_name ? src.sender_name + ": " : "")
+            + (src.text || anonMediaLabel(src)))
+          : "↩ پاسخ به پیام قبلی";
         bubble.appendChild(q);
       }
-      // Edit 61 — small photo (~120px) / sticker (~96px)
-      // thumbnail via the photo.php proxy; label stays as the
-      // fallback (other kinds, expired TTL, animated w/o thumb).
+      // Edit 61/62 — small photo (~120px) / sticker (~96px)
+      // thumbnail via the photo.php proxy. The labelled
+      // placeholder shows FIRST and the image replaces it
+      // only after it really loads: static, animated (.tgs)
+      // and video (.webm) stickers all render as their
+      // thumbnail when Telegram gave one, and as a labelled
+      // placeholder (emoji + متحرک/ویدیویی) when it did not
+      // or the load fails — never a blank box.
       if ((m.media_kind === "photo" || m.media_kind === "sticker")
           && m.media_url) {
         var thumbEl = document.createElement("div");
         thumbEl.className = "anon-thumb"
           + (m.media_kind === "sticker" ? " sticker" : "");
         thumbEl.setAttribute("role", "img");
-        thumbEl.setAttribute("aria-label",
-          m.media_kind === "photo" ? "عکس" : "استیکر");
-        thumbEl.style.backgroundImage =
-          'url("' + m.media_url + '")';
+        thumbEl.setAttribute("aria-label", anonMediaLabel(m));
+        thumbEl.textContent = m.media_kind === "sticker"
+          ? (m.sticker_emoji || "🎭") : "🖼";
+        var preThumb = new Image();
+        preThumb.onload = function(){
+          thumbEl.textContent = "";
+          thumbEl.style.backgroundImage =
+            'url("' + m.media_url + '")';
+        };
+        preThumb.onerror = function(){
+          thumbEl.classList.add("anon-thumb-fallback");
+          thumbEl.textContent = anonMediaLabel(m);
+          thumbEl.style.fontSize = "15px";
+          thumbEl.style.fontWeight = "800";
+        };
+        preThumb.src = m.media_url;
         bubble.appendChild(thumbEl);
       } else if (m.media_kind) {
         var mediaLbl = document.createElement("div");
         mediaLbl.className = "anon-media";
-        mediaLbl.textContent = {
-          photo: "🖼 عکس", video: "🎬 ویدیو", animation: "🎞 گیف",
-          document: "📄 فایل", sticker: "🎭 استیکر", voice: "🎤 ویس",
-          audio: "🎵 آهنگ", video_note: "⭕ ویدیو مسیج",
-          poll: "📊 نظرسنجی", contact: "👤 مخاطب",
-          location: "📍 لوکیشن", dice: "🎲 تاس"
-        }[m.media_kind] || "📎 مدیا";
+        mediaLbl.textContent = anonMediaLabel(m);
         bubble.appendChild(mediaLbl);
       }
       var txt = document.createElement("span");
@@ -3980,7 +4169,33 @@
         try { textInput.focus(); } catch (e) {}
       });
       row.appendChild(bubble);
-      msgs.appendChild(row);
+      return row;
+    }
+    function appendMessage(m, isNew){
+      if (m.id != null && state.seen[m.id]) return;
+      registerMessage(m);
+      msgs.appendChild(buildMessageRow(m, isNew));
+      applyAnonSearch();
+    }
+    // Edit 62 — older page: register the whole page first
+    // (reply quotes resolve inside it), then insert its rows
+    // above the current ones, keeping the scroll position.
+    function prependMessages(list){
+      var fresh = list.filter(function(m){
+        return m.id == null || !state.seen[m.id];
+      });
+      if (!fresh.length) return;
+      fresh.forEach(registerMessage);
+      var prevH = msgs.scrollHeight;
+      var prevTop = msgs.scrollTop;
+      var frag = document.createDocumentFragment();
+      fresh.forEach(function(m){
+        frag.appendChild(buildMessageRow(m, false));
+      });
+      var firstRow = msgs.querySelector(".anon-msg-row");
+      if (firstRow) msgs.insertBefore(frag, firstRow);
+      else msgs.appendChild(frag);
+      msgs.scrollTop = prevTop + (msgs.scrollHeight - prevH);
       applyAnonSearch();
     }
     function applyAnonSearch(){
@@ -3996,7 +4211,19 @@
       searchCount.textContent = q
         ? faNum(shown) + " نتیجه" : "";
     }
-    searchInput.addEventListener("input", applyAnonSearch);
+    searchInput.addEventListener("input", function(){
+      applyAnonSearch();
+      // Edit 62: search covers ALL captured messages, not
+      // just the loaded page — pull every older page in
+      // (debounced) and re-filter as they arrive.
+      if (state.searchTimer) clearTimeout(state.searchTimer);
+      var q = (searchInput.value || "").trim();
+      if (!q || !state.hasMoreOlder) return;
+      searchCount.textContent = "در حال گرفتن همه پیام‌ها…";
+      state.searchTimer = setTimeout(function(){
+        loadAllOlder(function(){ applyAnonSearch(); });
+      }, 450);
+    });
     function loadHistory(afterId, isPoll){
       if (state.polling && isPoll) return;
       state.polling = true;
@@ -4033,10 +4260,77 @@
               Number(data.last_id) > state.lastId) {
             state.lastId = Number(data.last_id);
           }
+          if (!isPoll && data
+              && data.has_more_older != null) {
+            state.hasMoreOlder = !!data.has_more_older;
+            syncOlderBtn();
+          }
           syncOpBar(!!(data && data.op_running));
           if (!isPoll || stick) scrollBottom();
+          // Edit 62: a burst bigger than one page keeps
+          // coming immediately instead of waiting for polls.
+          if (data && data.has_more_after) {
+            loadHistory(state.lastId, true);
+          }
         });
     }
+    function syncOlderBtn(){
+      olderBtn.style.display = state.hasMoreOlder ? "" : "none";
+      olderBtn.disabled = state.loadingOlder;
+      olderBtn.textContent = state.loadingOlder
+        ? "در حال گرفتن پیام‌های قدیمی‌تر…"
+        : "⬆ پیام‌های قدیمی‌تر";
+    }
+    // Edit 62 — one older page (before_id = oldest loaded).
+    function loadOlder(done){
+      if (state.loadingOlder || !state.hasMoreOlder
+          || !state.firstId) {
+        if (done) done();
+        return;
+      }
+      state.loadingOlder = true;
+      syncOlderBtn();
+      anonApi("anon_history",
+        {group_id: group.id, before_id: state.firstId,
+         limit: 150},
+        function(err, data){
+          state.loadingOlder = false;
+          if (gen !== anonGen) return;
+          if (err || (data && data.error)) {
+            syncOlderBtn();
+            if (done) done();
+            return;
+          }
+          var list = ((data && data.messages) || []).slice()
+            .sort(function(x, y){
+              return Number(x.id || 0) - Number(y.id || 0);
+            });
+          prependMessages(list);
+          state.hasMoreOlder = !!(data && data.has_more_older)
+            && list.length > 0;
+          syncOlderBtn();
+          if (done) done();
+        });
+    }
+    function loadAllOlder(done){
+      if (state.loadingAllOlder) return;
+      state.loadingAllOlder = true;
+      (function step(){
+        if (gen !== anonGen || !state.hasMoreOlder) {
+          state.loadingAllOlder = false;
+          if (done) done();
+          return;
+        }
+        loadOlder(step);
+      })();
+    }
+    olderBtn.addEventListener("click", function(){
+      haptic("light");
+      loadOlder(null);
+    });
+    msgs.addEventListener("scroll", function(){
+      if (msgs.scrollTop < 90) loadOlder(null);
+    });
     loadHistory(0, false);
     // Incremental poll every 5s; stopAnonPoll (leaving the page,
     // back to groups, another section) clears it.
@@ -4093,7 +4387,13 @@
             sender_id: sm.sender_id || 0,
             sender_name: sm.sender_name || "اتکر اصلی",
             sender_photo: sm.sender_photo || null,
+            sender_is_bot: true,
             text: text,
+            media_kind: sm.media_kind || "",
+            media_url: sm.media_url || null,
+            sticker_emoji: sm.sticker_emoji || "",
+            sticker_animated: !!sm.sticker_animated,
+            sticker_video: !!sm.sticker_video,
             time: sm.time != null ? sm.time : Math.floor(Date.now() / 1000),
             reply_to_id: sentReply ? sentReply.id : 0,
             out: true

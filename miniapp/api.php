@@ -1276,66 +1276,296 @@ switch ($action) {
         }
         $aiState61 = selfStateMap();
         apiOut(["ok" => true,
-            "on" => (($aiState61["ai_assistant_on"] ?? "0") === "1"),
+            "on" => (($aiState61["ai_assistant_on"] ?? "1") !== "0"),
             "has_key" => trim((string)($aiState61["ai_api_key"] ?? "")) !== ""]);
 
     case "railway_status":
     case "railway_set_key":
+    case "railway_dry_run":
     case "railway_start":
+    case "railway_retry":
     case "railway_switch":
-        // Edit 61 — تنظیمات ریلوی UI shell (main owner only).
-        // The migration backend is another module: until it
-        // lands these actions report the honest «در حال
-        // آماده‌سازی» state and NEVER fake a migration success.
-        // The key IS stored server-side only (main DB
-        // selfbot_state.railway_api_key, never echoed back —
-        // only has_key) so the backend can pick it up as-is.
+    case "railway_rollback":
+    case "railway_reset":
+        // Edit 62 — تنظیمات ریلوی, real backend (main owner only).
+        // Root cause of the stuck «در حال آماده‌سازی»: this case was
+        // a hard-coded stub that never called railway_migrate.php,
+        // so no step ever ran. Now every status poll TICKS the
+        // migration driver (rm_tick: flock + stale recovery +
+        // step budget + deploy/health timeouts), start begins
+        // provisioning, switch/rollback move the webhook only
+        // after a fresh health check, and any failure leaves
+        // traffic on the current server. The API key lives only
+        // in main-DB selfbot_state.railway_api_key, is never
+        // echoed/logged (fixed mask only), and migration state
+        // (railway_migration table) never contains it.
         header("Cache-Control: no-store, no-cache, must-revalidate");
         header("Pragma: no-cache");
         if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        require_once __DIR__ . "/../railway_migrate.php";
         global $db;
         try {
             $db->exec("CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)");
         } catch (Exception $e) {
         }
+        $rwGetKey62 = function () use ($db) {
+            try {
+                $st = $db->prepare("SELECT value FROM selfbot_state WHERE key = 'railway_api_key'");
+                $st->execute();
+                return trim((string)($st->fetchColumn() ?: ""));
+            } catch (Exception $e) {
+                return "";
+            }
+        };
+        $rwCfg62 = function ($key62) {
+            $dbPath62 = getenv("DB_PATH") ?: (__DIR__ . "/../attack.db");
+            $volDir62 = dirname($dbPath62);
+            $used62 = null; $free62 = null; $limit62 = null;
+            $total62 = @disk_total_space($volDir62);
+            $freeB62 = @disk_free_space($volDir62);
+            if ($total62 !== false && $freeB62 !== false && $total62 > 0) {
+                // Only trust the numbers when the DB dir is a real
+                // volume mount (/data); on a dev box disk_total is
+                // the whole host disk and would lie about the cap.
+                if (strpos($volDir62, "/data") === 0) {
+                    $limit62 = (int)$total62;
+                    $free62 = (int)$freeB62;
+                    $used62 = max(0, (int)$total62 - (int)$freeB62);
+                }
+            }
+            $vars62 = [];
+            foreach (["GFWDEV_LICENSE", "TELETHON_API_ID", "TELETHON_API_HASH"] as $vn62) {
+                $vv62 = getenv($vn62);
+                if ($vv62 !== false && trim((string)$vv62) !== "") $vars62[$vn62] = (string)$vv62;
+            }
+            $oldDomain62 = getenv("RAILWAY_PUBLIC_DOMAIN")
+                ?: ($_SERVER["HTTP_HOST"] ?? "");
+            return [
+                "api_key" => $key62,
+                "current_api_key" => (string)(getenv("RAILWAY_API_TOKEN") ?: ""),
+                "bot_token" => TOKEN,
+                "old_domain" => $oldDomain62,
+                "variables" => $vars62,
+                "lock_path" => $volDir62 . "/railway_migrate.lock",
+                "local_volume" => ["mount" => "/data", "used_bytes" => $used62,
+                    "free_bytes" => $free62, "limit_bytes" => $limit62],
+                "running_on_new" => false, // set by caller vs state domain
+            ];
+        };
+        $rwPayload62 = function ($state62, $cfg62, $hasKey62, $extra62 = []) {
+            $view62 = rm_status_view($state62, $cfg62);
+            return array_merge([
+                "ok" => true,
+                "ready" => true,
+                "has_key" => $hasKey62,
+                "key_masked" => $hasKey62 ? "••••••••" : null,
+            ], $view62, $extra62);
+        };
+        $rwLoad62 = function () use ($db, $rwCfg62, $rwGetKey62) {
+            $cfg62 = $rwCfg62($rwGetKey62());
+            $state62 = null;
+            try { $state62 = rm_db_load($db); } catch (Throwable $e) {}
+            if ($state62 === null) $state62 = rm_new_state($cfg62["old_domain"]);
+            if (!empty($state62["domain"])
+                && rm_clean_domain($cfg62["old_domain"]) === $state62["domain"]) {
+                $cfg62["running_on_new"] = true;
+            }
+            return [$state62, $cfg62];
+        };
+        // ---- set / clear key (validated immediately, never echoed)
         if ($action === "railway_set_key") {
+            list($state62, $cfg62) = $rwLoad62();
             if (!empty($input["clear"])) {
+                if ($state62["status"] === "in_progress" && empty($input["force"])) {
+                    apiOut($rwPayload62($state62, $cfg62, $rwGetKey62() !== "", [
+                        "ok" => false,
+                        "error_message" => "انتقال در حال انجامه؛ اول ریست کن بعد کلید رو پاک کن.",
+                        "message" => "انتقال در حال انجامه؛ اول ریست کن بعد کلید رو پاک کن.",
+                    ]));
+                }
                 try {
                     $db->prepare("DELETE FROM selfbot_state WHERE key = 'railway_api_key'")->execute();
                 } catch (Exception $e) {
                     apiOut(["ok" => false, "error" => "ذخیره نشد."]);
                 }
-            } else {
-                $rwKey61 = trim((string)($input["api_key"] ?? ""));
-                if ($rwKey61 === "" || mb_strlen($rwKey61) > 512) {
-                    apiOut(["ok" => false, "error" => "کلید API ریلوی رو بده."], 400);
-                }
-                try {
-                    $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('railway_api_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-                        ->execute([$rwKey61]);
-                } catch (Exception $e) {
-                    apiOut(["ok" => false, "error" => "ذخیره نشد."]);
-                }
-                $rwKey61 = "";
+                $state62["new_account"] = null;
+                $state62["account_name"] = null;
+                $state62["account_email"] = null;
+                try { rm_db_save($db, $state62); } catch (Throwable $e) {}
+                apiOut($rwPayload62($state62, $rwCfg62(""), false, [
+                    "message" => "کلید پاک شد."]));
             }
+            $rwKey62 = trim((string)($input["api_key"] ?? ""));
+            if ($rwKey62 === "" || mb_strlen($rwKey62) > 512) {
+                apiOut(["ok" => false, "error" => "کلید API ریلوی رو بده."], 400);
+            }
+            try {
+                $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('railway_api_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+                    ->execute([$rwKey62]);
+            } catch (Exception $e) {
+                apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+            }
+            $cfg62 = $rwCfg62($rwKey62);
+            $rwKey62 = "";
+            // Validate NOW so a bad key fails here with a reason,
+            // not as an endless «در حال آماده‌سازی» later.
+            $info62 = rm_account_info($cfg62);
+            if (!$info62["ok"]) {
+                apiOut($rwPayload62($state62, $cfg62, true, [
+                    "ok" => false,
+                    "key_valid" => false,
+                    "error_message" => "کلید ذخیره شد ولی معتبر نیست: " . $info62["error"],
+                    "message" => "کلید ذخیره شد ولی معتبر نیست: " . $info62["error"],
+                ]));
+            }
+            $state62["new_account"] = $info62["snapshot"];
+            $state62["account_name"] = $info62["snapshot"]["account_name"];
+            $state62["account_email"] = $info62["snapshot"]["email"];
+            if (empty($state62["workspace_id"])) {
+                $state62["workspace_id"] = $info62["snapshot"]["workspace_id"];
+                $state62["workspace_name"] = $info62["snapshot"]["workspace_name"];
+            }
+            if (empty($state62["plan"])) $state62["plan"] = $info62["snapshot"]["plan"];
+            try {
+                rm_db_save($db, $state62);
+                rm_write_server_info($db, $state62, $cfg62);
+            } catch (Throwable $e) {}
+            apiOut($rwPayload62($state62, $cfg62, true, [
+                "key_valid" => true,
+                "message" => "کلید معتبره ✅ اکانت جدید: "
+                    . ($info62["snapshot"]["account_name"]
+                        ?: $info62["snapshot"]["workspace_name"] ?: "—"),
+            ]));
         }
-        $rwHasKey61 = false;
+        // ---- dry run: checks only, creates nothing
+        if ($action === "railway_dry_run") {
+            $key62 = $rwGetKey62();
+            if ($key62 === "") {
+                list($state62, $cfg62) = $rwLoad62();
+                apiOut($rwPayload62($state62, $cfg62, false, [
+                    "ok" => false, "error_message" => "اول کلید API ریلوی رو ذخیره کن.",
+                    "message" => "اول کلید API ریلوی رو ذخیره کن."]));
+            }
+            $cfg62 = $rwCfg62($key62);
+            $dry62 = rm_dry_run($cfg62);
+            list($state62, $cfg62) = $rwLoad62();
+            apiOut($rwPayload62($state62, $cfg62, true, [
+                "ok" => $dry62["ok"],
+                "dry_run" => $dry62,
+                "message" => $dry62["ok"]
+                    ? "بررسی اولیه اوکیه؛ هشدارها رو ببین بعد انتقال رو شروع کن."
+                    : "بررسی اولیه ناموفق بود؛ جزئیات رو ببین.",
+            ]));
+        }
+        // ---- start / retry / switch / rollback / reset / status
+        list($state62, $cfg62) = $rwLoad62();
+        $hasKey62 = $rwGetKey62() !== "";
+        if ($action === "railway_start" || $action === "railway_retry") {
+            if (!$hasKey62) {
+                apiOut($rwPayload62($state62, $cfg62, false, [
+                    "ok" => false, "error_message" => "اول کلید API ریلوی رو ذخیره کن.",
+                    "message" => "اول کلید API ریلوی رو ذخیره کن."]));
+            }
+            $auto62 = !empty($input["auto_switch"]);
+            if ($auto62 && empty($input["ack_warnings"]) && empty($input["db_migrated"])) {
+                apiOut($rwPayload62($state62, $cfg62, true, [
+                    "ok" => false, "code" => "ack_required",
+                    "error_message" => "قبل از انتقال خودکار هشدارها رو تأیید کن (دیتابیس و سشن‌ها خودکار منتقل نمی‌شن).",
+                    "message" => "قبل از انتقال خودکار هشدارها رو تأیید کن (دیتابیس و سشن‌ها خودکار منتقل نمی‌شن).",
+                ]));
+            }
+            $cfg62["auto_switch"] = $auto62;
+            $cfg62["db_migrated"] = !empty($input["db_migrated"]);
+            $state62 = ($action === "railway_retry" && $state62["status"] === "failed")
+                ? rm_retry_failed($state62, $cfg62)
+                : rm_start($state62, $cfg62);
+            if ($auto62) $state62["auto_switch"] = true;
+            if (!empty($input["db_migrated"])) $state62["db_migrated"] = true;
+            try { rm_db_save($db, $state62); } catch (Throwable $e) {}
+            // Fall through to the tick below: progress starts in
+            // this very response, not on some later poll.
+        } elseif ($action === "railway_switch") {
+            if (empty($input["ack_warnings"]) && empty($input["db_migrated"])
+                && empty($state62["db_migrated"])) {
+                apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                    "ok" => false, "code" => "ack_required",
+                    "error_message" => "قبل از تعویض هشدارها رو تأیید کن (دیتابیس و سشن‌ها خودکار منتقل نمی‌شن؛ سرور جدید ممکنه خالی باشه).",
+                    "message" => "قبل از تعویض هشدارها رو تأیید کن (دیتابیس و سشن‌ها خودکار منتقل نمی‌شن؛ سرور جدید ممکنه خالی باشه).",
+                ]));
+            }
+            if (!empty($input["db_migrated"])) $state62["db_migrated"] = true;
+            $state62 = rm_switch($state62, $cfg62);
+            try {
+                rm_db_save($db, $state62);
+                rm_write_server_info($db, $state62, $cfg62);
+            } catch (Throwable $e) {}
+            $switched62 = $state62["status"] === "switched";
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                "ok" => $switched62,
+                "message" => $switched62
+                    ? "انتقال انجام شد ✅ الان روی سرور جدید هستی."
+                    : ($state62["last_error"]["message"]
+                        ?? "تعویض انجام نشد؛ روی سرور فعلی موندی."),
+            ]));
+        } elseif ($action === "railway_rollback") {
+            $state62 = rm_rollback($state62, $cfg62);
+            try {
+                rm_db_save($db, $state62);
+                rm_write_server_info($db, $state62, $cfg62);
+            } catch (Throwable $e) {}
+            $back62 = $state62["active"] === "old";
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                "ok" => $back62,
+                "message" => $back62
+                    ? "برگشتی به سرور فعلی ✅"
+                    : ($state62["last_error"]["message"] ?? "بازگشت انجام نشد."),
+            ]));
+        } elseif ($action === "railway_reset") {
+            $state62 = rm_reset($state62, $cfg62);
+            try {
+                rm_db_save($db, $state62);
+                rm_write_server_info($db, $state62, $cfg62);
+            } catch (Throwable $e) {}
+            $reset62 = $state62["status"] === "idle";
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                "ok" => $reset62,
+                "message" => $reset62
+                    ? "وضعیت انتقال ریست شد؛ روی سرور فعلی هستی."
+                    : ($state62["last_error"]["message"] ?? "ریست انجام نشد."),
+            ]));
+        }
+        // railway_status (poll = driver tick) + start/retry fall-through.
+        $tickOpts62 = ["force" => !empty($input["force"]),
+                       "refresh_accounts" => !empty($input["refresh_accounts"])];
+        if (isset($input["tick"]) && empty($input["tick"])) {
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62));
+        }
         try {
-            $rwStmt61 = $db->prepare("SELECT value FROM selfbot_state WHERE key = 'railway_api_key'");
-            $rwStmt61->execute();
-            $rwHasKey61 = trim((string)($rwStmt61->fetchColumn() ?: "")) !== "";
-        } catch (Exception $e) {
+            $state62 = rm_tick($db, $cfg62, $tickOpts62);
+        } catch (Throwable $e) {
+            // Driver failure must surface honestly, never as an
+            // endless preparing state. Message is scrubbed of the
+            // key/token by rm_scrub before it can leave.
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                "ok" => false,
+                "error_message" => "خطای داخلی انتقال: " . rm_scrub($e->getMessage(), $cfg62),
+                "message" => "خطای داخلی انتقال: " . rm_scrub($e->getMessage(), $cfg62),
+            ]));
         }
-        if ($action === "railway_start" || $action === "railway_switch") {
-            apiOut(["ok" => false, "ready" => false,
-                "status" => "preparing", "has_key" => $rwHasKey61,
-                "error" => "در حال آماده‌سازی — انتقال به ریلوی هنوز فعال نشده."]);
+        $tick62 = $state62["_tick"] ?? null;
+        unset($state62["_tick"]);
+        $msg62 = rm_phase_fa($state62);
+        if ($state62["status"] === "failed" && !empty($state62["last_error"]["message"])) {
+            $msg62 .= " — " . $state62["last_error"]["message"];
+        } elseif ($state62["status"] === "in_progress") {
+            $cur62 = rm_current_step($state62);
+            $labels62 = rm_step_labels();
+            if ($cur62 !== null) $msg62 .= " — " . $labels62[$cur62]["fa"] . "…";
         }
-        apiOut(["ok" => true, "ready" => false,
-            "status" => "preparing", "has_key" => $rwHasKey61,
-            "message" => $action === "railway_set_key"
-                ? "کلید ذخیره شد — انتقال هنوز در حال آماده‌سازی است."
-                : "در حال آماده‌سازی"]);
+        apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+            "tick" => $tick62,
+            "message" => $msg62,
+        ]));
 
     case "anon_access_list":
         // Edit 55 — چت ناشناس grants (main owner manages them in
