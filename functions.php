@@ -6637,7 +6637,8 @@ function anonAccountsList($callerUid)
     $out = [[
         "id" => "attacker", "kind" => "attacker",
         "name" => "اتکر", "username" => "",
-        "photo" => null, "alive" => true,
+        // Edit 66: main bot profile photo via proxy.
+        "photo" => "photo.php?bot=main", "alive" => true,
     ]];
     if (!isMainOwner($callerUid)) return $out;
     // Root's own self first, then active subscribers.
