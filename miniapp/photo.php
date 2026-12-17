@@ -139,7 +139,11 @@ if (isset($_GET["chat"])) {
     photoServeFileId($fileId);
 }
 
-$targetId = (int)($_GET["bot"] ?? $_GET["user"] ?? 0);
+// Edit 66: ?bot=main = the main (attacker) bot itself, so
+// the client never needs its numeric id.
+$targetId = (($_GET["bot"] ?? "") === "main")
+    ? (int)BOT_ID
+    : (int)($_GET["bot"] ?? $_GET["user"] ?? 0);
 $isBot = isset($_GET["bot"]);
 if ($targetId <= 0) {
     photoFail();
