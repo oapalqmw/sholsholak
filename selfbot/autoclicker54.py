@@ -1268,7 +1268,8 @@ class AutoclickerEngine:
                  view_wait=7.0, file_timeout=90.0, media_quiet=5.0,
                  choice_timeout=300.0, poll_interval=0.25,
                  max_problems=20, history_limit=15,
-                 max_depth=3, join_delay_many=5.0):
+                 max_depth=3, join_delay_many=5.0,
+                 confirm_wait=15.0):
         self.transport = transport
         self.on_update = on_update
         self.run_id = str(run_id or "1")
@@ -1287,6 +1288,10 @@ class AutoclickerEngine:
         self.history_limit = int(history_limit)
         self.max_depth = int(max_depth)
         self.join_delay_many = float(join_delay_many)
+        # Edit 63: uploaders differ — wait 15s after joining
+        # before clicking تایید عضویت (Ali).
+        self.confirm_wait = float(confirm_wait)
+        self._confirm_waited_for = set()
 
         self.bot = ""
         self.start_param = ""
@@ -2178,13 +2183,36 @@ class AutoclickerEngine:
 
 
     # -- confirm clicking ------------------------------------------------------
-    async def _click_confirm(self, msgs):
+    async def _click_confirm(self, msgs, joined=False):
         """Find + click the confirm button; ask on click failure.
-        Returns True clicked, False not found / Ali skipped."""
+        Returns True clicked, False not found / Ali skipped.
+        Edit 63: after a join, wait confirm_wait (15s) first —
+        uploaders register membership at different speeds and
+        an instant click can fail / be ignored. The click uses
+        a FRESH copy of the bot message (history refetch): the
+        screenshot bug was «The specified message ID is
+        invalid... GetBotCallbackAnswerRequest» on a stale
+        message object while Ali's manual tap worked at once."""
         msg, text = find_confirm_button(msgs)
         if msg is None:
             return False
+        if joined and self.confirm_wait > 0:
+            key = (self.bot.lower(), _msg_id(msg), text)
+            if key not in self._confirm_waited_for:
+                self._confirm_waited_for.add(key)
+                await self._step(
+                    3, "running",
+                    "%d ثانیه صبر برای ثبت عضویت، بعد کلیک «%s»..."
+                    % (int(self.confirm_wait), text),
+                    phase="confirming")
+                await self._sleep(self.confirm_wait)
+        # Prefer the freshest copy of the same button.
+        fresh = await self._history_msgs()
+        fmsg, ftext = find_confirm_button(fresh)
+        if fmsg is not None:
+            msg, text = fmsg, ftext
         self._confirm = (msg, text)
+        stale_retries = 0
         while True:
             await self._step(3, "running",
                              "در حال کلیک «%s»..." % text,
@@ -2195,6 +2223,22 @@ class AutoclickerEngine:
                 raise
             except Exception as exc:
                 flood = _flood_seconds(exc)
+                # Edit 63: stale message reference — refetch the
+                # latest bot message and click THAT, up to 3
+                # times, before bothering Ali.
+                if ("message ID is invalid" in str(exc)
+                        or "MESSAGE_ID_INVALID" in str(exc)
+                        or "GetBotCallbackAnswerRequest" in str(exc)) \
+                        and stale_retries < 3:
+                    stale_retries += 1
+                    fresh = await self._history_msgs()
+                    fmsg, ftext = find_confirm_button(fresh)
+                    if fmsg is not None and fmsg is not msg:
+                        msg, text = fmsg, ftext
+                        self._confirm = (msg, text)
+                        continue
+                    await self._sleep(2)
+                    continue
                 choices = [("retry_click", "دوباره کلیک کن",
                             "success"),
                            ("wait_file", "بدون کلیک صبر کن فایل بیاد",
@@ -2490,13 +2534,14 @@ class AutoclickerEngine:
             # first); delivery candidate wins otherwise — in
             # particular over «دانلود با لینک مستقیم».
             if strong_msg is not None and joined_this_gate:
-                if await self._click_confirm(msgs):
+                if await self._click_confirm(msgs, joined=True):
                     return "collect"
                 if candidate is not None:
                     return await self._follow_candidate(candidate)
             elif candidate is not None:
                 return await self._follow_candidate(candidate)
-            elif await self._click_confirm(msgs):
+            elif await self._click_confirm(
+                    msgs, joined=joined_this_gate):
                 return "collect"
             # Not found yet: the bot may add it by edit / later.
             more = await self._collect_burst(

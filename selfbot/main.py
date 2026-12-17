@@ -7175,17 +7175,30 @@ class SelfBot:
         # compose/handoff in the background for the next پنل.
         # Only the first-ever summon waits.
         if not _background and not fresh:
+            # Edit 63 (Ali: panel fast now, but FIRST summon
+            # showed the old time/changes, second was fresh):
+            # revalidate BEFORE summoning, bounded so speed
+            # stays — compose is ~0.3s since the emoji-atlas
+            # OOM fix, and the state-hash cache makes an
+            # unchanged panel instant. Only if the fresh
+            # handoff blows the budget do we summon the cached
+            # photo (background refresh then lands for next).
             last = self._remember_panel_file_id(
                 str(get_panel_state(self.owner_id).get(
                     "panel_photo_file_id") or ""))
             if last:
-                if not getattr(self, "_panel_refresh_task", None) \
-                        or self._panel_refresh_task.done():
-                    self._panel_refresh_task = asyncio.create_task(
-                        self._panel_photo_handoff(
-                            username, _background=True))
-                return self._panel_photo_fallback(
-                    last, "instant cached photo, refreshing")
+                task = asyncio.create_task(
+                    self._panel_photo_handoff_slow(username))
+                self._panel_refresh_task = task
+                try:
+                    return await asyncio.wait_for(
+                        asyncio.shield(task), timeout=4.0)
+                except asyncio.TimeoutError:
+                    return self._panel_photo_fallback(
+                        last, "fresh handoff over budget")
+                except Exception:
+                    return self._panel_photo_fallback(
+                        last, "fresh handoff failed")
         return await self._panel_photo_handoff_slow(username)
 
     async def _panel_photo_handoff_slow(self, username):
@@ -11191,6 +11204,51 @@ class SelfBot:
             text,
             reply_to_ai=bool(reply_to
                              and reply_to in self._ai_msg_ids))
+
+    async def _ai_thread_context(self, event, limit=14):
+        """Edit 63: walk the reply chain (reply_to ancestors)
+        so a long reply thread stays coherent — oldest first,
+        [(role, text)]. Ali: «وقتی زنجیره ریپلای طولانی میشه
+        گم می‌کنه مکالمه درباره چیه». Bounded, cycle-safe,
+        stops at a missing/deleted ancestor; ترور's own
+        answers (helper/self) are role=assistant."""
+        chain = []
+        seen = set()
+        msg = getattr(event, "message", None)
+        chat_id = getattr(event, "chat_id", None)
+        for _ in range(limit):
+            reply_to = getattr(
+                getattr(msg, "reply_to", None),
+                "reply_to_msg_id", None) or getattr(
+                msg, "reply_to_msg_id", None)
+            if not reply_to or int(reply_to) in seen:
+                break
+            seen.add(int(reply_to))
+            try:
+                parent = await asyncio.wait_for(
+                    self.client.get_messages(
+                        chat_id, ids=int(reply_to)), timeout=4)
+            except Exception:
+                break
+            if parent is None:
+                break
+            if isinstance(parent, (list, tuple)):
+                parent = parent[0] if parent else None
+                if parent is None:
+                    break
+            body = (getattr(parent, "raw_text", None)
+                    or getattr(parent, "text", None)
+                    or getattr(parent, "message", None) or "")
+            body = str(body).strip()
+            if body:
+                is_ai = (int(getattr(parent, "id", 0) or 0)
+                         in self._ai_msg_ids
+                         or bool(getattr(parent, "out", False)))
+                chain.append(("assistant" if is_ai else "user",
+                              body))
+            msg = parent
+        chain.reverse()
+        return chain
 
     async def _ai_answer(self, event, text, own=False):
         """Edit 62 — دستیار سلف (ترور) answers INLINE via the
