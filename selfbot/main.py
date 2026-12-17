@@ -950,6 +950,89 @@ def helper_is_on(path=None):
     return global_feature_enabled("helper_on") and get_state("helper_on", "1", path) == "1"
 
 
+def ai_assistant_is_on(path=None):
+    """Edit 62 — دستیار سلف (ترور) is ON by DEFAULT (Ali: «پیش‌فرض
+    روشن»): a missing ai_assistant_on key means on; only an
+    explicit "0" (panel/mini-app toggle) turns it off. Edit 61
+    defaulted it OFF, so the assistant looked dead until toggled."""
+    return get_state("ai_assistant_on", "1", path) != "0"
+
+
+def ai_api_key(path=None):
+    """The دستیار سلف API key (mini-app entered, server-side only).
+    Read per call, never logged, never returned to any client."""
+    return (get_state("ai_api_key", "", path) or "").strip()
+
+
+def _server_info_value(info, *keys):
+    for k in keys:
+        v = info.get(k)
+        if v is not None and str(v).strip() not in ("", "None"):
+            return v
+    return None
+
+
+def _server_volume_text(value):
+    """Volume usage/limit from railway_server_info: bytes (big
+    number) render human, MB-sized numbers keep their unit, strings
+    pass through as the migration wrote them."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value >= 10 * 1024 * 1024:
+            return format_file_size(int(value))
+        return "%g مگابایت" % value
+    return str(value).strip()
+
+
+def railway_server_info_lines(path=None):
+    """Edit 62 — مشخصات سلف after a Railway transfer: the migration
+    writes selfbot_state['railway_server_info'] (JSON: account
+    name, service, domain, volume usage/limit, active target).
+    Present -> the NEW server's lines; absent/corrupt -> [] and
+    مشخصات keeps its current behaviour exactly. Values are
+    HTML-escaped (they land in an HTML message)."""
+    try:
+        raw = get_state("railway_server_info", "", path) or ""
+        info = json.loads(raw) if raw.strip() else None
+    except Exception:
+        return []
+    if not isinstance(info, dict) or not info:
+        return []
+    account = _server_info_value(
+        info, "account", "account_name", "accountName", "workspace")
+    service = _server_info_value(
+        info, "service", "service_name", "serviceName", "project")
+    domain = _server_info_value(info, "domain", "url", "public_domain")
+    used = _server_volume_text(_server_info_value(
+        info, "volume_used", "volume_usage", "used", "usage",
+        "volume_used_bytes", "used_bytes"))
+    limit = _server_volume_text(_server_info_value(
+        info, "volume_limit", "volume_total", "limit", "total",
+        "volume_limit_bytes", "limit_bytes"))
+    target = _server_info_value(
+        info, "active_target", "target", "active", "active_account")
+    lines = []
+    if account is not None:
+        lines.append("☁️ اکانت ریلوی: <b>%s</b>"
+                     % html.escape(str(account)))
+    if service is not None:
+        lines.append("🧩 سرویس: <b>%s</b>"
+                     % html.escape(str(service)))
+    if domain is not None:
+        lines.append("🌐 دامنه: <code>%s</code>"
+                     % html.escape(str(domain)))
+    if used or limit:
+        vol = used + (" از " + limit if used and limit else limit)
+        lines.append("💾 حجم سرور: <b>%s</b>" % html.escape(vol))
+    if target is not None:
+        lines.append("🎯 سرور فعال: <b>%s</b>"
+                     % html.escape(str(target)))
+    if not lines:
+        return []
+    return ["", "<b>🖥 مشخصات سرور جدید:</b>"] + lines
+
+
 def video_link_is_on(path=None):
     """Edit 41 — the تبدیل به لینک toggle (کنترل گزینه‌ها):
     when off the command stays silent, like downloader-off.
@@ -2982,23 +3065,61 @@ def _panel_bio_tokens(text):
 
 
 def _emoji_atlas():
-    """(image, cell, cols, map) for the color emoji atlas, loaded
-    once. None on any failure (bio then draws without emoji)."""
+    """(None, cell, cols, map) for the color emoji atlas.
+    Edit 62 (OOM 137 loop): the full atlas decodes to ~62 MB
+    RGBA and was cached FOREVER in every self process (7
+    selves = ~430 MB).  Now only the map is kept; glyphs are
+    cropped from per-row strip files (emoji-rows/rowNN.png,
+    ~1 MB decoded each) with a 4-row LRU.  None on failure."""
     if "data" not in _emoji_atlas_cache:
         try:
             import json as _json
 
-            from PIL import Image as _Image
             with open(PANEL_EMOJI_MAP, encoding="utf-8") as f:
                 meta = _json.load(f)
-            img = _Image.open(PANEL_EMOJI_ATLAS).convert("RGBA")
-            img.load()
             _emoji_atlas_cache["data"] = (
-                img, int(meta["cell"]), int(meta["cols"]), meta["map"])
+                None, int(meta["cell"]), int(meta["cols"]),
+                meta["map"])
+            _emoji_atlas_cache["rows"] = {}
         except Exception as e:
             log("panel photo: emoji atlas load failed:", e)
             _emoji_atlas_cache["data"] = None
     return _emoji_atlas_cache["data"]
+
+
+def _emoji_glyph(idx):
+    """One 64x64 emoji glyph image, or None.  Loads only its
+    atlas row strip; at most 4 strips cached (~4 MB)."""
+    data = _emoji_atlas()
+    if not data:
+        return None
+    _none, cell, cols, _map = data
+    row = idx // cols
+    rows = _emoji_atlas_cache.setdefault("rows", {})
+    img = rows.get(row)
+    if img is None:
+        try:
+            from PIL import Image as _Image
+            path = os.path.join(
+                PANEL_ASSETS_DIR, "emoji-rows",
+                "row%02d.png" % row)
+            if os.path.exists(path):
+                img = _Image.open(path).convert("RGBA")
+                img.load()
+            else:
+                # Fallback: crop from the full atlas, do not keep it.
+                full = _Image.open(PANEL_EMOJI_ATLAS).convert("RGBA")
+                img = full.crop((0, row * cell, full.width,
+                                 (row + 1) * cell))
+                full.close()
+        except Exception as e:
+            log("panel photo: emoji row load failed:", e)
+            return None
+        if len(rows) >= 4:
+            rows.pop(next(iter(rows)))
+        rows[row] = img
+    x = (idx % cols) * cell
+    return img.crop((x, 0, x + cell, cell))
 
 
 def _emoji_cells(token):
@@ -3063,6 +3184,63 @@ def subscription_box_value(uid, row, now=None):
         days, exp.year, exp.month, exp.day)
 
 
+def _profile_circle(photo_path, diameter):
+    """Edit 62 (Ali idea): cached profile-photo circle merged
+    once, reused every summon.  Keyed by the profile file's
+    content hash + diameter, so it re-renders ONLY when the
+    profile photo actually changed; a corrupt/torn profile
+    file returns None (placeholder) instead of breaking compose.
+    Cache lives beside the profile file; old circles pruned."""
+    try:
+        with open(photo_path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()[:16]
+    except Exception:
+        return None
+    cache = os.path.join(
+        os.path.dirname(os.path.abspath(photo_path)),
+        "panel_circle_%s_%d.png" % (digest, diameter))
+    try:
+        if os.path.exists(cache) and os.path.getsize(cache) > 0:
+            from PIL import Image
+            img = Image.open(cache).convert("RGBA")
+            img.load()
+            if img.size == (diameter, diameter):
+                return img
+    except Exception:
+        pass
+    try:
+        from PIL import Image, ImageDraw
+        photo = Image.open(photo_path).convert("RGB")
+        photo.load()
+        side = min(photo.size)
+        photo = photo.crop(
+            ((photo.width - side) // 2, (photo.height - side) // 2,
+             (photo.width + side) // 2,
+             (photo.height + side) // 2)).resize(
+                (diameter, diameter), Image.LANCZOS)
+        mask = Image.new("L", (diameter, diameter), 0)
+        ImageDraw.Draw(mask).ellipse(
+            [0, 0, diameter, diameter], fill=255)
+        circle = Image.new("RGBA", (diameter, diameter), (0, 0, 0, 0))
+        circle.paste(photo, (0, 0), mask)
+        try:
+            tmp = cache + ".tmp%d" % os.getpid()
+            circle.save(tmp, "PNG")
+            os.replace(tmp, cache)
+            for name in os.listdir(os.path.dirname(cache)):
+                if name.startswith("panel_circle_") and \
+                        os.path.join(os.path.dirname(cache), name) != cache:
+                    try:
+                        os.remove(os.path.join(
+                            os.path.dirname(cache), name))
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        return circle
+    except Exception:
+        return None
+
 def compose_panel_image(photo_path, name, out_path, ts=None,
                         sub_value=None, user_id=None, self_on=True,
                         bio=None, currencies=None, specs=None,
@@ -3125,22 +3303,15 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
             [cx - diameter // 2 - 7, cy - diameter // 2 - 7,
              cx + diameter // 2 + 7, cy + diameter // 2 + 7],
             fill=(10, 6, 20, 255))
+        # Edit 62: cached merged profile circle (re-rendered
+        # only when the profile photo hash changes).
         photo = None
         if photo_path and os.path.exists(photo_path) \
                 and os.path.getsize(photo_path) > 0:
-            try:
-                photo = Image.open(photo_path).convert("RGB")
-            except Exception:
-                photo = None
+            photo = _profile_circle(photo_path, diameter)
         if photo is not None:
-            side = min(photo.size)
-            photo = photo.crop(
-                ((photo.width - side) // 2, (photo.height - side) // 2,
-                 (photo.width + side) // 2, (photo.height + side) // 2)
-            ).resize((diameter, diameter), Image.LANCZOS)
-            mask = Image.new("L", (diameter, diameter), 0)
-            ImageDraw.Draw(mask).ellipse([0, 0, diameter, diameter], fill=255)
-            img.paste(photo, (cx - diameter // 2, cy - diameter // 2), mask)
+            img.paste(photo, (cx - diameter // 2,
+                              cy - diameter // 2), photo)
             draw = ImageDraw.Draw(img, "RGBA")
         else:
             draw.ellipse(
@@ -3156,10 +3327,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 if data and cells:
                     atlas, cell, cols, _map = data
                     idx = cells[0]
-                    glyph = atlas.crop((
-                        (idx % cols) * cell, (idx // cols) * cell,
-                        (idx % cols) * cell + cell,
-                        (idx // cols) * cell + cell)).resize(
+                    glyph = _emoji_glyph(idx).resize(
                         (150, 150), Image.LANCZOS)
                     img.paste(glyph, (cx - 75, cy - 75), glyph)
                     draw = ImageDraw.Draw(img, "RGBA")
@@ -3269,11 +3437,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 if data:
                     atlas, cell, cols, _map = data
                     for idx in _emoji_cells(text):
-                        glyph = atlas.crop((
-                            (idx % cols) * cell,
-                            (idx // cols) * cell,
-                            (idx % cols) * cell + cell,
-                            (idx // cols) * cell + cell)).resize(
+                        glyph = _emoji_glyph(idx).resize(
                             (px, px), Image.LANCZOS)
                         img.paste(
                             glyph,
@@ -3457,11 +3621,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                                 atlas, cell, cols, _map = data
                                 px = bio_size + 6
                                 for idx in _emoji_cells(token[0]):
-                                    glyph = atlas.crop((
-                                        (idx % cols) * cell,
-                                        (idx // cols) * cell,
-                                        (idx % cols) * cell + cell,
-                                        (idx // cols) * cell + cell))
+                                    glyph = _emoji_glyph(idx)
                                     glyph = glyph.resize(
                                         (px, px), Image.LANCZOS)
                                     img.paste(
@@ -3581,11 +3741,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                     if data and cells:
                         atlas, cell, acols, _map = data
                         idx = cells[0]
-                        glyph = atlas.crop((
-                            (idx % acols) * cell,
-                            (idx // acols) * cell,
-                            (idx % acols) * cell + cell,
-                            (idx // acols) * cell + cell)).resize(
+                        glyph = _emoji_glyph(idx).resize(
                             (ir * 2, ir * 2), Image.LANCZOS)
                         mask = Image.new("L", (ir * 2, ir * 2), 0)
                         ImageDraw.Draw(mask).ellipse(
@@ -3714,6 +3870,17 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
     except Exception as e:
         log("panel photo compose failed:", e)
         return None
+    finally:
+        # Edit 62: compose allocates several full-canvas copies;
+        # return the heap to the OS so 7 self processes do not
+        # sit on bloated RSS (OOM 137 restart loop).
+        try:
+            import gc as _gc
+            _gc.collect()
+            import ctypes as _ct
+            _ct.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def _helper_bot_api(token, method, data):
@@ -6605,6 +6772,22 @@ class SelfBot:
         self._last_ping_ms = None
         self._panel_summon_tasks = {}  # chat_id -> Task
         self._delivery_lock = None     # asyncio.Lock, lazy
+        # Edit 62 — panel reliability: ONE summon at a time per
+        # account (panel_photo_file_id / panel_pending_token are
+        # single-slot state; concurrent summons overwrote each
+        # other and ate panels/photos), the last known panel
+        # photo file_id (photo-always-present fallback), AI
+        # assistant message ids + no-key notice throttle, and
+        # concurrent helper-action tasks (panel swaps serialized).
+        self._panel_summon_lock = None   # asyncio.Lock, lazy
+        self._last_panel_file_id = ""
+        self._ai_assistant = None
+        self._ai_msg_ids = set()
+        self._ai_notice_at = {}          # chat_id -> ts
+        self._action_tasks = set()
+        self._panel_action_lock = None   # asyncio.Lock, lazy
+        self._action_family_locks = {}
+        self._bg_tasks = set()
         self._autoclicker_engine = None
         self._account_deleted = False
 
@@ -6899,51 +7082,146 @@ class SelfBot:
         }, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+    async def _download_profile_photo_atomic(self, timeout=6):
+        """Download the profile photo to a temp file and os.replace
+        it over the cached one. Edit 62 ROOT CAUSE («گاهی پنل بدون
+        عکس پروفایل»): the background refresh downloaded DIRECTLY
+        over panel_profile_<uid>.jpg while a concurrent compose
+        was reading it — a torn/half-written JPEG made
+        Image.open fail and the placeholder letter was drawn
+        instead of the real photo; the next summon (file complete
+        by then) showed the photo again. Atomic replace means
+        compose always reads a whole old or whole new file.
+        Returns the cached path or None."""
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            path = os.path.join(
+                CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
+            tmp = path + ".tmp%d" % int(time.time() * 1000)
+            got = await asyncio.wait_for(
+                self.client.download_profile_photo(
+                    self.owner_id, file=tmp),
+                timeout=timeout)
+            if got and os.path.exists(tmp) \
+                    and os.path.getsize(tmp) > 0:
+                os.replace(tmp, path)
+                self._profile_photo_cache = (path, time.time())
+                return path
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        except Exception as e:
+            log("panel photo: profile download failed:", e)
+        return None
+
     async def _panel_bg_refresh(self):
         """Background refresh for the NEXT summon: currency
         snapshot (Edit 56: refreshes ONLY past its 10-minute
         TTL, so it can no longer change the price between
         consecutive summons), ping, profile photo. Never blocks
-        a summon."""
+        a summon. Edit 62: every leg is timeout-bounded (an
+        unbounded download_profile_photo/measure_ping piled up
+        refresh tasks behind a hung MTProto call)."""
         try:
-            await asyncio.to_thread(fetch_currency_data, timeout=6)
+            await asyncio.wait_for(
+                asyncio.to_thread(fetch_currency_data, timeout=6),
+                timeout=8)
         except Exception:
             pass
         try:
-            ms = await self.measure_ping()
+            ms = await asyncio.wait_for(self.measure_ping(),
+                                        timeout=6)
             if ms is not None:
                 self._last_ping_ms = ms
         except Exception:
             pass
+        await self._download_profile_photo_atomic(timeout=8)
+
+    def _remember_panel_file_id(self, file_id):
+        if file_id:
+            self._last_panel_file_id = str(file_id)
+        return self._last_panel_file_id
+
+    def _panel_photo_fallback(self, last_file_id, why):
+        """Edit 62 — photo ALWAYS present: when a fresh compose/
+        handoff fails or times out but a previous panel photo is
+        known, summon THAT photo instead of the text article
+        («گاهی پنل بدون عکس، دفعه بعد با عکس»). The stale clock
+        on it beats no photo; the fresh photo the helper stores
+        late (caption-tagged, see helper.handle_message) is what
+        the NEXT summon shows. False only when no photo has ever
+        been handed over."""
+        if not last_file_id:
+            return False
+        log("panel photo: %s; summoning last known photo" % why)
         try:
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            path = os.path.join(
-                CACHE_DIR, "panel_profile_%d.jpg" % self.owner_id)
-            got = await self.client.download_profile_photo(
-                self.owner_id, file=path)
-            if got and os.path.exists(path) \
-                    and os.path.getsize(path) > 0:
-                self._profile_photo_cache = (path, time.time())
+            set_panel_state(self.owner_id,
+                            panel_photo_file_id=last_file_id,
+                            panel_photo_pending=0)
         except Exception:
             pass
+        return True
 
-    async def _panel_photo_handoff(self, username):
+    async def _panel_photo_handoff(self, username,
+                                   _background=False, fresh=False):
+        # Edit 62 (Ali diagnosis: boxes ON = panel never comes,
+        # boxes OFF = fast 98%): with مشخصات/نرخ ارز/بیوگرافی on,
+        # the state hash changes constantly (ping/clock/prices),
+        # so EVERY summon missed the photo cache and paid the
+        # full compose+send+poll handoff — under OOM pressure
+        # that never landed.  Stale-while-revalidate: if a panel
+        # photo already exists, summon THAT instantly and refresh
+        # compose/handoff in the background for the next پنل.
+        # Only the first-ever summon waits.
+        if not _background and not fresh:
+            last = self._remember_panel_file_id(
+                str(get_panel_state(self.owner_id).get(
+                    "panel_photo_file_id") or ""))
+            if last:
+                if not getattr(self, "_panel_refresh_task", None) \
+                        or self._panel_refresh_task.done():
+                    self._panel_refresh_task = asyncio.create_task(
+                        self._panel_photo_handoff(
+                            username, _background=True))
+                return self._panel_photo_fallback(
+                    last, "instant cached photo, refreshing")
+        return await self._panel_photo_handoff_slow(username)
+
+    async def _panel_photo_handoff_slow(self, username):
         """Compose the panel photo and hand it to the helper bot
         so the inline result can be a cached photo.
 
-        Edit 54 SPEED: the old path ran refresh_me + profile
-        download + bio + currency fetch (up to 15s) + ping +
-        compose + send + poll SEQUENTIALLY on every summon.
-        Now: independent fetches run in parallel (asyncio.gather
-        with short timeouts), currency/ping come from last-known
-        values with a background refresh, the profile photo is
-        cached, and the composed photo's file_id is cached keyed
-        by minute+state hash — a repeat summon in the same
-        minute with the same state skips compose/send/poll
-        entirely. Any failure returns False and the summon falls
-        back to the text article — the panel always appears."""
+        Edit 62 reliability rewrite. Root causes of Ali's
+        «پنل خیلی دیر میاد / چند بار باید بزنم / گاهی بدون عکس»:
+        * send_file / inline steps had NO timeout — one hung
+          MTProto call blocked the summon (and, via the shared
+          state, every later پنل) indefinitely.
+        * the composed file name was keyed only by state hash:
+          two concurrent summons composed into / deleted the
+          SAME path under each other.
+        * file_id was blanked before sending and the poll then
+          waited the full window; a helper busy in its serial
+          update loop stored the file_id AFTER the wait, the
+          finally-block cleared panel_photo_pending, and the
+          helper then DROPPED the late photo — so the next
+          summon repeated the whole slow failure.
+        * any failure fell back to the TEXT panel even when a
+          perfectly good previous photo existed.
+        Now: every leg is bounded, the composed path is unique
+        per summon, the photo is caption-tagged
+        (panel-photo:<ts>) so the helper stores it whenever it
+        processes it (no pending-flag race), we poll briefly
+        for the NEW file_id and otherwise summon the last known
+        photo. False (text article) only when no photo exists
+        at all yet."""
         composed_path = None
+        compose_done = False
         sent = None
+        pending_ts = 0
+        last_file_id = self._remember_panel_file_id(
+            str(get_panel_state(self.owner_id).get(
+                "panel_photo_file_id") or ""))
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
             profile_path = os.path.join(
@@ -6966,26 +7244,11 @@ class SelfBot:
             async def _profile():
                 if have_profile:
                     return profile_path
-                try:
-                    got = await asyncio.wait_for(
-                        self.client.download_profile_photo(
-                            self.owner_id,
-                            file=os.path.join(
-                                CACHE_DIR,
-                                "panel_profile_%d.jpg"
-                                % self.owner_id)),
-                        timeout=4)
-                    path = os.path.join(
-                        CACHE_DIR,
-                        "panel_profile_%d.jpg" % self.owner_id)
-                    if got and os.path.exists(path) \
-                            and os.path.getsize(path) > 0:
-                        self._profile_photo_cache = (
-                            path, time.time())
-                        return path
-                except Exception as e:
-                    log("panel photo: profile download failed:", e)
-                return None
+                # No cached photo yet: one bounded fetch; on
+                # failure compose draws the fallback avatar
+                # (placeholder circle + letter) — never empty.
+                return await self._download_profile_photo_atomic(
+                    timeout=3)
 
             async def _refresh():
                 try:
@@ -6999,25 +7262,13 @@ class SelfBot:
             name = self._panel_display_name()
             sub_value = subscription_box_value(
                 self.owner_id, get_account_row(self.owner_id))
-            # Currency (Edit 56): the ONE stable snapshot — the
-            # same values نرخ ارز text shows, identical on every
-            # summon inside the 10-minute window. Only a MISSING
-            # snapshot is fetched inline (bounded), so the box
-            # does not flicker in/out between first summons; a
-            # stale snapshot renders as-is and the background
-            # refresh replaces it for later.
             currencies = None
             selected = panel_currencies()
             if selected:
+                # Edit 62: snapshot ONLY on the summon path — a
+                # synchronous tgju fetch (boxes ON) stalled the
+                # panel; _panel_bg_refresh keeps it fresh.
                 data, _ts, _fresh = currency_snapshot()
-                if not data:
-                    try:
-                        data = await asyncio.wait_for(
-                            asyncio.to_thread(
-                                fetch_currency_data, timeout=2),
-                            timeout=2.5)
-                    except Exception:
-                        data = {}
                 if data:
                     currencies = []
                     for key, fa, en, code, _f in CURRENCIES:
@@ -7045,8 +7296,6 @@ class SelfBot:
                     ("ریسنت", "روشن" if recent_is_on()
                      else "خاموش"),
                 ]
-            # Background refresh (currency/ping/profile) — the
-            # summon never waits for it.
             try:
                 asyncio.create_task(self._panel_bg_refresh())
             except Exception:
@@ -7057,38 +7306,73 @@ class SelfBot:
             cached = self._panel_photo_cache.get(state_hash)
             if cached and cached[0] \
                     and time.time() - cached[1] < 120:
+                self._remember_panel_file_id(cached[0])
                 set_panel_state(
                     self.owner_id,
                     panel_photo_file_id=cached[0],
                     panel_photo_pending=0)
                 return True
+            # Unique per summon: concurrent composes/sends/deletes
+            # can never clobber each other (Edit 62).
             composed_path = os.path.join(
-                CACHE_DIR, "panel_home_%d_%s.jpg"
-                % (self.owner_id, state_hash[:10]))
-            # Edit 61 speed: compose (~0.3s CPU) off the event
-            # loop — it also starved lease renewal pre-61.
-            if not await asyncio.to_thread(
-                    compose_panel_image,
-                    profile_path, name, composed_path,
-                    sub_value=sub_value, user_id=self.owner_id,
-                    self_on=self_is_on(), bio=bio,
-                    currencies=currencies, specs=specs,
-                    panel_color=color):
-                return False
-            set_panel_state(self.owner_id, panel_photo_file_id="",
-                            panel_photo_pending=int(time.time()))
-            sent = await self.client.send_file(username,
-                                               composed_path)
+                CACHE_DIR, "panel_home_%d_%s_%d.jpg"
+                % (self.owner_id, state_hash[:10],
+                   int(time.time() * 1000) % 100000000))
+            try:
+                composed = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        compose_panel_image,
+                        profile_path, name, composed_path,
+                        sub_value=sub_value, user_id=self.owner_id,
+                        self_on=self_is_on(), bio=bio,
+                        currencies=currencies, specs=specs,
+                        panel_color=color),
+                    timeout=8)
+            except Exception as e:
+                log("panel photo: compose failed/slow:", e)
+                composed = None
+                # On timeout the compose thread may still be
+                # writing the (unique) path: leave it for the
+                # cache prune instead of deleting under it.
+                compose_done = not isinstance(
+                    e, asyncio.TimeoutError)
+            else:
+                compose_done = True
+            if not composed:
+                return self._panel_photo_fallback(
+                    last_file_id, "compose failed")
+            pending_ts = int(time.time())
+            # Keep the OLD file_id in state while sending: if we
+            # time out below, the helper still answers with a
+            # photo, never the text article.
+            set_panel_state(self.owner_id,
+                            panel_photo_pending=pending_ts)
+            try:
+                sent = await asyncio.wait_for(
+                    self.client.send_file(
+                        username, composed_path,
+                        caption="panel-photo:%d" % pending_ts),
+                    timeout=10)
+            except Exception as e:
+                log("panel photo: send to helper failed:", e)
+                return self._panel_photo_fallback(
+                    last_file_id, "send failed")
             self._mark_own(sent)
-            deadline = time.time() + min(
-                PANEL_PHOTO_WAIT_SECONDS, 4.0)
+            # Poll for the NEW file_id (different from the last
+            # known one). Short when a fallback photo exists —
+            # summoning fast with the previous photo beats
+            # waiting; longer on the very first summon.
+            wait = 1.5 if last_file_id else min(
+                PANEL_PHOTO_WAIT_SECONDS, 6.0)
+            deadline = time.time() + wait
             while time.time() < deadline:
                 state = get_panel_state(self.owner_id)
-                file_id = state.get("panel_photo_file_id")
-                if file_id:
+                file_id = str(state.get("panel_photo_file_id")
+                              or "")
+                if file_id and file_id != last_file_id:
+                    self._remember_panel_file_id(file_id)
                     self._panel_photo_cache[state_hash] = (
                         file_id, time.time())
-                    # Keep the cache tiny.
                     if len(self._panel_photo_cache) > 8:
                         oldest = min(
                             self._panel_photo_cache.items(),
@@ -7096,20 +7380,36 @@ class SelfBot:
                         self._panel_photo_cache.pop(oldest, None)
                     return True
                 await asyncio.sleep(0.05)
+            if last_file_id:
+                # Helper may still store the fresh photo (caption
+                # tag); it becomes the next summon's photo.
+                return self._panel_photo_fallback(
+                    last_file_id, "fresh photo not stored in time")
             log("panel photo: helper did not store a file_id in "
                 "time, text fallback")
             return False
         except Exception as e:
             log("panel photo handoff failed:", e)
-            return False
+            return self._panel_photo_fallback(
+                last_file_id, "handoff exception")
         finally:
-            set_panel_state(self.owner_id, panel_photo_pending=0)
+            # Clear pending ONLY if it is still ours — clearing a
+            # newer summon's flag made the helper drop its photo.
+            try:
+                state = get_panel_state(self.owner_id)
+                if int(state.get("panel_photo_pending") or 0) \
+                        == pending_ts:
+                    set_panel_state(self.owner_id,
+                                    panel_photo_pending=0)
+            except Exception:
+                pass
             if sent is not None:
                 try:
-                    await sent.delete()
+                    await asyncio.wait_for(sent.delete(),
+                                           timeout=3)
                 except Exception:
                     pass
-            if composed_path:
+            if composed_path and compose_done:
                 try:
                     os.remove(composed_path)
                 except OSError:
@@ -7205,8 +7505,12 @@ class SelfBot:
             return False, token
         entity = await self._resolve_chat_entity(chat_id, hint)
         try:
-            results = await self.client.inline_query(
-                username, query, entity=entity)
+            # Edit 62: bounded — a hung inline_query used to block
+            # the summon (and every queued پنل behind it) forever.
+            results = await asyncio.wait_for(
+                self.client.inline_query(
+                    username, query, entity=entity),
+                timeout=10)
         except Exception as e:
             log("helper summon: inline query failed:", e)
             return False, token
@@ -7219,13 +7523,17 @@ class SelfBot:
                 target = r
                 break
         if target is None:
-            # Never click a different result (e.g. the panel) —
-            # the outbox article is the only correct one.
-            log("helper inline send: no msg result from @%s"
-                % username)
-            return None
+            # Never click a different result. Edit 62 ROOT CAUSE:
+            # this returned a bare None (not the (clicked, token)
+            # tuple), so the caller's unpack raised TypeError,
+            # dispatch swallowed it, and پنل got NO answer at all
+            # — Ali had to type it again and again.
+            log("helper summon: no %s result from @%s"
+                % (want_id, username))
+            return False, token
         try:
-            return await target.click(entity), token
+            return await asyncio.wait_for(
+                target.click(entity), timeout=10), token
         except Exception as e:
             log("helper summon: click failed:", e)
             return False, token
@@ -7305,8 +7613,13 @@ class SelfBot:
         })
         entity = await self._resolve_chat_entity(chat_id, hint)
         try:
-            results = await self.client.inline_query(
-                username, "msg:" + token, entity=entity)
+            # Edit 62: bounded — پینگ after پنل hung here when the
+            # helper was busy; the caller must get None (and fall
+            # back in the same chat), never wait forever.
+            results = await asyncio.wait_for(
+                self.client.inline_query(
+                    username, "msg:" + token, entity=entity),
+                timeout=8)
         except Exception as e:
             log("helper inline send: query failed:", e)
             return None
@@ -7325,8 +7638,11 @@ class SelfBot:
                 % username)
             return None
         try:
-            clicked = await target.click(
-                entity, reply_to=int(reply_to) if reply_to else None)
+            clicked = await asyncio.wait_for(
+                target.click(
+                    entity,
+                    reply_to=int(reply_to) if reply_to else None),
+                timeout=8)
         except Exception as e:
             log("helper inline send: click failed:", e)
             return None
@@ -7359,7 +7675,9 @@ class SelfBot:
         key = "inline_reg_%s_%s" % (parts[1], parts[2])
         set_state(key, "")
         try:
-            await clicked.click(data=str(register).encode())
+            await asyncio.wait_for(
+                clicked.click(data=str(register).encode()),
+                timeout=5)
         except Exception as e:
             log("helper inline register click failed:", e)
             return ""
@@ -7461,24 +7779,43 @@ class SelfBot:
             log("helper summon: panel record failed:", e)
 
     async def summon_helper_panel(self, event):
-        """Edit 54 — dedupe concurrent summons in the same chat:
-        a double-tap / double command shares ONE summon instead
-        of composing/sending twice and racing the panel state."""
+        """Edit 62 — a typed پنل is NEVER eaten. Edit 54 deduped
+        concurrent summons in a chat by sharing ONE task: while a
+        slow summon ran, every extra پنل silently awaited the
+        same task and produced nothing of its own (and shared its
+        failure) — «باید چند بار پنل بزنم». Now a repeat QUEUES
+        behind the in-flight summon and then summons fresh, so
+        each command deterministically yields its own panel.
+        Summons are also serialized per account (single-slot
+        photo/token state); پینگ does not take this lock and
+        answers immediately during a compose."""
         chat_id = int(getattr(event, "chat_id", 0) or 0)
-        task = self._panel_summon_tasks.get(chat_id)
-        if task is not None and not task.done():
-            try:
-                return await task
-            except Exception:
-                return False
-        task = asyncio.ensure_future(
-            self._summon_helper_panel_once(event))
+        prev = self._panel_summon_tasks.get(chat_id)
+        if prev is not None and not prev.done():
+            async def _chained(prev=prev, event=event):
+                try:
+                    await prev
+                except Exception:
+                    pass
+                return await self._summon_locked(event)
+            task = asyncio.ensure_future(_chained())
+        else:
+            task = asyncio.ensure_future(self._summon_locked(event))
         self._panel_summon_tasks[chat_id] = task
         try:
             return await task
         finally:
             if self._panel_summon_tasks.get(chat_id) is task:
                 self._panel_summon_tasks.pop(chat_id, None)
+
+    def _get_summon_lock(self):
+        if self._panel_summon_lock is None:
+            self._panel_summon_lock = asyncio.Lock()
+        return self._panel_summon_lock
+
+    async def _summon_locked(self, event):
+        async with self._get_summon_lock():
+            return await self._summon_helper_panel_once(event)
 
     async def _summon_helper_panel_once(self, event):
         """Edit 41 — summon the helper bot's panel into THIS chat
@@ -8083,12 +8420,16 @@ class SelfBot:
             # Last resort: summon anyway (a duplicate menu
             # beats a dead panel).
             log("panel_menu: in-place edit failed, summoning")
-        clicked, token = await self._summon_inline(
-            chat_id, "گزینه ها", "menu")
-        if clicked is False:
-            log("panel_menu: menu summon failed")
-            return
-        await self._record_panel("menu", "menu", chat_id, clicked, token)
+        # Edit 62: same summon lock as typed پنل — a swap racing
+        # a summon overwrote the single-slot token/photo state.
+        async with self._get_summon_lock():
+            clicked, token = await self._summon_inline(
+                chat_id, "گزینه ها", "menu")
+            if clicked is False:
+                log("panel_menu: menu summon failed")
+                return
+            await self._record_panel(
+                "menu", "menu", chat_id, clicked, token)
         log("panel_menu: options menu summoned into chat %s" % chat_id)
 
     async def _exec_action_panel_home(self, payload):
@@ -8112,16 +8453,18 @@ class SelfBot:
             log("panel_home: menu not deleted, NOT summoning the "
                 "photo next to it")
             return
-        photo_ready = await self._panel_photo_handoff(username)
-        clicked, token = await self._summon_inline(
-            chat_id, "پنل", "panel")
-        if clicked is False:
-            log("panel_home: home summon failed")
-            return
-        await self._record_panel(
-            "photo" if photo_ready else "text",
-            "home" if photo_ready else "menu",
-            chat_id, clicked, token)
+        async with self._get_summon_lock():
+            photo_ready = await self._panel_photo_handoff(
+                username, fresh=True)
+            clicked, token = await self._summon_inline(
+                chat_id, "پنل", "panel")
+            if clicked is False:
+                log("panel_home: home summon failed")
+                return
+            await self._record_panel(
+                "photo" if photo_ready else "text",
+                "home" if photo_ready else "menu",
+                chat_id, clicked, token)
         log("panel_home: photo home summoned into chat %s (%s)"
             % (chat_id, "photo" if photo_ready else "text"))
 
@@ -8266,8 +8609,17 @@ class SelfBot:
             reply_to = getattr(
                 getattr(event.message, "reply_to", None),
                 "reply_to_msg_id", None)
-            sent = await self._helper_inline_send(
-                chat_id, bold, reply_to=reply_to)
+            try:
+                sent = await asyncio.wait_for(
+                    self._helper_inline_send(
+                        chat_id, bold, reply_to=reply_to),
+                    timeout=12)
+            except Exception as e:
+                # Edit 62: a hung/raising helper leg must fall
+                # through to the edit/reply below — پینگ after
+                # پنل used to vanish here with no answer at all.
+                log("notify helper send failed, self fallback:", e)
+                sent = None
             if sent is not None:
                 self._note_self_deleted(
                     chat_id, getattr(event.message, "id", 0))
@@ -8538,6 +8890,10 @@ class SelfBot:
                     "💾 فضای ذخیره سرور: <b>%s</b> خالی از %s"
                     % (format_file_size(free), format_file_size(total)),
                 ]
+        # Edit 62 — after a Railway transfer the migration's
+        # railway_server_info shows the NEW server here; absent
+        # state = no lines, current behaviour untouched.
+        lines += railway_server_info_lines()
         if not is_owner_or_admin(self.owner_id):
             return "\n".join(lines)
         lines += ["", "<b>\U0001f682 وضعیت تریال ریلوی:</b>"]
@@ -9027,13 +9383,22 @@ class SelfBot:
             return None
         try:
             t0 = time.monotonic()
-            await self.client(GetFullUserRequest(self.me if self.me else "me"))
+            # Edit 62: bounded — پینگ must answer even while a
+            # panel compose/handoff is in flight; an unbounded
+            # MTProto call on a busy connection queued it forever.
+            await asyncio.wait_for(
+                self.client(GetFullUserRequest(
+                    self.me if self.me else "me")),
+                timeout=4)
             return int((time.monotonic() - t0) * 1000)
         except Exception as e:
             log("ping measure (full user) failed, falling back to PingRequest:", e)
         try:
             t0 = time.monotonic()
-            await self.client(PingRequest(ping_id=random.randint(1, 2 ** 31)))
+            await asyncio.wait_for(
+                self.client(PingRequest(
+                    ping_id=random.randint(1, 2 ** 31))),
+                timeout=3)
             return int((time.monotonic() - t0) * 1000)
         except Exception as e:
             log("ping measure failed:", e)
@@ -9359,7 +9724,13 @@ class SelfBot:
                 if not summoned:
                     await self._reply(event, COMMANDS_TEXT)
             except Exception as e:
-                log("panel failed:", e)
+                # Edit 62: NEVER swallow پنل — an exception used
+                # to leave the command with no answer at all.
+                log("panel failed, text fallback:", e)
+                try:
+                    await self._reply(event, COMMANDS_TEXT)
+                except Exception as e2:
+                    log("panel text fallback failed:", e2)
         elif key == "guide":
             # Edit 39 — two sends (§1–10, then §11–21): the whole
             # guide is over Telegram's 4,096-char limit and a single
@@ -9900,6 +10271,20 @@ class SelfBot:
         self.edit_panel(panel_delete_page_text(n),
                         keyboard=panel_delete_page_keyboard(n))
 
+    def _spawn_bg(self, coro):
+        """Fire-and-forget task that cannot be GC'd mid-flight
+        and never raises into the caller."""
+        task = asyncio.ensure_future(coro)
+        self._bg_tasks.add(task)
+        def _done(t):
+            self._bg_tasks.discard(t)
+            try:
+                t.exception()
+            except Exception:
+                pass
+        task.add_done_callback(_done)
+        return task
+
     async def on_command_message(self, event):
         msg = event.message
         if msg is None or self._is_own(
@@ -9927,7 +10312,10 @@ class SelfBot:
             return
         # Edit 52 — شمارش پیام counts the owner's messages too;
         # a dice-emoji reply to a بازی match is his roll.
-        await self._counter_tick(event)
+        # Edit 62: counter tick as a task — its synchronous
+        # helper edit (up to 15s HTTP) sat BEFORE command parse,
+        # delaying پنل/پینگ in the counter chat.
+        self._spawn_bg(self._counter_tick(event))
         if await self._game_roll_tick(event):
             return
         text = (msg.text or "").strip()
@@ -9936,6 +10324,13 @@ class SelfBot:
         key, payload = parse_command(text)
         if key is not None:
             await self.dispatch_command(key, payload, event)
+            return
+        # Edit 62 — Ali himself calling ترور («سلام ترور»): the
+        # HELPER answers inline in this chat. Before chat-format
+        # so the trigger message is never reformatted/deleted.
+        if self._ai_triggered(event, text):
+            asyncio.create_task(
+                self._ai_answer(event, text, own=True))
             return
         # Edit 52 — پیام بولد/کپی شونده/خط خورده reformat ordinary
         # outgoing text (never commands, never links for the
@@ -10781,6 +11176,142 @@ class SelfBot:
             return "document"
         return "document"
 
+    def _ai_triggered(self, event, text):
+        """Edit 62 — دستیار سلف trigger check shared by the own
+        and incoming paths: on by default, name addressed in any
+        form (سلام ترور / هوی ترور / ترور الو / فحش+ترور) or a
+        reply to one of ترور's own answers."""
+        if not text or not ai_assistant_is_on():
+            return False
+        reply_to = getattr(
+            getattr(event.message, "reply_to", None),
+            "reply_to_msg_id", None) or getattr(
+            event.message, "reply_to_msg_id", None)
+        return _ai61.should_trigger(
+            text,
+            reply_to_ai=bool(reply_to
+                             and reply_to in self._ai_msg_ids))
+
+    async def _ai_answer(self, event, text, own=False):
+        """Edit 62 — دستیار سلف (ترور) answers INLINE via the
+        HELPER in the same chat (the پنل mechanism), whether Ali
+        typed the trigger himself or somebody else addressed
+        ترور. Runs as its own task: the API call (seconds) never
+        blocks commands, پنل or پینگ. No key = a clear status +
+        one-tap مینی اپ button for the OWNER (throttled per
+        chat), never silently dead; strangers get silence so a
+        group is not spammed with setup notices. The key is
+        read per call from state (mini-app entered) and never
+        logged."""
+        try:
+            chat_id = int(getattr(event, "chat_id", 0) or 0)
+            msg_id = int(getattr(event.message, "id", 0) or 0)
+            sender_id = getattr(event, "sender_id", None)
+            is_owner = own or sender_id == self.owner_id
+            key = ai_api_key()
+            if not key:
+                if is_owner:
+                    await self._ai_status_notice(
+                        event,
+                        "🤖 <b>دستیار سلف روشنه ولی کلید API ثبت "
+                        "نشده.</b>\nاز مینی‌اپ، بخش دستیار سلف، "
+                        "کلید رو وارد کن تا ترور جواب بده. "
+                        "صدا زدنش: <code>سلام ترور</code>")
+                return
+            if self._ai_assistant is None:
+                self._ai_assistant = _ai61.Assistant()
+            sender_name = ""
+            if not own:
+                try:
+                    sender = await asyncio.wait_for(
+                        event.get_sender(), timeout=3)
+                    sender_name = getattr(
+                        sender, "first_name", "") or ""
+                except Exception:
+                    pass
+            ans = await self._ai_assistant.reply(
+                text, api_key=key, chat_id=chat_id,
+                user_id=sender_id or self.owner_id,
+                sender_name=sender_name)
+            if not ans:
+                if is_owner:
+                    await self._ai_status_notice(
+                        event,
+                        "🤖 ترور الان جواب نمیده — کلید API یا "
+                        "سرور هوش مصنوعی مشکل داره. یکم دیگه "
+                        "دوباره صداش کن.")
+                return
+            sent = None
+            if self._helper_connected():
+                try:
+                    sent = await asyncio.wait_for(
+                        self._helper_inline_send(
+                            chat_id, html.escape(ans),
+                            reply_to=msg_id or None),
+                        timeout=12)
+                except Exception as e:
+                    log("ai helper inline send failed:", e)
+                    sent = None
+            if sent is not None:
+                if sent.get("msg_id"):
+                    self._ai_msg_ids.add(int(sent["msg_id"]))
+            else:
+                # Same-chat fallback via the self account — the
+                # answer still lands where ترور was called.
+                try:
+                    if own:
+                        msg = await self.client.send_message(
+                            chat_id, ans,
+                            reply_to=msg_id or None)
+                        self._mark_own(msg)
+                        self._ai_msg_ids.add(int(msg.id))
+                    else:
+                        msg = await event.reply(ans)
+                        self._mark_own(msg)
+                        self._ai_msg_ids.add(int(msg.id))
+                except Exception as e:
+                    log("ai fallback reply failed:", e)
+                    return
+            if len(self._ai_msg_ids) > 200:
+                self._ai_msg_ids = set(
+                    list(self._ai_msg_ids)[-100:])
+        except Exception as e:
+            log("ai assistant answer failed:", e)
+
+    async def _ai_status_notice(self, event, text):
+        """One throttled status notice (no-key / API-down) with a
+        one-tap مینی اپ button, helper-inline in the same chat."""
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        now = time.time()
+        if now - self._ai_notice_at.get(chat_id, 0) < 600:
+            return
+        self._ai_notice_at[chat_id] = now
+        keyboard = [[{
+            "text": "مینی اپ — ثبت کلید دستیار سلف",
+            "url": "https://t.me/%s?startapp=self"
+                   % MAIN_BOT_USERNAME,
+            "style": "primary",
+        }]]
+        sent = None
+        if self._helper_connected():
+            try:
+                sent = await asyncio.wait_for(
+                    self._helper_inline_send(
+                        chat_id, text, keyboard=keyboard,
+                        reply_to=int(getattr(
+                            event.message, "id", 0) or 0) or None),
+                    timeout=12)
+            except Exception:
+                sent = None
+        if sent is None:
+            try:
+                await self._reply(
+                    event,
+                    re.sub(r"<[^>]+>", "", text),
+                    parse_mode=None)
+            except Exception:
+                pass
+
     async def on_incoming_message(self, event):
         """Incoming messages (groups + PVs): manager dot-commands,
         the downloader (IG/TikTok links), the enemy auto-reply, and
@@ -10805,7 +11336,7 @@ class SelfBot:
         if await self._group_guard(event):
             return
         # Edit 52 — شمارش پیام counts every message in its chat.
-        await self._counter_tick(event)
+        self._spawn_bg(self._counter_tick(event))
         # Edit 52 — a dice-emoji reply to a بازی match is a roll.
         if await self._game_roll_tick(event):
             return
@@ -10836,42 +11367,14 @@ class SelfBot:
                     return
                 await self.dispatch_command(key, payload, event, is_manager=True)
                 return
-        # Edit 61 — دستیار سلف (ترور): only when toggled on in
-        # the mini app AND a key is stored server-side. Key is
-        # read per call, never logged. Reply continuation: a
-        # reply to one of the assistant's own messages counts.
-        if text and get_state("ai_assistant_on", "0") == "1":
-            _ai_key = (get_state("ai_api_key", "") or "").strip()
-            _reply_to_ai = bool(
-                getattr(msg, "reply_to_msg_id", None)
-                and getattr(msg, "reply_to_msg_id", None)
-                in getattr(self, "_ai_msg_ids", set()))
-            if _ai_key and _ai61.should_trigger(
-                    text, reply_to_ai=_reply_to_ai):
-                if not hasattr(self, "_ai_assistant"):
-                    self._ai_assistant = _ai61.Assistant()
-                    self._ai_msg_ids = set()
-                _sender_name = ""
-                try:
-                    _sender = await event.get_sender()
-                    _sender_name = getattr(
-                        _sender, "first_name", "") or ""
-                except Exception:
-                    pass
-                _ans = await self._ai_assistant.reply(
-                    text, api_key=_ai_key,
-                    chat_id=getattr(event, "chat_id", None),
-                    user_id=sender_id, sender_name=_sender_name)
-                if _ans:
-                    try:
-                        _sent = await event.reply(_ans)
-                        self._ai_msg_ids.add(_sent.id)
-                        if len(self._ai_msg_ids) > 200:
-                            self._ai_msg_ids = set(
-                                list(self._ai_msg_ids)[-100:])
-                    except Exception:
-                        pass
-                    return
+        # Edit 62 — دستیار سلف (ترور): on by default; anyone
+        # addressing ترور (or replying to its answer) gets a
+        # HELPER inline answer in this chat. Spawned as a task —
+        # Edit 61 awaited the API inline here, stalling enemy/
+        # recent handling for the whole API round trip.
+        if self._ai_triggered(event, text):
+            asyncio.create_task(self._ai_answer(event, text))
+            return
         # 2) An enemy's message: reply with a saved attacker text.
         # (Edit 35 — the downloader no longer runs here: it reacted
         # to ANYONE's link, so other people got their messages
@@ -11735,19 +12238,68 @@ class SelfBot:
                 # Edit 56 — granted چت ناشناس users' actions are
                 # NOT picked up here anymore: anon chat is
                 # main-bot side, the self never executes it.
+                # Edit 62: actions run CONCURRENTLY — the old
+                # sequential await meant one slow action (panel
+                # home recompose, cleanup scan, proxy fetch)
+                # blocked every queued tap behind it, so the
+                # panel felt dead for seconds. Panel swaps keep
+                # their order via a dedicated lock; everything
+                # else is independent. Rows are claimed by
+                # marking them running-in-this-process via the
+                # task set + execute's own done/failed marking;
+                # a row already in flight is not re-spawned.
                 for row in rows:
-                    try:
-                        await self.execute_helper_action(row)
-                    except Exception as e:
-                        log("helper action %s failed:"
-                            % (row.get("action") or ""), e)
-                        try:
-                            mark_helper_action(row["id"], "failed")
-                        except Exception:
-                            pass
+                    rid = row.get("id")
+                    if rid in getattr(self, "_action_row_ids",
+                                      set()):
+                        continue
+                    if not hasattr(self, "_action_row_ids"):
+                        self._action_row_ids = set()
+                    self._action_row_ids.add(rid)
+                    task = asyncio.ensure_future(
+                        self._run_helper_action(row))
+                    self._action_tasks.add(task)
+                    task.add_done_callback(
+                        self._action_tasks.discard)
             except Exception as e:
                 log("helper action poll failed:", e)
             await asyncio.sleep(HELPER_ACTION_POLL_SECONDS)
+
+    async def _run_helper_action(self, row):
+        """Edit 62 — one helper action as its own task (see
+        helper_action_loop). panel_menu/panel_home/panel_close
+        serialize on one lock so swaps can never invert; all
+        other actions run in parallel and cannot queue the
+        panel behind a slow scan/fetch."""
+        action = (row or {}).get("action") or ""
+        try:
+            # Ordered families: panel swaps, spam start/stop,
+            # cleanup, autoclicker decisions must not invert;
+            # unrelated actions still run in parallel.
+            family = action.split("_")[0]
+            if action in ("panel_menu", "panel_home",
+                          "panel_close"):
+                family = "panel"
+            if family in ("panel", "spam", "cleanup",
+                          "autoclicker", "delete", "game"):
+                lock = self._action_family_locks.get(family)
+                if lock is None:
+                    lock = asyncio.Lock()
+                    self._action_family_locks[family] = lock
+                async with lock:
+                    await self.execute_helper_action(row)
+            else:
+                await self.execute_helper_action(row)
+        except Exception as e:
+            log("helper action %s failed:" % action, e)
+            try:
+                mark_helper_action(row["id"], "failed")
+            except Exception:
+                pass
+        finally:
+            ids = getattr(self, "_action_row_ids", None)
+            if ids is not None:
+                ids.discard((row or {}).get("id"))
 
     async def execute_helper_action(self, row):
         """Run one pending helper_actions row, then mark it done
@@ -13161,7 +13713,9 @@ class SelfBot:
         edited = False
         try:
             if counter.get("inline_message_id"):
-                edited = self._helper_inline_edit(
+                # Edit 62: sync Bot API HTTP off the event loop.
+                edited = await asyncio.to_thread(
+                    self._helper_inline_edit,
                     counter["inline_message_id"], text,
                     keyboard=[[{"text": "توقف شمارش",
                                 "callback_data":

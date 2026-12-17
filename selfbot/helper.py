@@ -139,6 +139,10 @@ _KNOWN_PAGES = (
     "chat", "reset_all",
     # Edit 53 — قیمت ارز currency picker page.
     "panelcurrency",
+    # Edit 62 — هوش مصنوعی page (دستیار سلف). Edit 61 rendered
+    # page "ai" but never listed it here, so the menu button
+    # answered «دستور ناشناخته‌ست» and the assistant looked dead.
+    "ai",
     # Edit 54 — انتخاب روش اسپم + دیلیت اکانت double confirm.
     "spam_method", "delete_account", "delete_account2",
     "group_cmd:ban", "group_cmd:unban", "group_cmd:mute",
@@ -485,7 +489,7 @@ def main_menu_keyboard(token=""):
         [btn("شناسایی جوین اجباری", "hm:autoclicker", "primary")],
         [btn("دستورات گروه", "hm:group", "danger"), btn("بازی", "hm:games", "danger")],
         [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hsoon:autoclicker", "danger")],
-        [btn("دستیار سلف", "hm:ai", "danger"), btn("دیلیت اکانت", "hdel:start", "danger")],
+        [btn("هوش مصنوعی", "hm:ai", "danger"), btn("دیلیت اکانت", "hdel:start", "danger")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
@@ -1114,18 +1118,28 @@ def render_page(uid, page, state, extra=None, db_path=None):
         ]
         return text, kb
     if page == "ai":
-        # Edit 61 — دستیار سلف (ترور): toggle + key status.
-        # Key itself is entered in the mini app only.
-        on = M.get_state("ai_assistant_on", "0", path=db_path) == "1"
-        has_key = bool((M.get_state("ai_api_key", "", path=db_path)
-                        or "").strip())
-        text = ("<b>🤖 دستیار سلف — ترور:</b>\n\n"
-                "هرکی صداش کنه (هوی ترور، ترور الو...) جواب میده.\n"
-                "کلید API: " + ("ثبت شده ✅" if has_key else
-                "ثبت نشده — از مینی‌اپ، بخش دستیار سلف واردش کن"))
+        # Edit 62 — هوش مصنوعی: دستیار سلف (ترور), ON by default.
+        # Explains how to call him; key status is explicit and
+        # the مینی اپ button is the one-tap enable path (the key
+        # itself is entered in the mini app only, never here).
+        on = M.ai_assistant_is_on(path=db_path)
+        has_key = bool(M.ai_api_key(path=db_path))
+        text = ("<b>🤖 هوش مصنوعی — دستیار سلف (ترور):</b>\n\n"
+                "ترور دستیار سلفته؛ هرکی توی چت صداش کنه، هلپر "
+                "همون‌جا جوابش رو میده:\n"
+                "<code>سلام ترور</code> · <code>هوی ترور</code> · "
+                "<code>ترور الو</code>\n"
+                "ریپلای روی جواب خودش هم ادامه‌ی حرفشه.\n\n"
+                "وضعیت: " + ("روشن ✅" if on else "خاموش ❌")
+                + "\nکلید API: "
+                + ("ثبت شده ✅" if has_key else
+                   "ثبت نشده ⚠️ — بدون کلید ترور جواب نمیده؛ "
+                   "از مینی‌اپ، بخش دستیار سلف واردش کن"))
         kb = [
             [btn("دستیار سلف: روشن" if on else "دستیار سلف: خاموش",
                  "hai:toggle", "success" if on else "danger")],
+            [url_btn("مینی اپ — ثبت کلید دستیار سلف",
+                     MINIAPP_URL, "primary")],
             [btn("بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
@@ -1677,9 +1691,19 @@ def handle_message(uid, token, message, db_path=None):
         photos = message.get("photo")
         if from_id != int(uid) or not isinstance(photos, list) or not photos:
             return False
+        # Edit 62: a caption-tagged panel photo (panel-photo:<ts>,
+        # sent by the self's handoff) is stored WHENEVER it is
+        # processed. The old pending-flag-only rule dropped the
+        # photo when this poll loop was busy past the self's
+        # wait — the self cleared pending, the late photo was
+        # ignored, and the next پنل repeated the slow text
+        # fallback («گاهی بدون عکس»). The pending rule stays as
+        # the fallback for an untagged in-flight photo.
+        tagged = caption.startswith("panel-photo:")
         state = M.get_panel_state(uid, path=db_path)
         pending = int(state.get("panel_photo_pending") or 0)
-        if not pending or int(time.time()) - pending > M.PANEL_PHOTO_PENDING_TTL:
+        if not tagged and (not pending or int(time.time())
+                           - pending > M.PANEL_PHOTO_PENDING_TTL):
             return False
         sizes = [p for p in photos if isinstance(p, dict) and p.get("file_id")]
         if not sizes:
@@ -2218,8 +2242,7 @@ def handle_callback(uid, token, cb, db_path=None):
 
         # Edit 61 — دستیار سلف toggle (key via mini app only).
         if data == "hai:toggle":
-            _on = M.get_state("ai_assistant_on", "0",
-                              path=db_path) == "1"
+            _on = M.ai_assistant_is_on(path=db_path)
             M.set_state("ai_assistant_on", "0" if _on else "1",
                         path=db_path)
             answer_ok()
@@ -3161,6 +3184,18 @@ async def poll_once(key, uid, token, db_path):
         updates = []
     processed = 0
     max_id = 0
+    # Edit 62: inline_query + message (panel photo handoff) go
+    # FIRST in a batch. Updates were processed strictly in
+    # arrival order with synchronous Bot API HTTP per callback
+    # (up to 15s each), so a batch of panel taps queued the
+    # پنل/پینگ inline answer behind them — the panel arrived
+    # very late or the self's bounded wait gave up. Callbacks
+    # keep their relative order after the fast lane.
+    updates = sorted(
+        updates,
+        key=lambda u: 0 if isinstance(u, dict) and (
+            isinstance(u.get("inline_query"), dict)
+            or isinstance(u.get("message"), dict)) else 1)
     for update in updates:
         if not isinstance(update, dict):
             continue

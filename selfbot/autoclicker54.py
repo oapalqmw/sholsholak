@@ -1329,6 +1329,9 @@ class AutoclickerEngine:
         self._round_started_at = 0.0
         self._last_bot_text = ""
         self._confirm = (None, None)
+        self._reaction = (None, None)  # Edit 62: «انجام دادم» gate
+        self._reaction_clicks = 0
+        self.reaction_reclick = 12.0  # flood-safe re-click gap
 
     # -- public control ------------------------------------------------
     def cancel(self):
@@ -2553,6 +2556,29 @@ class AutoclickerEngine:
             # Still nothing: loop asks again (never silent).
 
 
+    async def _click_reaction(self):
+        """Edit 62: click the stored «انجام دادم»/«ری اکشن زدم»
+        button NOW.  Returns True when a click was sent."""
+        msg, text = self._reaction
+        if msg is None or not text:
+            # Re-find it on any seen message.
+            for other in list(self._seen_msgs.values()):
+                text = find_reaction_button(other)
+                if text:
+                    msg = other
+                    self._reaction = (msg, text)
+                    break
+        if msg is None or not text:
+            return False
+        try:
+            await self.transport.click(msg, text)
+        except _Cancelled:
+            raise
+        except Exception:
+            return False
+        self._reaction_clicks += 1
+        return True
+
     async def _view_react_step(self, msg):
         """Steps 5-6: view/react prompt -> wait -> click done."""
         await self._step(4, "done", "پیام بازدید / ری اکشن اومد",
@@ -2588,8 +2614,10 @@ class AutoclickerEngine:
                                      "خودت انجام دادی")
                     return
                 continue
+            self._reaction = (msg, text)
             try:
                 await self.transport.click(msg, text)
+                self._reaction_clicks += 1
             except _Cancelled:
                 raise
             except Exception as exc:
@@ -2616,6 +2644,16 @@ class AutoclickerEngine:
         deadline = self.clock.now() + self.file_timeout
         timer_deadline = None
         last_media_at = None
+        # Edit 62: while a reaction/view gate is pending and no
+        # file arrived, re-click «انجام دادم» every
+        # reaction_reclick seconds through the whole wait
+        # (uploaders often need the click AFTER their own
+        # view/react registration delay; one early click was
+        # silently ignored and the run sat 90s then failed).
+        next_reaction_click = None
+        if self._reaction[0] is not None:
+            next_reaction_click = self.clock.now() \
+                + self.reaction_reclick
         await self._step(6, "running", "منتظر فایل...",
                          phase="collecting")
         while True:
@@ -2683,21 +2721,49 @@ class AutoclickerEngine:
                                      phase="collecting")
                     continue
                 if choice == "click_again":
+                    # Edit 62: «بزن روی تایید» must ACTUALLY
+                    # click — the reaction «انجام دادم» button
+                    # first (that was the missed one), then the
+                    # join confirm; and keep re-clicking through
+                    # the new wait window.
+                    clicked = await self._click_reaction()
                     msg, text = self._confirm
                     if msg is not None and text:
                         try:
                             await self.transport.click(msg, text)
+                            clicked = True
                         except Exception:
                             pass
-                    else:
+                    if not clicked:
                         await self._click_confirm(
                             list(self._seen_msgs.values()))
+                    if self._reaction[0] is not None:
+                        next_reaction_click = self.clock.now() \
+                            + self.reaction_reclick
                 await self._step(6, "running", "منتظر فایل...",
                                  phase="collecting")
                 deadline = self.clock.now() + self.file_timeout
                 timer_deadline = None
                 continue
+            if next_reaction_click is not None \
+                    and not self._round_saved \
+                    and now >= next_reaction_click \
+                    and self._reaction_clicks < 10:
+                if await self._click_reaction():
+                    await self._step(
+                        5, "running",
+                        "دوباره «%s» رو زدم (%d بار)، منتظر فایل..."
+                        % (self._reaction[1],
+                           self._reaction_clicks),
+                        phase="view_react")
+                next_reaction_click = self.clock.now() \
+                    + self.reaction_reclick
+                continue
             wait = min(deadline - now, 20.0)
+            if next_reaction_click is not None \
+                    and not self._round_saved:
+                wait = min(wait, max(
+                    0.1, next_reaction_click - now))
             if timer_deadline is not None:
                 wait = min(wait, max(0.1, timer_deadline - now))
             if last_media_at is not None:
@@ -2771,6 +2837,9 @@ class AutoclickerEngine:
                     word in text for word in
                     ("بازدید", "ری اکشن", "ری‌اکشن", "ویو")):
                 await self._view_react_step(msg)
+                if self._reaction[0] is not None:
+                    next_reaction_click = self.clock.now() \
+                        + self.reaction_reclick
                 deadline = self.clock.now() + self.file_timeout
                 await self._step(6, "running", "منتظر فایل...",
                                  phase="collecting")

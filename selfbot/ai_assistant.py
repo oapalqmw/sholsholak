@@ -2,7 +2,8 @@
 """Edit 61 (part B) -- دستیار سلف: the "ترور" AI assistant.
 
 A self-contained module main.py can hook into incoming messages:
-when somebody addresses ترور (any position/form, see should_trigger)
+when Ali or somebody else addresses ترور (سلام ترور، هوی
+ترور، ترور الو، فحش+ترور — any position/form, see should_trigger)
 or replies to one of the assistant's own messages, reply() asks the
 notrack.ai chat API (OpenAI-style /v1/chat/completions, the approach
 of the reference bot Ali supplied) and returns casual Persian text
@@ -17,21 +18,13 @@ it, same as main.py/helper.py), urllib fallback otherwise.  The HTTP
 layer is an injectable transport callable so tests stub it fully --
 no real network and no real key in tests.
 
-Integration sketch (parent wires this into main.py; see report):
-
-    import ai_assistant as ai
-    _ai = ai.Assistant()                      # one per process/account
-    ...
-    if settings.get("ai_assistant_on") and not event.out:
-        key = settings.get("ai_api_key")      # server-side only
-        if key and ai.should_trigger(text, reply_to_ai=is_reply_to_ai_msg):
-            ans = await _ai.reply(text, api_key=key,
-                                  chat_id=event.chat_id,
-                                  user_id=event.sender_id,
-                                  sender_name=sender_first_name)
-            if ans:
-                sent = await event.reply(ans)   # or via helper
-                remember_ai_message_id(sent.id) # for reply continuation
+Wiring (Edit 62, in main.py): دستیار سلف is ON by default
+(ai_assistant_is_on: only an explicit "0" turns it off). Ali's
+own trigger («سلام ترور») and anyone else addressing ترور both
+spawn SelfBot._ai_answer as a task; the HELPER answers inline in
+the same chat. The key comes from ai_api_key state (mini-app
+entered); missing key = clear owner status + one-tap مینی اپ
+button, never silently dead.
 """
 import asyncio
 import json
