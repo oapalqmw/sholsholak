@@ -1291,11 +1291,11 @@ class AutoclickerEngine:
     def __init__(self, transport, on_update=None, run_id="",
                  clock=None, response_timeout=30.0, burst_window=10.0,
                  burst_quiet=3.0, join_delay=3.0, leave_delay=3.0,
-                 view_wait=15.0, file_timeout=90.0, media_quiet=5.0,
+                 view_wait=6.0, file_timeout=90.0, media_quiet=5.0,
                  choice_timeout=300.0, poll_interval=0.25,
                  max_problems=20, history_limit=15,
                  max_depth=3, join_delay_many=5.0,
-                 gate_wait=15.0, gate_retry=5.0):
+                 gate_wait=6.0, gate_retry=15.0):
         self.transport = transport
         self.on_update = on_update
         self.run_id = str(run_id or "1")
@@ -1314,10 +1314,11 @@ class AutoclickerEngine:
         self.history_limit = int(history_limit)
         self.max_depth = int(max_depth)
         self.join_delay_many = float(join_delay_many)
-        # Edit 64: gate button («ری اکشن زدم»/«بازدید کردم»/
-        # «دریافت فایل») waits gate_wait (15s) before its first
-        # click, then re-clicks every gate_retry (5s). The
-        # membership confirm («تایید عضویت») is prompt again.
+        # Edit 65 (Ali): gate button («ری اکشن زدم»/«بازدید
+        # کردم»/«دریافت فایل») first click after gate_wait
+        # (6s); if no file, re-click after gate_retry (15s),
+        # then growing gaps (25s, 40s, 60s). Membership
+        # confirm («تایید عضویت») stays prompt.
         self.gate_wait = float(gate_wait)
         self.gate_retry = float(gate_retry)
         self._gate_waited_for = set()
@@ -1365,7 +1366,14 @@ class AutoclickerEngine:
         self._confirm = (None, None)
         self._reaction = (None, None)  # Edit 62: «انجام دادم» gate
         self._reaction_clicks = 0
-        self.reaction_reclick = self.gate_retry  # Edit 64: 5s
+        self.reaction_reclick = self.gate_retry  # Edit 65: 15s, then growing
+
+    def _gate_gap(self):
+        """Edit 65: gap before the NEXT gate re-click, growing
+        with each click already sent: 15s, 25s, 40s, then 60s."""
+        gaps = [self.gate_retry, 25.0, 40.0, 60.0]
+        idx = min(max(self._reaction_clicks - 1, 0), len(gaps) - 1)
+        return gaps[idx]
 
     # -- public control ------------------------------------------------
     def cancel(self):
@@ -2213,9 +2221,9 @@ class AutoclickerEngine:
 
     # -- confirm clicking ------------------------------------------------------
     async def _gate_wait_once(self, msg, text):
-        """Edit 64: 15s before the FIRST gate-button click
+        """Edit 65: 6s before the FIRST gate-button click
         («ری اکشن زدم»/«بازدید کردم»/«دریافت فایل»), once per
-        button; re-clicks every 5s happen in _collect_file."""
+        button; re-clicks (15s, 25s, 40s…) in _collect_file."""
         if not is_gate_button(text) or self.gate_wait <= 0:
             return
         key = (self.bot.lower(), _msg_id(msg), text)
@@ -2749,7 +2757,7 @@ class AutoclickerEngine:
         next_reaction_click = None
         if self._reaction[0] is not None:
             next_reaction_click = self.clock.now() \
-                + self.reaction_reclick
+                + self._gate_gap()
         await self._step(6, "running", "منتظر فایل...",
                          phase="collecting")
         while True:
@@ -2835,7 +2843,7 @@ class AutoclickerEngine:
                             list(self._seen_msgs.values()))
                     if self._reaction[0] is not None:
                         next_reaction_click = self.clock.now() \
-                            + self.reaction_reclick
+                            + self._gate_gap()
                 await self._step(6, "running", "منتظر فایل...",
                                  phase="collecting")
                 deadline = self.clock.now() + self.file_timeout
@@ -2853,7 +2861,7 @@ class AutoclickerEngine:
                            self._reaction_clicks),
                         phase="view_react")
                 next_reaction_click = self.clock.now() \
-                    + self.reaction_reclick
+                    + self._gate_gap()
                 continue
             wait = min(deadline - now, 20.0)
             if next_reaction_click is not None \
@@ -2935,7 +2943,7 @@ class AutoclickerEngine:
                 await self._view_react_step(msg)
                 if self._reaction[0] is not None:
                     next_reaction_click = self.clock.now() \
-                        + self.reaction_reclick
+                        + self._gate_gap()
                 deadline = self.clock.now() + self.file_timeout
                 await self._step(6, "running", "منتظر فایل...",
                                  phase="collecting")
