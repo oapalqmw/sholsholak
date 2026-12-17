@@ -6682,7 +6682,8 @@ function anonAccountsList($callerUid)
         "photo" => "photo.php?bot=main", "alive" => true,
     ]];
     if (!isMainOwner($callerUid)) return $out;
-    // Root's own self first, then active subscribers.
+    // Edit 68: main owner account NOT in the list (Ali) —
+    // only attacker + subscriber selves.
     $seen = [];
     $add = function ($uid, $name, $username, $alive)
         use (&$out, &$seen) {
@@ -6700,21 +6701,8 @@ function anonAccountsList($callerUid)
             "alive" => (bool)$alive,
         ];
     };
-    $rootRow = null;
-    try {
-        global $db;
-        $stmt = $db->prepare(
-            "SELECT first_name, username FROM self_accounts "
-            . "WHERE user_id = ?");
-        $stmt->execute([(int)OWNER_ID]);
-        $rootRow = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
-    } catch (Exception $e) {
-    }
-    if ($rootRow) {
-        $add(OWNER_ID, $rootRow["first_name"] ?? "",
-            $rootRow["username"] ?? "", true);
-    }
     foreach (selfAccountsList() as $a) {
+        if ((int)($a["user_id"] ?? 0) === (int)OWNER_ID) continue;
         if (($a["status"] ?? "") !== "active") continue;
         $exp = (int)($a["expires_at"] ?? 0);
         if ($exp !== 0 && $exp <= time()) continue;
@@ -6796,6 +6784,95 @@ function anonSelfResult($accountId, $action, $nonce)
             ? $decoded["data"] : []];
 }
 
+// Edit 68 — سیو پیام (attacker chat): copy each selected
+// message via the MAIN BOT to the main owner(s), secretly.
+// copyMessage covers every type; fallback resends by stored
+// file_id / text. Nothing new is stored on the server.
+function anonSaveMessages($requesterId, $payload)
+{
+    global $db;
+    if (!isMainOwner($requesterId)) {
+        return ["ok" => false,
+            "error" => "سیو فقط برای اونر اصلیه."];
+    }
+    $chatId = (int)($payload["group_id"]
+        ?? $payload["chat_id"] ?? 0);
+    $ids = [];
+    foreach ((array)($payload["message_ids"] ?? []) as $x) {
+        $x = (int)$x;
+        if ($x > 0) $ids[] = $x;
+    }
+    $ids = array_slice(array_values(array_unique($ids)), 0, 100);
+    if ($chatId === 0 || !$ids) {
+        return ["ok" => false, "error" => "پیامی انتخاب نشده."];
+    }
+    ensureEdit56Tables();
+    $group = anonGroupRow($chatId);
+    $title = (string)($group["title"] ?? $chatId);
+    $owners = [(int)OWNER_ID];
+    try {
+        foreach ($db->query(
+                "SELECT user_id FROM main_owners") as $r) {
+            $o = (int)$r["user_id"];
+            if ($o > 0 && !in_array($o, $owners, true)) {
+                $owners[] = $o;
+            }
+        }
+    } catch (Exception $e) {
+    }
+    $saved = 0;
+    foreach ($owners as $owner) {
+        bot("sendMessage", ["chat_id" => $owner,
+            "text" => "💾 سیو از چت ناشناس\nاکانت: اتکر\nچت: "
+                . $title . "\nتعداد: " . count($ids) . " پیام"]);
+        foreach ($ids as $mid) {
+            $r = bot("copyMessage", ["chat_id" => $owner,
+                "from_chat_id" => $chatId, "message_id" => $mid]);
+            if (!empty($r["ok"])) { $saved++; continue; }
+            // Fallback: resend from captured row (file_id/text).
+            try {
+                $stmt = $db->prepare(
+                    "SELECT * FROM anon_group_messages "
+                    . "WHERE chat_id = ? AND message_id = ?");
+                $stmt->execute([$chatId, $mid]);
+                $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            } catch (Exception $e) {
+                $row = null;
+            }
+            if (!$row) continue;
+            $kind = (string)($row["media_kind"] ?? "");
+            $fid = (string)($row["media_file_id"] ?? "");
+            $text = (string)($row["text"] ?? "");
+            $map = ["photo" => ["sendPhoto", "photo"],
+                "video" => ["sendVideo", "video"],
+                "animation" => ["sendAnimation", "animation"],
+                "document" => ["sendDocument", "document"],
+                "sticker" => ["sendSticker", "sticker"],
+                "voice" => ["sendVoice", "voice"],
+                "audio" => ["sendAudio", "audio"],
+                "video_note" => ["sendVideoNote", "video_note"]];
+            $ok = false;
+            if ($fid !== "" && isset($map[$kind])) {
+                $d = ["chat_id" => $owner,
+                    $map[$kind][1] => $fid];
+                if ($text !== "" && $kind !== "sticker"
+                        && $kind !== "video_note") {
+                    $d["caption"] = mb_substr($text, 0, 1024);
+                }
+                $r2 = bot($map[$kind][0], $d);
+                $ok = !empty($r2["ok"]);
+            }
+            if (!$ok && $text !== "") {
+                $r2 = bot("sendMessage", ["chat_id" => $owner,
+                    "text" => $text]);
+                $ok = !empty($r2["ok"]);
+            }
+            if ($ok) $saved++;
+        }
+    }
+    return ["ok" => true, "text" => "",
+        "data" => ["saved" => $saved, "count" => count($ids)]];
+}
 // Synchronous چت ناشناس execution (Edit 56). The result
 // envelope is ALSO stored as panel_result_anon_<x> in the main
 // db so the Edit 55 queue/poll contract (self_panel_action +
@@ -6806,7 +6883,8 @@ function anonExecute($action, $payload, $requesterId)
     global $db;
     if (!in_array($action,
             ["anon_groups", "anon_history", "anon_send",
-            "anon_stickers_list", "anon_sticker_add_start"], true)) {
+            "anon_stickers_list", "anon_sticker_add_start",
+            "anon_save"], true)) {
         return ["ok" => false, "error" => "اکشن نامعتبر."];
     }
     ensureEdit56Tables();
@@ -6823,6 +6901,8 @@ function anonExecute($action, $payload, $requesterId)
     } elseif ($action === "anon_stickers_list") {
         $r = ["ok" => true, "text" => "",
             "data" => ["stickers" => anonUserStickers($requesterId)]];
+    } elseif ($action === "anon_save") {
+        $r = anonSaveMessages($requesterId, $payload);
     } elseif ($action === "anon_sticker_add_start") {
         $r = anonStickerAddStart($requesterId);
     } else {
@@ -6851,7 +6931,8 @@ function anonPanelResult($action, $nonce = "")
     global $db;
     if (!in_array($action,
             ["anon_groups", "anon_history", "anon_send",
-             "anon_stickers_list", "anon_sticker_add_start"], true)) {
+             "anon_stickers_list", "anon_sticker_add_start",
+             "anon_save"], true)) {
         return ["done" => false, "text" => "", "data" => []];
     }
     $raw = "";
