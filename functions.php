@@ -5096,7 +5096,10 @@ function ensureEdit56Tables()
                   "sender_is_bot INTEGER DEFAULT 0",
                   "sticker_emoji TEXT DEFAULT ''",
                   "sticker_animated INTEGER DEFAULT 0",
-                  "sticker_video INTEGER DEFAULT 0"] as $col57) {
+                  "sticker_video INTEGER DEFAULT 0",
+                  // Edit 67 — forwarded-from label.
+                  "forward_from_name TEXT DEFAULT ''",
+                  "forward_from_id INTEGER DEFAULT 0"] as $col57) {
             $name57 = strtok($col57, " ");
             if (!in_array($name57, $cols57, true)) {
                 $db->exec("ALTER TABLE anon_group_messages ADD COLUMN " . $col57);
@@ -5767,8 +5770,38 @@ function anonCaptureMessage($msg, $fallbackSenderId = 0,
     } elseif ($media57 && ($media57["kind"] ?? "") === "text") {
         $entities57 = $media57["entities"] ?? [];
     }
+    // Edit 67 — forwarded-from (forward_origin is the
+    // current Bot API shape; forward_from* the legacy one).
+    $fwdName67 = "";
+    $fwdId67 = 0;
+    $fo67 = is_array($msg["forward_origin"] ?? null)
+        ? $msg["forward_origin"] : [];
+    if (!empty($fo67["sender_user"])) {
+        $fu67 = $fo67["sender_user"];
+        $fwdId67 = (int)($fu67["id"] ?? 0);
+        $fwdName67 = trim((string)($fu67["first_name"] ?? "")
+            . (!empty($fu67["last_name"])
+                ? " " . $fu67["last_name"] : ""));
+    } elseif (!empty($fo67["sender_chat"])) {
+        $fwdId67 = (int)($fo67["sender_chat"]["id"] ?? 0);
+        $fwdName67 = (string)($fo67["sender_chat"]["title"] ?? "");
+    } elseif (!empty($fo67["sender_user_name"])) {
+        $fwdName67 = (string)$fo67["sender_user_name"];
+    } elseif (!empty($msg["forward_from"])) {
+        $fu67 = $msg["forward_from"];
+        $fwdId67 = (int)($fu67["id"] ?? 0);
+        $fwdName67 = trim((string)($fu67["first_name"] ?? "")
+            . (!empty($fu67["last_name"])
+                ? " " . $fu67["last_name"] : ""));
+    } elseif (!empty($msg["forward_from_chat"])) {
+        $fwdId67 = (int)($msg["forward_from_chat"]["id"] ?? 0);
+        $fwdName67 = (string)(
+            $msg["forward_from_chat"]["title"] ?? "");
+    } elseif (!empty($msg["forward_sender_name"])) {
+        $fwdName67 = (string)$msg["forward_sender_name"];
+    }
     try {
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at, sender_is_bot, sticker_emoji, sticker_animated, sticker_video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at, sender_is_bot, sticker_emoji, sticker_animated, sticker_video, forward_from_name, forward_from_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             ->execute([$chatId, $msgId, $senderId, $senderName,
                 $senderUsername, $text,
                 (int)($msg["reply_to_message"]["message_id"] ?? 0),
@@ -5776,7 +5809,8 @@ function anonCaptureMessage($msg, $fallbackSenderId = 0,
                 $entities57 ? json_encode($entities57,
                     JSON_UNESCAPED_UNICODE) : "", $thumb61, $expires61,
                 $senderIsBot, $stickerEmoji62,
-                $stickerAnimated62, $stickerVideo62]);
+                $stickerAnimated62, $stickerVideo62,
+                $fwdName67, $fwdId67]);
         if ($msgId % 50 === 0) anonMediaCleanup();
         // Edit 62: NO per-group count prune anymore (the old
         // newest-1000 cap deleted older history Ali wants to
@@ -6145,6 +6179,13 @@ function anonHistory($chatId, $afterId, $query = "",
             "sticker_video" => !empty($r["sticker_video"]),
             "sender_role" => $roleMap61[(int)$r["sender_id"]]["role"] ?? "",
             "sender_role_label" => $roleMap61[(int)$r["sender_id"]]["label"] ?? "",
+            "forward_from_name" =>
+                (string)($r["forward_from_name"] ?? ""),
+            "forward_from_id" =>
+                (int)($r["forward_from_id"] ?? 0),
+            "is_forwarded" =>
+                !empty($r["forward_from_name"])
+                || !empty($r["forward_from_id"]),
             "reply_to_id" => (int)($r["reply_to_message_id"] ?? 0),
             "time" => (int)($r["date"] ?? 0),
             // Out = any attacker (main or relay), so the UI
