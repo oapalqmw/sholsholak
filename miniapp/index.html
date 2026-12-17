@@ -1326,6 +1326,22 @@
     font-size:13.5px;font-weight:900;color:#fecaca;
     border:1.5px solid rgba(248,113,113,.8);background:rgba(248,113,113,.12);
   }
+  /* Edit 64 — چت ناشناس accounts row (attacker default +
+     self accounts) and dialog sections with counts. */
+  .anon-accounts{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none}
+  .anon-accounts::-webkit-scrollbar{display:none}
+  .anon-account-chip{display:flex;align-items:center;gap:8px;flex:0 0 auto;cursor:pointer;
+    padding:7px 13px 7px 9px;border-radius:999px;font-family:inherit;font-size:13.5px;font-weight:900;
+    color:var(--text);border:1.5px solid var(--border);background:var(--surface)}
+  .anon-account-chip.sel{border-color:rgba(168,85,247,.95);background:rgba(168,85,247,.22);
+    box-shadow:0 0 12px rgba(168,85,247,.45)}
+  .anon-account-chip:active{transform:scale(.96)}
+  .anon-account-chip .lr-avatar{width:30px;height:30px;font-size:13px}
+  .anon-section-head{display:flex;align-items:center;gap:8px;margin:14px 2px 8px;
+    font-size:14.5px;font-weight:900;color:var(--text)}
+  .anon-section-count{font-size:12px;font-weight:900;color:#e9d5ff;
+    border:1px solid rgba(168,85,247,.8);background:rgba(168,85,247,.22);
+    border-radius:999px;padding:1px 9px}
   /* Edit 61 — دستیار سلف + تنظیمات ریلوی masked key rows. */
   .key-row{display:flex;gap:8px;margin-bottom:10px}
   .key-row .opt-input{flex:1;min-width:0;margin-bottom:0}
@@ -2166,7 +2182,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=63", { // Edit 63 cache-buster
+    return fetch("api.php?v=64", { // Edit 64 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3582,6 +3598,43 @@
       cb(null, res.data || {}, res.text || "");
     }).catch(function(){ cb(t("err_conn"), null, ""); });
   }
+  /* Edit 64 — self-account anon call: queued to that
+     account's self process, polled by nonce. */
+  function anonSelfApi(action, accountId, payload, cb){
+    var body = {account_id: accountId};
+    if (payload) for (var k in payload) body[k] = payload[k];
+    api(action, body).then(function(res){
+      if (!(res && res.ok)) {
+        cb((res && res.error) || t("err_generic"), null, "");
+        return;
+      }
+      var nonce = res.nonce;
+      var tries = 0;
+      (function poll(){
+        tries++;
+        api("anon_self_result", {account_id: accountId,
+          panel_action: action, nonce: nonce}).then(function(r2){
+          if (r2 && r2.ok && r2.done) {
+            var data = r2.data || {};
+            if (data.error) { cb(data.error, null, ""); return; }
+            cb(null, data, r2.text || "");
+            return;
+          }
+          if (tries > 80) {
+            cb("سلف این اکانت جواب نداد — شاید خاموشه یا وصل نیست.",
+              null, "");
+            return;
+          }
+          setTimeout(poll, 700);
+        }).catch(function(){
+          if (tries > 80) cb(t("err_conn"), null, "");
+          else setTimeout(poll, 700);
+        });
+      })();
+    }).catch(function(){ cb(t("err_conn"), null, ""); });
+  }
+  var anonAccount = {id: "attacker", kind: "attacker",
+    name: "اتکر"};
   function buildAnonChat(host){
     stopAnonPoll();
     var box = manageBox(t("s_anon"));
@@ -3598,7 +3651,134 @@
     body.id = "anonBody";
     box.appendChild(body);
     host.appendChild(box);
-    renderAnonGroups(body);
+    renderAnonHome(body);
+  }
+  /* Edit 64 — top row of accounts (attacker default selected,
+     then every self account); selecting one lists its chats. */
+  function renderAnonHome(body){
+    stopAnonPoll();
+    anonAccount = {id: "attacker", kind: "attacker",
+      name: "اتکر"};
+    body.innerHTML = "";
+    var row = document.createElement("div");
+    row.className = "anon-accounts";
+    row.id = "anonAccountsRow";
+    body.appendChild(row);
+    var content = document.createElement("div");
+    content.id = "anonContent";
+    body.appendChild(content);
+    var gen = anonGen;
+    anonApi("anon_accounts", {}, function(err, data){
+      if (gen !== anonGen) return;
+      var accounts = (!err && data && data.accounts)
+        || [anonAccount];
+      row.innerHTML = "";
+      accounts.forEach(function(a){
+        var chip = document.createElement("button");
+        chip.className = "anon-account-chip"
+          + (String(a.id) === String(anonAccount.id)
+            ? " sel" : "");
+        chip.setAttribute("data-anon-account-id", String(a.id));
+        chip.appendChild(avatarEl(a.name || "?",
+          a.photo || null));
+        var nm = document.createElement("span");
+        nm.textContent = a.name || String(a.id);
+        chip.appendChild(nm);
+        chip.addEventListener("click", function(){
+          haptic("light");
+          anonAccount = a;
+          row.querySelectorAll(".anon-account-chip")
+            .forEach(function(c){
+              c.classList.toggle("sel",
+                c.getAttribute("data-anon-account-id")
+                  === String(a.id));
+            });
+          if (a.kind === "attacker") renderAnonGroups(content);
+          else renderAnonDialogs(content, a);
+        });
+        row.appendChild(chip);
+      });
+    });
+    renderAnonGroups(content);
+  }
+  /* Edit 64 — a self account's chats: پیوی‌ها، بات‌ها،
+     گروه‌ها (in that order, each with its count). */
+  function renderAnonDialogs(body, account){
+    stopAnonPoll();
+    body.innerHTML = "";
+    listHeading(body, "چت‌های " + (account.name || ""));
+    var loading = document.createElement("div");
+    loading.className = "list-empty";
+    loading.id = "anonDialogsLoading";
+    loading.textContent = "در حال شناسایی چت‌ها…";
+    body.appendChild(loading);
+    var gen = anonGen;
+    anonSelfApi("anon_dialogs", account.id, {},
+      function(err, data){
+        if (gen !== anonGen) return;
+        loading.remove();
+        if (err) {
+          anonError(body, err, function(){
+            renderAnonDialogs(body, account); });
+          return;
+        }
+        var sections = [
+          ["pv", "پیوی‌ها", (data && data.pv) || []],
+          ["bots", "بات‌ها", (data && data.bots) || []],
+          ["groups", "گروه‌ها", (data && data.groups) || []]
+        ];
+        sections.forEach(function(sec){
+          var head = document.createElement("div");
+          head.className = "anon-section-head";
+          head.setAttribute("data-anon-section", sec[0]);
+          var ht = document.createElement("span");
+          ht.textContent = sec[1];
+          var cnt = document.createElement("span");
+          cnt.className = "anon-section-count";
+          cnt.textContent = faNum(sec[2].length);
+          head.appendChild(ht);
+          head.appendChild(cnt);
+          body.appendChild(head);
+          if (!sec[2].length) {
+            var e = document.createElement("div");
+            e.className = "list-empty";
+            e.textContent = "موردی نیست.";
+            body.appendChild(e);
+            return;
+          }
+          sec[2].forEach(function(g){
+            var r = document.createElement("div");
+            r.className = "list-row anon-group-row";
+            r.setAttribute("data-anon-dialog-id", String(g.id));
+            r.appendChild(avatarEl(g.title || "?", null));
+            var main = document.createElement("div");
+            main.className = "lr-main";
+            var nm = document.createElement("div");
+            nm.className = "lr-name";
+            nm.textContent = g.title || ("ID: " + g.id);
+            var sub = document.createElement("div");
+            sub.className = "lr-sub";
+            sub.textContent =
+              (g.username ? "@" + g.username : "")
+              + (g.members != null
+                ? (g.username ? " • " : "")
+                  + faNum(g.members) + " عضو" : "")
+              + (g.unread
+                ? " • " + faNum(g.unread) + " خوانده‌نشده" : "");
+            main.appendChild(nm); main.appendChild(sub);
+            r.appendChild(main);
+            var chev = document.createElement("span");
+            chev.className = "self-chev";
+            chev.textContent = "‹";
+            r.appendChild(chev);
+            r.addEventListener("click", function(){
+              haptic("light");
+              openAnonGroup(body, g, account);
+            });
+            body.appendChild(r);
+          });
+        });
+      });
   }
   function anonError(host, msg, retryFn){
     var e = document.createElement("div");
@@ -3665,9 +3845,23 @@
       });
     });
   }
-  function openAnonGroup(body, group){
+  function openAnonGroup(body, group, account){
     stopAnonPoll();
     var gen = anonGen;
+    // Edit 64 — self-account chat: normal chat ONLY (no
+    // اسپم/فور/… attacker options, no photo/sticker/delete).
+    var isSelf = !!(account && account.kind === "self");
+    function chatApi(action, payload, cb){
+      if (isSelf) {
+        var p2 = {chat_id: group.id};
+        for (var k in payload) p2[k] = payload[k];
+        anonSelfApi(action === "anon_history"
+          ? "anon_self_history" : "anon_self_send",
+          account.id, p2, cb);
+      } else {
+        anonApi(action, payload, cb);
+      }
+    }
     body.innerHTML = "";
     var state = {
       group: group, lastId: 0, firstId: 0, seen: {}, byId: {},
@@ -3680,15 +3874,20 @@
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
-    head.appendChild(avatarEl(group.title || "?", group.photo || ("photo.php?chat=" + group.id)));
+    head.appendChild(avatarEl(group.title || "?",
+      isSelf ? null
+        : group.photo || ("photo.php?chat=" + group.id)));
     var ht = document.createElement("div");
     var hn = document.createElement("div");
     hn.className = "anon-chat-title";
     hn.textContent = group.title || ("ID: " + group.id);
     var hs = document.createElement("div");
     hs.className = "anon-chat-sub";
-    hs.textContent = (group.members != null ? faNum(group.members) + " عضو" : "") +
-      (group.is_admin === false ? " • ربات اصلی ادمین نیست" : "");
+    hs.textContent = isSelf
+      ? ((group.username ? "@" + group.username + " • " : "")
+        + "چت معمولی — " + (account.name || "سلف"))
+      : (group.members != null ? faNum(group.members) + " عضو" : "") +
+        (group.is_admin === false ? " • ربات اصلی ادمین نیست" : "");
     ht.appendChild(hn); ht.appendChild(hs);
     head.appendChild(ht);
     var back = document.createElement("button");
@@ -3697,7 +3896,8 @@
     back.textContent = "بازگشت";
     back.addEventListener("click", function(){
       haptic("light");
-      renderAnonGroups(body);
+      if (isSelf) renderAnonDialogs(body, account);
+      else renderAnonGroups(body);
     });
     head.appendChild(back);
     body.appendChild(head);
@@ -3828,7 +4028,7 @@
     countInput.id = "anonCount";
     countRow.appendChild(countLbl);
     countRow.appendChild(countInput);
-    var MODES = [
+    var MODES = isSelf ? [["chat", "چت معمولی", ""]] : [
       ["chat", "چت معمولی", ""],
       ["spam", "اسپم", "تعداد اسپم (۵ تا ۱۰۰۰)"],
       ["repeat", "تکرار", "تعداد تکرار (۵ تا ۱۰۰۰)"],
@@ -4115,8 +4315,10 @@
       prevReader.readAsDataURL(file);
       try { capInput.focus(); } catch (e) {}
     });
-    composer.appendChild(photoBtn);
-    composer.appendChild(stickerBtn);
+    if (!isSelf) {
+      composer.appendChild(photoBtn);
+      composer.appendChild(stickerBtn);
+    }
     composer.appendChild(textInput);
     composer.appendChild(sendBtn);
     body.appendChild(composer);
@@ -4272,7 +4474,8 @@
         meta.appendChild(ticks);
       }
       bubble.appendChild(meta);
-      if (m.out && m.id != null && Number(m.id) > 0) {
+      if (!isSelf && m.out && m.id != null
+          && Number(m.id) > 0) {
         // Edit 57: delete the attacker's own message.
         var delBtn = document.createElement("button");
         delBtn.className = "anon-del";
@@ -4364,7 +4567,7 @@
     function loadHistory(afterId, isPoll){
       if (state.polling && isPoll) return;
       state.polling = true;
-      anonApi("anon_history",
+      chatApi("anon_history",
         {group_id: group.id, after_id: afterId},
         function(err, data){
           state.polling = false;
@@ -4434,7 +4637,7 @@
       }
       state.loadingOlder = true;
       syncOlderBtn();
-      anonApi("anon_history",
+      chatApi("anon_history",
         {group_id: group.id, before_id: state.firstId,
          limit: 150},
         function(err, data){
@@ -4512,7 +4715,7 @@
         payload.target_id = Number(state.replyTo.sender_id || 0);
         payload.target_username = state.replyTo.sender_username || "";
       }
-      anonApi("anon_send", payload, function(err, data, text2){
+      chatApi("anon_send", payload, function(err, data, text2){
         sendBtn.disabled = false;
         if (gen !== anonGen) return;
         if (err) { showErr(err); return; }
@@ -4530,9 +4733,11 @@
           appendMessage({
             id: sm.id != null ? sm.id : ("local-" + Date.now()),
             sender_id: sm.sender_id || 0,
-            sender_name: sm.sender_name || "اتکر اصلی",
+            sender_name: sm.sender_name
+              || (isSelf ? (account.name || "سلف")
+                : "اتکر اصلی"),
             sender_photo: sm.sender_photo || null,
-            sender_is_bot: true,
+            sender_is_bot: !isSelf,
             text: text,
             media_kind: sm.media_kind || "",
             media_url: sm.media_url || null,

@@ -1328,6 +1328,84 @@ switch ($action) {
             "text" => $anonDirect["text"] ?? "",
             "data" => $anonDirect["data"] ?? []]);
 
+    case "anon_accounts":
+        // Edit 64 — accounts row: attacker (default) + self
+        // accounts (main owner only; granted users: attacker).
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        apiOut(["ok" => true, "done" => true, "text" => "",
+            "data" => ["accounts" =>
+                anonAccountsList($callerUid)]]);
+
+    case "anon_dialogs":
+    case "anon_self_history":
+    case "anon_self_send":
+        // Edit 64 — self-account chat: queued to that account's
+        // own self process. Normal chat ONLY: any attacker
+        // mode (spam/for/enemy/repeat/cancel/delete/…) is
+        // rejected server-side.
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        $acct64 = (int)($input["account_id"] ?? 0);
+        if (!anonSelfAccountAllowed($callerUid, $acct64)) {
+            apiOut(["ok" => false,
+                "error" => "این اکانت سلف در دسترس نیست."], 403);
+        }
+        $mode64 = (string)($input["mode"] ?? "chat");
+        if ($action === "anon_self_send" && $mode64 !== "chat") {
+            apiOut(["ok" => false,
+                "error" => "گزینه‌های اتکر (اسپم/فور/…) فقط برای اتکره — این اکانت سلفه، فقط چت معمولی داره."], 403);
+        }
+        $payload64 = [
+            "chat_id" => (int)($input["chat_id"]
+                ?? $input["group_id"] ?? 0),
+            "text" => mb_substr(trim((string)($input["text"]
+                ?? "")), 0, 4096),
+            "reply_to_id" => (int)($input["reply_to_id"] ?? 0),
+            "after_id" => (int)($input["after_id"] ?? 0),
+            "before_id" => (int)($input["before_id"] ?? 0),
+            "limit" => (int)($input["limit"] ?? 0),
+        ];
+        if ($action === "anon_self_send"
+            && $payload64["text"] === "") {
+            apiOut(["ok" => false,
+                "error" => "اول پیام رو بنویس."], 400);
+        }
+        $nonce64 = anonQueueSelfAction($acct64, $action,
+            $payload64);
+        if (!$nonce64) {
+            apiOut(["ok" => false,
+                "error" => "سلف این اکانت در دسترس نیست."], 400);
+        }
+        apiOut(["ok" => true, "queued" => true,
+            "done" => false, "nonce" => $nonce64,
+            "text" => "", "data" => []]);
+
+    case "anon_self_result":
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        $acct64 = (int)($input["account_id"] ?? 0);
+        if (!anonSelfAccountAllowed($callerUid, $acct64)) {
+            apiOut(["ok" => false,
+                "error" => "این اکانت سلف در دسترس نیست."], 403);
+        }
+        $act64 = (string)($input["panel_action"] ?? "");
+        if (!in_array($act64, ["anon_dialogs",
+                "anon_self_history", "anon_self_send"], true)) {
+            apiOut(["ok" => false, "error" => "اکشن نامعتبر."],
+                400);
+        }
+        $r64 = anonSelfResult($acct64, $act64,
+            (string)($input["nonce"] ?? ""));
+        apiOut(["ok" => true, "done" => $r64["done"],
+            "text" => $r64["text"], "data" => $r64["data"]]);
+
     case "ai_assistant_get":
     case "ai_assistant_set":
     case "ai_assistant_key_set":
