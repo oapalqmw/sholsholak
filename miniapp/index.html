@@ -1339,6 +1339,22 @@
   .anon-account-chip .lr-avatar{width:30px;height:30px;font-size:13px}
   .anon-section-head{display:flex;align-items:center;gap:8px;margin:14px 2px 8px;
     font-size:14.5px;font-weight:900;color:var(--text)}
+  /* Edit 67 — PV/bot/group tabs, date separators, fwd label */
+  .anon-tabs{display:flex;gap:8px;margin:4px 0 12px}
+  .anon-tab{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;
+    padding:11px 6px;border-radius:16px;cursor:pointer;font-weight:900;font-size:14px;
+    color:var(--text);background:rgba(255,255,255,.05);
+    border:1px solid rgba(168,85,247,.35);transition:all .18s}
+  .anon-tab.sel{background:rgba(168,85,247,.28);border-color:rgba(168,85,247,.95);
+    box-shadow:0 0 14px rgba(168,85,247,.35)}
+  .anon-tab:active{transform:scale(.96)}
+  .anon-tab-count{font-size:11.5px;font-weight:900;color:#e9d5ff;
+    background:rgba(168,85,247,.35);border-radius:99px;padding:1px 8px}
+  .anon-date-sep{display:flex;justify-content:center;margin:14px 0 10px}
+  .anon-date-sep span{font-size:12px;font-weight:900;color:#e9d5ff;
+    background:rgba(88,28,135,.55);border:1px solid rgba(168,85,247,.45);
+    border-radius:99px;padding:4px 14px;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+  .anon-fwd{font-size:12px;font-weight:800;color:#c4b5fd;margin-bottom:3px}
   .anon-section-count{font-size:12px;font-weight:900;color:#e9d5ff;
     border:1px solid rgba(168,85,247,.8);background:rgba(168,85,247,.22);
     border-radius:999px;padding:1px 9px}
@@ -2182,7 +2198,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=66", { // Edit 66 cache-buster
+    return fetch("api.php?v=67", { // Edit 66 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -2641,7 +2657,13 @@
     av.textContent = letter;
     if (photoUrl) {
       var im = new Image();
-      im.onload = function(){ av.textContent = ""; av.style.backgroundImage = 'url("' + photoUrl + '")'; };
+      var tries67 = 0;
+      im.onload = function(){ av.textContent = ""; av.style.backgroundImage = 'url("' + im.src + '")'; };
+      im.onerror = function(){
+        if (++tries67 <= 4) setTimeout(function(){
+          im.src = photoUrl + (photoUrl.indexOf("?") >= 0 ? "&" : "?") + "r=" + tries67;
+        }, 2500);
+      };
       im.src = photoUrl;
     }
     return av;
@@ -3567,7 +3589,17 @@
       im.className = "anon-ava-img";
       im.alt = name || "";
       im.loading = "lazy";
-      im.onerror = function(){ im.remove(); };
+      // Edit 67: self thumbs download in background — retry
+      // a few times instead of giving up on first 404.
+      var tries67 = 0;
+      im.onerror = function(){
+        if (++tries67 <= 4) {
+          setTimeout(function(){
+            im.src = src + (src.indexOf("?") >= 0 ? "&" : "?")
+              + "r=" + tries67;
+          }, 2500);
+        } else im.remove();
+      };
       im.src = src;
       av.appendChild(im);
     }
@@ -3763,35 +3795,38 @@
             renderAnonDialogs(body, account); });
           return;
         }
+        // Edit 67 — پیوی/بات/گروه as tabs with counts (was
+        // one long scroll list, «سه ساعت باید اسکرول کنی»).
         var sections = [
           ["pv", "پیوی‌ها", (data && data.pv) || []],
           ["bots", "بات‌ها", (data && data.bots) || []],
           ["groups", "گروه‌ها", (data && data.groups) || []]
         ];
-        sections.forEach(function(sec){
-          var head = document.createElement("div");
-          head.className = "anon-section-head";
-          head.setAttribute("data-anon-section", sec[0]);
-          var ht = document.createElement("span");
-          ht.textContent = sec[1];
-          var cnt = document.createElement("span");
-          cnt.className = "anon-section-count";
-          cnt.textContent = faNum(sec[2].length);
-          head.appendChild(ht);
-          head.appendChild(cnt);
-          body.appendChild(head);
+        var tabs = document.createElement("div");
+        tabs.className = "anon-tabs";
+        tabs.id = "anonDialogTabs";
+        body.appendChild(tabs);
+        var listHost = document.createElement("div");
+        listHost.id = "anonDialogList";
+        body.appendChild(listHost);
+        function renderTab(sec){
+          tabs.querySelectorAll(".anon-tab").forEach(function(c){
+            c.classList.toggle("sel",
+              c.getAttribute("data-anon-tab") === sec[0]);
+          });
+          listHost.innerHTML = "";
           if (!sec[2].length) {
             var e = document.createElement("div");
             e.className = "list-empty";
             e.textContent = "موردی نیست.";
-            body.appendChild(e);
+            listHost.appendChild(e);
             return;
           }
           sec[2].forEach(function(g){
             var r = document.createElement("div");
             r.className = "list-row anon-group-row";
             r.setAttribute("data-anon-dialog-id", String(g.id));
-            r.appendChild(avatarEl(g.title || "?", null));
+            r.appendChild(avatarEl(g.title || "?", g.photo || null));
             var main = document.createElement("div");
             main.className = "lr-main";
             var nm = document.createElement("div");
@@ -3816,9 +3851,26 @@
               haptic("light");
               openAnonGroup(body, g, account);
             });
-            body.appendChild(r);
+            listHost.appendChild(r);
           });
+        }
+        sections.forEach(function(sec){
+          var tab = document.createElement("button");
+          tab.className = "anon-tab";
+          tab.setAttribute("data-anon-tab", sec[0]);
+          var tl = document.createElement("span");
+          tl.textContent = sec[1];
+          var tc = document.createElement("span");
+          tc.className = "anon-tab-count";
+          tc.textContent = faNum(sec[2].length);
+          tab.appendChild(tl); tab.appendChild(tc);
+          tab.addEventListener("click", function(){
+            haptic("light");
+            renderTab(sec);
+          });
+          tabs.appendChild(tab);
         });
+        renderTab(sections[0]);
       });
   }
   function anonError(host, msg, retryFn){
@@ -3916,8 +3968,8 @@
     var head = document.createElement("div");
     head.className = "anon-chat-head";
     head.appendChild(avatarEl(group.title || "?",
-      isSelf ? null
-        : group.photo || ("photo.php?chat=" + group.id)));
+      group.photo || (isSelf ? null
+        : "photo.php?chat=" + group.id)));
     var ht = document.createElement("div");
     var hn = document.createElement("div");
     hn.className = "anon-chat-title";
@@ -4413,11 +4465,58 @@
         location: "📍 لوکیشن", dice: "🎲 تاس"
       }[m.media_kind] || "📎 مدیا";
     }
+    // Edit 67 — clean Jalali date separators (امروز/دیروز/
+    // «پنجشنبه ۲۷ آذر») rebuilt over the loaded rows.
+    function anonDayKey(tm){
+      var d = new Date((Number(tm) || 0) * 1000);
+      return d.getFullYear() + "-" + d.getMonth() + "-"
+        + d.getDate();
+    }
+    function anonDayLabel(tm){
+      var d = new Date((Number(tm) || 0) * 1000);
+      var now = new Date();
+      var yday = new Date(now.getFullYear(), now.getMonth(),
+        now.getDate() - 1);
+      if (anonDayKey(tm) === anonDayKey(now.getTime() / 1000)) {
+        return "امروز";
+      }
+      if (anonDayKey(tm) === anonDayKey(yday.getTime() / 1000)) {
+        return "دیروز";
+      }
+      try {
+        return new Intl.DateTimeFormat("fa-IR-u-ca-persian",
+          {weekday: "long", day: "numeric", month: "long",
+           year: d.getFullYear() !== now.getFullYear()
+             ? "numeric" : undefined}).format(d);
+      } catch (e) {
+        return d.toLocaleDateString("fa-IR");
+      }
+    }
+    function syncDateSeps(){
+      msgs.querySelectorAll(".anon-date-sep").forEach(
+        function(el){ el.remove(); });
+      var lastDay = "";
+      msgs.querySelectorAll(".anon-msg-row").forEach(
+        function(r){
+          var tm = Number(r.getAttribute("data-anon-time") || 0);
+          if (!tm) return;
+          var day = anonDayKey(tm);
+          if (day === lastDay) return;
+          lastDay = day;
+          var sep = document.createElement("div");
+          sep.className = "anon-date-sep";
+          var lbl = document.createElement("span");
+          lbl.textContent = anonDayLabel(tm);
+          sep.appendChild(lbl);
+          msgs.insertBefore(sep, r);
+        });
+    }
     function buildMessageRow(m, isNew){
       var row = document.createElement("div");
       row.className = "anon-msg-row" + (m.out ? " out" : "") +
         (isNew ? " anon-new" : "");
       if (m.id != null) row.setAttribute("data-anon-msg-id", String(m.id));
+      row.setAttribute("data-anon-time", String(m.time || 0));
       row.setAttribute("data-anon-search",
         ((m.sender_name || "") + " " + (m.sender_username || "")
           + " " + (m.text || "") + " " + (m.sticker_emoji || "")
@@ -4450,6 +4549,14 @@
         nameRow.appendChild(roleEl);
       }
       bubble.appendChild(nameRow);
+      // Edit 67 — forwarded label above the message.
+      if (m.is_forwarded || m.forward_from_name) {
+        var fwdEl = document.createElement("div");
+        fwdEl.className = "anon-fwd";
+        fwdEl.textContent = "↪ فوروارد شده از "
+          + (m.forward_from_name || "کاربر ناشناس");
+        bubble.appendChild(fwdEl);
+      }
       if (m.reply_to_id) {
         var q = document.createElement("div");
         q.className = "anon-reply-quote";
@@ -4576,6 +4683,7 @@
       var firstRow = msgs.querySelector(".anon-msg-row");
       if (firstRow) msgs.insertBefore(frag, firstRow);
       else msgs.appendChild(frag);
+      syncDateSeps();
       msgs.scrollTop = prevTop + (msgs.scrollHeight - prevH);
       applyAnonSearch();
     }
@@ -4589,6 +4697,8 @@
         r.style.display = hit ? "" : "none";
         if (hit) shown++;
       });
+      msgs.querySelectorAll(".anon-date-sep").forEach(
+        function(el){ el.style.display = q ? "none" : ""; });
       searchCount.textContent = q
         ? faNum(shown) + " نتیجه" : "";
     }
@@ -4640,6 +4750,7 @@
           list.slice().sort(function(x, y){
             return Number(x.id || 0) - Number(y.id || 0);
           }).forEach(function(m){ appendMessage(m, isPoll); });
+          syncDateSeps();
           if (isPoll && !stick && freshCount > 0) {
             state.unread += freshCount;
           }

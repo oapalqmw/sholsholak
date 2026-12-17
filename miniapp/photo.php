@@ -114,6 +114,45 @@ if (isset($_GET["anon_media"]) || isset($_GET["anon_sticker"])) {
     photoServeFileId($fid61, 3600);
 }
 
+// Edit 67 — self-account anon thumbs downloaded by that
+// account's self process into anon_cache_<owner>/ next to
+// the DB (its PVs/bots/groups are invisible to the main
+// bot, so ?user=/?chat= cannot serve them). Only files
+// inside that cache dir, ids strictly numeric.
+if (isset($_GET["anon_self_photo"])
+    || isset($_GET["anon_self_media"])) {
+    $isMedia67 = isset($_GET["anon_self_media"]);
+    $parts67 = explode(":", (string)($isMedia67
+        ? $_GET["anon_self_media"]
+        : $_GET["anon_self_photo"]));
+    $owner67 = (int)($parts67[0] ?? 0);
+    if ($owner67 <= 0 || count($parts67) !== ($isMedia67 ? 3 : 2)) {
+        photoFail();
+    }
+    $dbDir67 = dirname(getenv("DB_PATH")
+        ?: __DIR__ . "/../attack.db");
+    $file67 = $dbDir67 . "/anon_cache_" . $owner67 . "/"
+        . ($isMedia67
+            ? "m_" . (int)$parts67[1] . "_" . (int)$parts67[2]
+                . ".jpg"
+            : "p_" . (int)$parts67[1] . ".jpg");
+    if (!is_file($file67) || filesize($file67) <= 0) {
+        photoFail();
+    }
+    $data67 = file_get_contents($file67);
+    if ($data67 === false || $data67 === "") photoFail();
+    $mime67 = "image/jpeg";
+    if (substr($data67, 0, 4) === "RIFF") $mime67 = "image/webp";
+    elseif (substr($data67, 0, 4) === "\x89PNG") {
+        $mime67 = "image/png";
+    }
+    header("Content-Type: " . $mime67);
+    header("Cache-Control: public, max-age=3600");
+    header("Content-Length: " . strlen($data67));
+    echo $data67;
+    exit;
+}
+
 if (isset($_GET["chat"])) {
     // Group photo: only for groups the bot knows (known_chats).
     $chatId = (int)$_GET["chat"];
