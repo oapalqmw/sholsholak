@@ -1,4 +1,8 @@
 #!/bin/sh
+# Edit 62: return freed heap to the OS (OOM 137 loop) and cap PHP.
+export MALLOC_TRIM_THRESHOLD_=65536
+export MALLOC_ARENA_MAX=2
+export PYTHONMALLOC=malloc
 # Sholsholak start: PHP webhook bot + Telethon self attacker (Edit 27).
 # Railway gives the port in $PORT; default 8080 for local runs.
 for f in *.php; do php -l "$f" > /dev/null || exit 1; done
@@ -18,4 +22,4 @@ php setup_database.php
 # (self_helper rows) and answers the panel inline queries +
 # callbacks — same restart loop as the self-bot, no public port.
 (while true; do python3 selfbot/helper.py; echo "helper exited ($?), restarting in 10s"; sleep 10; done) &
-exec php -d opcache.enable_cli=1 -S 0.0.0.0:${PORT:-8080} router.php
+exec php -d memory_limit=160M -d opcache.enable_cli=1 -S 0.0.0.0:${PORT:-8080} router.php

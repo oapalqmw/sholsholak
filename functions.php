@@ -49,8 +49,8 @@ function botWithToken($token, $method, $data = [])
             return ["ok" => false, "result" => null];
         }
     }
-
     $result = json_decode($response, true);
+    if (is_array($result)) anonRecordBotSend($method, $result, $token);
     return is_array($result) ? $result : ["ok" => false, "result" => null];
 }
 
@@ -1956,6 +1956,7 @@ function botSendDocument($chatId, $filePath, $filename, $caption = "", $mime = "
     curl_close($ch);
     $decoded = json_decode($raw ?: "", true);
     if (is_array($decoded)) {
+        anonRecordBotSend("sendDocument", $decoded, TOKEN);
         return $decoded;
     }
     return ["ok" => false, "error_code" => $code, "description" => "no response from Telegram"];
@@ -4986,7 +4987,9 @@ function anonChatRevoke($target)
 // into anon_group_messages (index.php, before the fast-path
 // gate) and anon_groups is the registry of groups the main bot
 // is in (my_chat_member + group messages + known_chats seed).
-// History = last ~150 CAPTURED messages. Capture only sees
+// History = ALL captured messages, paginated (Edit 62;
+// 150/page, before_id walks older, no total cap or prune).
+// Capture only sees
 // everything when the bot is a group ADMIN (privacy mode off
 // for admins); a plain member bot only receives commands,
 // replies to it and mentions — the UI empty-state says so.
@@ -5021,10 +5024,18 @@ function ensureEdit56Tables()
         $db->exec("CREATE TABLE IF NOT EXISTS anon_sticker_add_state(user_id INTEGER PRIMARY KEY, started_at INTEGER DEFAULT 0, added_count INTEGER DEFAULT 0, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0)");
         $db->exec("CREATE TABLE IF NOT EXISTS anon_member_roles(chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, status TEXT DEFAULT '', custom_title TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, user_id))");
         $db->exec("CREATE TABLE IF NOT EXISTS anon_role_checks(chat_id INTEGER PRIMARY KEY, checked_at INTEGER DEFAULT 0)");
+        // Edit 62 — bot-sender flag + sticker type/emoji, so
+        // bot messages label as 🤖 ربات and animated/video
+        // stickers without a thumbnail label instead of
+        // rendering blank (their .tgs/.webm is not an image).
         foreach (["media_file_id TEXT DEFAULT ''",
                   "entities_json TEXT DEFAULT ''",
                   "thumb_file_id TEXT DEFAULT ''",
-                  "media_expires_at INTEGER DEFAULT 0"] as $col57) {
+                  "media_expires_at INTEGER DEFAULT 0",
+                  "sender_is_bot INTEGER DEFAULT 0",
+                  "sticker_emoji TEXT DEFAULT ''",
+                  "sticker_animated INTEGER DEFAULT 0",
+                  "sticker_video INTEGER DEFAULT 0"] as $col57) {
             $name57 = strtok($col57, " ");
             if (!in_array($name57, $cols57, true)) {
                 $db->exec("ALTER TABLE anon_group_messages ADD COLUMN " . $col57);
@@ -5261,7 +5272,10 @@ function botSendMediaFile($method, $field, $chatId, $filePath,
     $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
     $decoded = json_decode($raw ?: "", true);
-    if (is_array($decoded)) return $decoded;
+    if (is_array($decoded)) {
+        anonRecordBotSend($method, $decoded, TOKEN);
+        return $decoded;
+    }
     return ["ok" => false, "error_code" => $code,
         "description" => "no response from Telegram"];
 }
@@ -5352,7 +5366,22 @@ function anonMediaUrl($chatId, $messageId, $row)
     $exp = (int)($row["media_expires_at"] ?? 0);
     if ($exp > 0 && $exp < time()) return null;
     $fid = (string)($row["thumb_file_id"] ?? "");
-    if ($fid === "") $fid = (string)($row["media_file_id"] ?? "");
+    if ($fid === "") {
+        // Edit 62: an animated (.tgs) / video (.webm) sticker
+        // with NO thumbnail must NOT fall back to its own
+        // file_id — photo.php would serve non-image bytes and
+        // the UI showed a blank box. null -> labelled
+        // placeholder. Static stickers store thumb=file_id at
+        // capture; pre-Edit-62 rows (flags unknown=0) keep the
+        // media fallback and the UI swaps to the label if the
+        // image fails to load.
+        if ($kind === "sticker"
+            && (!empty($row["sticker_animated"])
+                || !empty($row["sticker_video"]))) {
+            return null;
+        }
+        $fid = (string)($row["media_file_id"] ?? "");
+    }
     if ($fid === "") return null;
     return "photo.php?anon_media=" . (int)$chatId . ":" . (int)$messageId;
 }
@@ -5590,7 +5619,8 @@ function anonRegisterGroup($chat, $status = null)
 // Capture one group message (webhook message / edited_message).
 // Service messages (join/leave/pin notices with no text/media)
 // are skipped. INSERT OR REPLACE keeps edits fresh.
-function anonCaptureMessage($msg)
+function anonCaptureMessage($msg, $fallbackSenderId = 0,
+    $fallbackSenderName = "")
 {
     global $db;
     if (!is_array($msg) || !is_array($msg["chat"] ?? null)) return;
@@ -5616,6 +5646,24 @@ function anonCaptureMessage($msg)
         $senderName = (string)($msg["sender_chat"]["title"] ?? "");
         $senderUsername = (string)($msg["sender_chat"]["username"] ?? "");
     }
+    // Edit 62 — bot senders are captured like everyone else
+    // (there is deliberately NO is_bot filter here); the flag
+    // only drives the 🤖 ربات label. Own-bot sends recorded
+    // at send time may lack `from` in odd result shapes, so
+    // the recorder passes the sending bot's id as fallback.
+    $senderIsBot = !empty($from["is_bot"]) ? 1 : 0;
+    if ($senderId === 0 && (int)$fallbackSenderId > 0) {
+        $senderId = (int)$fallbackSenderId;
+        $senderIsBot = 1;
+        if ($senderName === "") {
+            $senderName = (string)$fallbackSenderName;
+        }
+    }
+    $sticker62 = ($kind === "sticker"
+        && is_array($msg["sticker"] ?? null)) ? $msg["sticker"] : [];
+    $stickerEmoji62 = (string)($sticker62["emoji"] ?? "");
+    $stickerAnimated62 = !empty($sticker62["is_animated"]) ? 1 : 0;
+    $stickerVideo62 = !empty($sticker62["is_video"]) ? 1 : 0;
     // Edit 57: the sender must be in known_users or photo.php
     // refuses their profile photo (its allowlist) and the
     // avatar falls back to a letter. index.php already
@@ -5636,20 +5684,21 @@ function anonCaptureMessage($msg)
         $entities57 = $media57["entities"] ?? [];
     }
     try {
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at, sender_is_bot, sticker_emoji, sticker_animated, sticker_video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             ->execute([$chatId, $msgId, $senderId, $senderName,
                 $senderUsername, $text,
                 (int)($msg["reply_to_message"]["message_id"] ?? 0),
                 $kind, (int)($msg["date"] ?? time()), $fileId57,
                 $entities57 ? json_encode($entities57,
-                    JSON_UNESCAPED_UNICODE) : "", $thumb61, $expires61]);
+                    JSON_UNESCAPED_UNICODE) : "", $thumb61, $expires61,
+                $senderIsBot, $stickerEmoji62,
+                $stickerAnimated62, $stickerVideo62]);
         if ($msgId % 50 === 0) anonMediaCleanup();
-        // Keep the newest ~1000 captured messages per group;
-        // pruned occasionally, never on every message.
-        if ($msgId % 200 === 0) {
-            $db->prepare("DELETE FROM anon_group_messages WHERE chat_id = ? AND message_id NOT IN (SELECT message_id FROM anon_group_messages WHERE chat_id = ? ORDER BY message_id DESC LIMIT 1000)")
-                ->execute([$chatId, $chatId]);
-        }
+        // Edit 62: NO per-group count prune anymore (the old
+        // newest-1000 cap deleted older history Ali wants to
+        // scroll back through — چت ناشناس shows ALL captured
+        // messages, paginated). Rows are text + file_ids only;
+        // photo/sticker file_ids still expire via the TTL.
     } catch (Exception $e) {
     }
 }
@@ -5673,13 +5722,87 @@ function anonCaptureBotMessage($chatId, $msgId, $text, $mediaKind = "",
         ? "اتکر اصلی" : (string)$senderName;
     try {
         $isMedia61 = ($mediaKind === "photo" || $mediaKind === "sticker");
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at) VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, '', ?, ?)")
+        // Edit 62: INSERT OR IGNORE, never REPLACE — the
+        // send-time recorder (anonRecordBotSend) usually lands
+        // FIRST with the full Telegram message (real bot
+        // name/username, reply target, sticker thumbnail +
+        // emoji/type); this poorer job-side row must not
+        // overwrite it. It still fills the gap when the
+        // recorder could not run. A sticker's own file_id is
+        // NOT stored as its thumb here (animated/video bytes
+        // are not an image — that was the blank-sticker bug);
+        // without the recorder row the UI shows the label.
+        $db->prepare("INSERT OR IGNORE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at, sender_is_bot) VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, '', ?, ?, 1)")
             ->execute([$chatId, $msgId, $sid, $sname, (string)$text,
                 (string)$mediaKind, time(), (string)$mediaFileId,
-                $isMedia61 ? (string)$mediaFileId : "",
+                $mediaKind === "photo" ? (string)$mediaFileId : "",
                 $isMedia61 ? time() + ANON_MEDIA_TTL : 0]);
     } catch (Exception $e) {
     }
+}
+// Edit 62 — record OUR OWN bots' group sends at send time.
+// Why bot messages were missing from چت ناشناس: capture had
+// no is_bot filter, but Telegram never delivers other bots'
+// messages (nor our own bots' sends) to the main bot's
+// webhook, so only the paths that explicitly called
+// anonCaptureBotMessage (anon send + spam/repeat jobs) ever
+// appeared — enemy auto-replies, command answers, panel /
+// notice messages and every other main/relay send were
+// invisible. botWithToken()/botSendDocument()/
+// botSendMediaFile() now hand every successful send result
+// here; the result IS the full Telegram message, so it goes
+// through the same capture as a webhook message (real bot
+// name, 🤖 flag, sticker thumb/emoji/type, reply target).
+// Honest limit: EXTERNAL bots' messages still cannot be
+// seen at all (Bot API), and sends from before this edit
+// are not retroactive.
+function anonRecordBotSend($method, $res, $token = null)
+{
+    global $db;
+    static $busy62 = false;
+    if ($busy62 || !$db || !is_array($res) || empty($res["ok"])) return;
+    static $methods62 = null;
+    if ($methods62 === null) {
+        $methods62 = array_flip([
+            "sendMessage", "sendPhoto", "sendSticker",
+            "sendAnimation", "sendVideo", "sendDocument",
+            "sendVoice", "sendAudio", "sendVideoNote",
+            "sendDice", "sendPoll", "sendContact",
+            "sendLocation", "sendVenue", "sendMediaGroup",
+            "copyMessage", "forwardMessage",
+            "editMessageText", "editMessageCaption",
+            "editMessageMedia",
+        ]);
+    }
+    if (!isset($methods62[(string)$method])) return;
+    $result = $res["result"] ?? null;
+    if (!is_array($result)) return;
+    // sendMediaGroup returns a LIST of messages.
+    $msgs62 = isset($result["message_id"]) ? [$result] : $result;
+    // The sending bot's id is the token's numeric prefix;
+    // only the id is read, the token itself is never stored
+    // or logged. Fallback for result shapes without `from`.
+    $botId62 = 0;
+    if (is_string($token) && preg_match('/^(\d+):/', $token, $m62)) {
+        $botId62 = (int)$m62[1];
+    }
+    $busy62 = true;
+    try {
+        foreach ($msgs62 as $msg62) {
+            if (!is_array($msg62)
+                || empty($msg62["message_id"])
+                || !is_array($msg62["chat"] ?? null)) continue;
+            $type62 = (string)($msg62["chat"]["type"] ?? "");
+            if ($type62 !== "group" && $type62 !== "supergroup") {
+                continue;
+            }
+            anonCaptureMessage($msg62, $botId62,
+                $botId62 === (int)BOT_ID ? "اتکر اصلی" : "ربات");
+        }
+    } catch (Throwable $e) {
+        // Recording must never break the actual send path.
+    }
+    $busy62 = false;
 }
 // Whole-update capture, called from index.php BEFORE the
 // fast-path/permission gates so ordinary group chatter (the
@@ -5830,11 +5953,20 @@ function anonGroupsList()
     }
     return $out;
 }
-function anonHistory($chatId, $afterId, $query = "")
+function anonHistory($chatId, $afterId, $query = "",
+    $beforeId = 0, $limit = 0)
 {
     global $db;
     $chatId = (int)$chatId;
     $afterId = (int)$afterId;
+    $beforeId = (int)$beforeId;
+    // Edit 62: page size only — there is NO total cap. The
+    // mini app loads the latest page, then older pages via
+    // before_id as Ali scrolls up, until has_more_older is
+    // false: ALL captured messages are reachable.
+    $limit = (int)$limit;
+    if ($limit <= 0) $limit = 150;
+    if ($limit > 500) $limit = 500;
     $row = anonGroupRow($chatId);
     if (!$row) {
         return ["ok" => false,
@@ -5849,22 +5981,52 @@ function anonHistory($chatId, $afterId, $query = "")
     anonMediaCleanup();
     anonRefreshMemberRoles($chatId);
     $rows = [];
+    $hasMoreOlder62 = false;
+    $hasMoreAfter62 = false;
+    $total62 = 0;
     try {
         $query = trim((string)$query);
+        $like = null;
+        $where62 = "chat_id = ?";
+        $args62 = [$chatId];
         if ($query !== "") {
             // Edit 61 — search inside چت ناشناس (text or sender).
             $like = "%" . str_replace(["\\", "%", "_"],
                 ["\\\\", "\\%", "\\_"], $query) . "%";
-            $stmt = $db->prepare("SELECT * FROM (SELECT * FROM anon_group_messages WHERE chat_id = ? AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\' OR sender_username LIKE ? ESCAPE '\\') ORDER BY message_id DESC LIMIT 150) ORDER BY message_id ASC");
-            $stmt->execute([$chatId, $like, $like, $like]);
-        } elseif ($afterId > 0) {
-            $stmt = $db->prepare("SELECT * FROM anon_group_messages WHERE chat_id = ? AND message_id > ? ORDER BY message_id ASC LIMIT 150");
-            $stmt->execute([$chatId, $afterId]);
-        } else {
-            $stmt = $db->prepare("SELECT * FROM (SELECT * FROM anon_group_messages WHERE chat_id = ? ORDER BY message_id DESC LIMIT 150) ORDER BY message_id ASC");
-            $stmt->execute([$chatId]);
+            $where62 .= " AND (text LIKE ? ESCAPE '\\'"
+                . " OR sender_name LIKE ? ESCAPE '\\'"
+                . " OR sender_username LIKE ? ESCAPE '\\')";
+            $args62 = array_merge($args62, [$like, $like, $like]);
         }
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $stmt = $db->prepare("SELECT COUNT(*) FROM anon_group_messages WHERE " . $where62);
+        $stmt->execute($args62);
+        $total62 = (int)($stmt->fetchColumn() ?: 0);
+        // Fetch limit+1 to know whether another page exists.
+        $fetch62 = $limit + 1;
+        if ($afterId > 0 && $beforeId <= 0) {
+            $stmt = $db->prepare("SELECT * FROM anon_group_messages WHERE " . $where62 . " AND message_id > ? ORDER BY message_id ASC LIMIT " . $fetch62);
+            $stmt->execute(array_merge($args62, [$afterId]));
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            if (count($rows) > $limit) {
+                $hasMoreAfter62 = true;
+                $rows = array_slice($rows, 0, $limit);
+            }
+        } else {
+            // Latest page, or the page older than before_id.
+            $sql62 = "SELECT * FROM anon_group_messages WHERE "
+                . $where62;
+            if ($beforeId > 0) $sql62 .= " AND message_id < ?";
+            $sql62 .= " ORDER BY message_id DESC LIMIT " . $fetch62;
+            $stmt = $db->prepare($sql62);
+            $stmt->execute($beforeId > 0
+                ? array_merge($args62, [$beforeId]) : $args62);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            if (count($rows) > $limit) {
+                $hasMoreOlder62 = true;
+                $rows = array_slice($rows, 0, $limit);
+            }
+            $rows = array_reverse($rows);
+        }
     } catch (Exception $e) {
     }
     $messages = [];
@@ -5887,6 +6049,16 @@ function anonHistory($chatId, $afterId, $query = "")
             // Edit 61 — small photo/sticker thumbnail (proxy URL,
             // null after the few-hours TTL) + مالک/مدیر label.
             "media_url" => anonMediaUrl($chatId, $mid, $r),
+            // Edit 62 — 🤖 ربات label + sticker type/emoji so
+            // every sticker renders (thumb or labelled
+            // placeholder, never blank). Attacker rows from
+            // before the flag existed still count as bots.
+            "sender_is_bot" => !empty($r["sender_is_bot"])
+                || in_array((int)$r["sender_id"],
+                    $attackerIds57, true),
+            "sticker_emoji" => (string)($r["sticker_emoji"] ?? ""),
+            "sticker_animated" => !empty($r["sticker_animated"]),
+            "sticker_video" => !empty($r["sticker_video"]),
             "sender_role" => $roleMap61[(int)$r["sender_id"]]["role"] ?? "",
             "sender_role_label" => $roleMap61[(int)$r["sender_id"]]["label"] ?? "",
             "reply_to_id" => (int)($r["reply_to_message_id"] ?? 0),
@@ -5897,6 +6069,10 @@ function anonHistory($chatId, $afterId, $query = "")
         ];
     }
     $data = ["messages" => $messages, "last_id" => $lastId,
+        "first_id" => $messages ? (int)$messages[0]["id"] : 0,
+        "has_more_older" => $hasMoreOlder62,
+        "has_more_after" => $hasMoreAfter62,
+        "total" => $total62,
         "group_id" => $chatId,
         // Edit 57: a long operation running in this group —
         // the mini app shows its لغو عملیات button from this.
@@ -6321,16 +6497,28 @@ function anonSendSingle($chatId, $mode, $text, $replyTo, $payload, $requesterId 
         null, null,
         ($sentMedia && ($sentMedia["kind"] ?? "") === "media")
             ? (string)$sentMedia["file_id"] : "");
+    $sentMsg62 = is_array($res["result"] ?? null)
+        ? $res["result"] : [];
+    $sentSticker62 = is_array($sentMsg62["sticker"] ?? null)
+        ? $sentMsg62["sticker"] : [];
     return ["ok" => true, "text" => "ارسال شد", "data" => [
         "ok" => true, "mode" => $mode,
         "message" => [
             "id" => $mid, "sender_id" => (int)BOT_ID,
             "sender_name" => "اتکر اصلی", "sender_username" => "",
             "sender_photo" => anonSenderPhotoUrl((int)BOT_ID),
+            "sender_is_bot" => true,
             "text" => $text, "media_kind" => $mediaKind,
-            "media_url" => ($mediaKind === "photo"
+            // Edit 62: only when a displayable thumbnail was
+            // captured — an animated/video sticker without
+            // one gets the labelled placeholder, not a blank.
+            "media_url" => (($mediaKind === "photo"
                 || $mediaKind === "sticker")
+                && anonMediaThumbFileId($sentMsg62, $mediaKind) !== "")
                 ? "photo.php?anon_media=" . $chatId . ":" . $mid : null,
+            "sticker_emoji" => (string)($sentSticker62["emoji"] ?? ""),
+            "sticker_animated" => !empty($sentSticker62["is_animated"]),
+            "sticker_video" => !empty($sentSticker62["is_video"]),
             "sender_role" => "", "sender_role_label" => "",
             "reply_to_id" => $replyTo, "time" => time(),
             "out" => true,
@@ -6357,7 +6545,9 @@ function anonExecute($action, $payload, $requesterId)
     } elseif ($action === "anon_history") {
         $r = anonHistory((int)($payload["group_id"] ?? 0),
             (int)($payload["after_id"] ?? 0),
-            (string)($payload["q"] ?? ""));
+            (string)($payload["q"] ?? ""),
+            (int)($payload["before_id"] ?? 0),
+            (int)($payload["limit"] ?? 0));
         if (!empty($r["ok"])) $r["text"] = "";
     } elseif ($action === "anon_stickers_list") {
         $r = ["ok" => true, "text" => "",

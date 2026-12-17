@@ -1,7 +1,7 @@
 <?php
 /*
 ====================
-TEROR — تنظیمات ریلوی / Railway account migration (Edit 61, part D)
+TEROR — تنظیمات ریلوی / Railway account migration (Edit 61 D + Edit 62 B)
 ====================
 
 What this is
@@ -52,6 +52,19 @@ Safety contract
   progress (Persian labels via rm_status_view) instead of blocking
   on a multi-minute deploy. The deploy step reports "waiting" while
   Railway builds and is re-checked by the next rm_advance().
+- Edit 62 driver: NOTHING ran the steps before (api.php answered a
+  hard-coded «در حال آماده‌سازی» forever — the stuck-preparing bug).
+  rm_tick($pdo,$cfg) is the driver: the mini-app status poll calls
+  it, it takes a non-blocking flock (concurrent polls just read),
+  persists a 'running' marker BEFORE each step (crash mid-step is
+  detected as stale-running and reset for an idempotent retry),
+  advances steps within a time budget, throttles deploy/health
+  re-polls via next_poll_at, and fails deploy/health honestly
+  after their timeouts instead of waiting forever. Time spent
+  with the mini-app closed does not count against the timeouts:
+  a stale gap shifts the waiting clocks forward on resume.
+  A cron_loop hook could call rm_tick too, but poll-driving is
+  enough and needs no other file changed.
 
 Honest limits (v1) — read before promising the user anything
 -------------------------------------------------------------
@@ -194,7 +207,7 @@ function rm_new_state($oldDomain = '')
 {
     $steps = [];
     foreach (rm_steps() as $s) {
-        $steps[$s] = ['state' => 'pending', 'at' => null, 'detail' => null];
+        $steps[$s] = rm_blank_step();
     }
     return [
         'version' => 1,
@@ -219,18 +232,43 @@ function rm_new_state($oldDomain = '')
         'history' => [],                 // capped audit trail, scrubbed
         'created_at' => time(),
         'updated_at' => time(),
+        // Edit 62: driver/timeout/account bookkeeping (no secrets).
+        'started_at' => null,
+        'switched_at' => null,
+        'rolled_back_at' => null,
+        'next_poll_at' => null,
+        'auto_switch' => false,          // انتقال: switch once healthy
+        'db_migrated' => false,          // user ack: DB/sessions moved
+        'account_name' => null,          // NEW account (me query, if any)
+        'account_email' => null,
+        'current_account' => null,       // snapshot of CURRENT account
+        'new_account' => null,           // snapshot of NEW account
+        'last_stale_at' => null,
     ];
+}
+
+function rm_blank_step()
+{
+    return ['state' => 'pending', 'at' => null, 'detail' => null,
+            'attempts' => 0, 'started_at' => null, 'waiting_since' => null];
 }
 
 function rm_clean_domain($d)
 {
     $d = trim((string)$d);
     $d = preg_replace('#^https?://#i', '', $d);
-    return rtrim(explode('/', $d)[0], '.');
+    $d = explode('/', $d)[0];
+    $d = preg_replace('/:\\d+$/', '', $d);   // strip :port (local hosts)
+    return rtrim($d, '.');
 }
 
 function rm_state_to_json($state)
 {
+    foreach (array_keys((array)$state) as $k) {
+        if ($k !== '' && $k[0] === '_') {
+            unset($state[$k]);
+        }
+    }
     return json_encode($state, JSON_UNESCAPED_UNICODE);
 }
 
@@ -249,7 +287,14 @@ function rm_state_from_json($json)
     }
     foreach (rm_steps() as $step) {
         if (!isset($s['steps'][$step]) || !is_array($s['steps'][$step])) {
-            $s['steps'][$step] = ['state' => 'pending', 'at' => null, 'detail' => null];
+            $s['steps'][$step] = rm_blank_step();
+        } else {
+            $s['steps'][$step] += rm_blank_step();
+        }
+    }
+    foreach (array_keys($s) as $k) {
+        if ($k !== '' && $k[0] === '_') {
+            unset($s[$k]);   // transient tick info never persists
         }
     }
     return $s;
@@ -286,9 +331,186 @@ function rm_db_load($pdo)
     return $row ? rm_state_from_json($row['state_json']) : null;
 }
 
-/* UI view: ordered steps with Persian labels + overall percent. */
-function rm_status_view($state)
+/* Honest limits/warnings for the UI — always shown, never hidden
+ * behind a success message. */
+function rm_warnings($state)
 {
+    $w = [
+        ['id' => 'github_access',
+         'message' => 'اکانت جدید ریلوی باید به ریپوی گیت‌هاب دسترسی داشته باشه؛ کلید API به‌تنهایی این دسترسی رو نمی‌ده.'],
+        ['id' => 'trial_limits',
+         'message' => 'روی تریال/فری سقف دیسک ۵۰۰ مگ و اعتبار محدوده؛ انتقال این سقف‌ها رو بالا نمی‌بره.'],
+        ['id' => 'domain_change',
+         'message' => 'دامنه عوض می‌شه: لینک مینی‌اپ توی BotFather و لینک‌های دانلود قبلی باید به دامنه‌ی جدید برن.'],
+    ];
+    if (empty($state['db_migrated'])) {
+        $w[] = ['id' => 'db_not_migrated',
+            'message' => 'دیتابیس و سشن‌ها خودکار منتقل نمی‌شن؛ سرور جدید اول خالیه. قبل از تعویض نهایی بکاپ رو منتقل کن، وگرنه مشترک‌ها و سشن‌ها روی سرور جدید نیستن.'];
+    }
+    return $w;
+}
+
+function rm_phase_fa($state)
+{
+    switch ($state['status'] ?? 'idle') {
+        case 'in_progress': return 'در حال انتقال به سرور جدید';
+        case 'ready_to_switch': return 'سرور جدید آماده‌ست؛ هنوز روی سرور فعلی هستی';
+        case 'switched': return 'انتقال انجام شد؛ روی سرور جدید هستی';
+        case 'rolled_back': return 'روی سرور فعلی هستی (بازگشت انجام شده)';
+        case 'failed': return 'انتقال ناموفق بود؛ هنوز روی سرور فعلی هستی';
+        default: return 'هنوز انتقالی شروع نشده؛ روی سرور فعلی هستی';
+    }
+}
+
+function rm_current_step($state)
+{
+    foreach (rm_steps() as $step) {
+        if (($state['steps'][$step]['state'] ?? 'pending') !== 'done') {
+            return $step;
+        }
+    }
+    return null;
+}
+
+function rm_service_status($state)
+{
+    if (($state['active'] ?? 'old') === 'new') return 'active_on_new';
+    switch ($state['status'] ?? 'idle') {
+        case 'ready_to_switch': return 'healthy_waiting_switch';
+        case 'rolled_back': return 'healthy_rolled_back';
+        case 'failed': return 'failed_on_current';
+        case 'in_progress':
+            $cur = rm_current_step($state);
+            if ($cur === 'deploy') {
+                return 'deploying:' . strtolower((string)($state['deployment_status'] ?? 'queued'));
+            }
+            return 'provisioning:' . ($cur ?? 'unknown');
+        default: return 'on_current';
+    }
+}
+
+/* One account card for the UI. $snap = cached snapshot (may be
+ * null); volume usage is only ever LOCAL disk data attributed to
+ * the side this process is actually running on — the other side's
+ * usage is honestly null, its limit is the trial cap when known. */
+function rm_account_card($snap, $fallback, $volume)
+{
+    $snap = is_array($snap) ? $snap : [];
+    $plan = $snap['plan'] ?? ($fallback['plan'] ?? null);
+    $limit = $volume['limit_bytes'] ?? null;
+    if (is_array($plan) && !empty($plan['is_trialing'])) {
+        // Trial cap wins even if disk_total reports the host disk.
+        $limit = $limit === null ? 500 * 1024 * 1024
+            : min($limit, 500 * 1024 * 1024);
+    }
+    $used = $volume['used_bytes'] ?? null;
+    return [
+        'account_name' => $snap['account_name'] ?? ($fallback['account_name'] ?? null),
+        'email' => $snap['email'] ?? ($fallback['email'] ?? null),
+        'workspace_name' => $snap['workspace_name'] ?? ($fallback['workspace_name'] ?? null),
+        'workspace_id' => $snap['workspace_id'] ?? ($fallback['workspace_id'] ?? null),
+        'service_name' => $fallback['service_name'] ?? null,
+        'domain' => $fallback['domain'] ?? null,
+        'plan' => $plan,
+        'is_trialing' => is_array($plan) ? !empty($plan['is_trialing']) : null,
+        'trial_days_remaining' => is_array($plan) ? ($plan['trial_days_remaining'] ?? null) : null,
+        'credit_remaining' => is_array($plan) ? ($plan['credit_remaining'] ?? null) : null,
+        'credit_total' => is_array($plan) ? ($plan['credit_total'] ?? null) : null,
+        'current_usage' => is_array($plan) ? ($plan['current_usage'] ?? null) : null,
+        'volume' => [
+            'mount' => $volume['mount'] ?? '/data',
+            'used_bytes' => $used,
+            'free_bytes' => $volume['free_bytes'] ?? null,
+            'limit_bytes' => $limit,
+            'usage_percent' => ($used !== null && $limit)
+                ? round(100 * $used / $limit, 1) : null,
+            'source' => $volume['source'] ?? ($limit !== null ? 'trial_cap' : 'unknown'),
+        ],
+        'fetched_at' => $snap['fetched_at'] ?? null,
+        'error' => $snap['error'] ?? null,
+        'known' => !empty($snap['workspace_id']) || !empty($fallback['domain']),
+    ];
+}
+
+function rm_accounts_view($state, $cfg = [])
+{
+    $cfg = rm_cfg($cfg);
+    $local = is_array($cfg['local_volume'] ?? null) ? $cfg['local_volume'] : [];
+    $runningNew = !empty($cfg['running_on_new']);
+    $localVol = [
+        'mount' => $local['mount'] ?? $cfg['volume_mount'],
+        'used_bytes' => $local['used_bytes'] ?? null,
+        'free_bytes' => $local['free_bytes'] ?? null,
+        'limit_bytes' => $local['limit_bytes'] ?? ($cfg['volume_limit_bytes'] ?? null),
+        'source' => ($local['used_bytes'] ?? null) !== null ? 'local_disk' : 'unknown',
+    ];
+    $emptyVol = ['mount' => $cfg['volume_mount'], 'used_bytes' => null,
+                 'free_bytes' => null, 'limit_bytes' => null, 'source' => 'unknown'];
+    $current = rm_account_card($state['current_account'] ?? null, [
+        'domain' => $state['old_domain'] ?: null,
+        'service_name' => $cfg['service_name'],
+    ], $runningNew ? $emptyVol : $localVol);
+    $new = rm_account_card($state['new_account'] ?? null, [
+        'account_name' => $state['account_name'] ?? null,
+        'email' => $state['account_email'] ?? null,
+        'workspace_name' => $state['workspace_name'] ?? null,
+        'workspace_id' => $state['workspace_id'] ?? null,
+        'plan' => $state['plan'] ?? null,
+        'domain' => $state['domain'] ?? null,
+        'service_name' => $cfg['service_name'],
+    ], $runningNew ? $localVol : $emptyVol);
+    return ['current' => $current, 'new' => $new];
+}
+
+/* railway_server_info: written to selfbot_state so مشخصات (and the
+ * mini-app) can show the ACTIVE server's specs after a transfer.
+ * Contains no secrets. active_target: 'current' | 'new'. */
+function rm_server_info($state, $cfg = [])
+{
+    $cfg = rm_cfg($cfg);
+    $accounts = rm_accounts_view($state, $cfg);
+    $onNew = (($state['active'] ?? 'old') === 'new');
+    $active = $onNew ? $accounts['new'] : $accounts['current'];
+    return [
+        'version' => 1,
+        'active_target' => $onNew ? 'new' : 'current',
+        'account_name' => $active['account_name'],
+        'email' => $active['email'],
+        'workspace_name' => $active['workspace_name'],
+        'service' => $active['service_name'],
+        'service_name' => $active['service_name'],
+        'project_name' => $cfg['project_name'],
+        'domain' => $active['domain'],
+        'old_domain' => $state['old_domain'] ?: null,
+        'new_domain' => $state['domain'] ?? null,
+        'volume' => $active['volume'],
+        'volume_used_bytes' => $active['volume']['used_bytes'],
+        'volume_limit_bytes' => $active['volume']['limit_bytes'],
+        'plan' => $active['plan'],
+        'service_status' => rm_service_status($state),
+        'deployment_status' => $state['deployment_status'] ?? null,
+        'status' => $state['status'],
+        'switched_at' => $state['switched_at'] ?? null,
+        'updated_at' => rm_now($cfg),
+    ];
+}
+
+function rm_write_server_info($pdo, $state, $cfg = [])
+{
+    $info = rm_server_info($state, $cfg);
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_state (key TEXT PRIMARY KEY, value TEXT)");
+    $stmt = $pdo->prepare(
+        "INSERT INTO selfbot_state (key, value) VALUES ('railway_server_info', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    $stmt->execute([json_encode($info, JSON_UNESCAPED_UNICODE)]);
+    return $info;
+}
+
+/* UI view: ordered steps with Persian labels + percent + accounts.
+ * This is the status-API payload core (api.php adds has_key etc). */
+function rm_status_view($state, $cfg = [])
+{
+    $cfg = rm_cfg($cfg);
     $labels = rm_step_labels();
     $out = [];
     $done = 0;
@@ -301,22 +523,55 @@ function rm_status_view($state)
             'id' => $s,
             'label_fa' => $labels[$s]['fa'],
             'label_en' => $labels[$s]['en'],
-            'state' => $st,   // pending|waiting|done|failed
+            'state' => $st,   // pending|running|waiting|done|failed
             'detail' => $state['steps'][$s]['detail'] ?? null,
+            'at' => $state['steps'][$s]['at'] ?? null,
+            'attempts' => (int)($state['steps'][$s]['attempts'] ?? 0),
         ];
     }
+    $status = $state['status'];
+    $now = rm_now($cfg);
+    $stale = $status === 'in_progress'
+        && ($now - (int)($state['updated_at'] ?? $now)) > (int)$cfg['stale_after_sec'];
     return [
-        'status' => $state['status'],
+        'status' => $status,
+        'phase_fa' => rm_phase_fa($state),
+        'message' => rm_phase_fa($state),
         'active' => $state['active'],
+        'active_target' => $state['active'] === 'new' ? 'new' : 'current',
         'percent' => (int)round(100 * $done / max(1, count(rm_steps()))),
         'steps' => $out,
+        'current_step' => $status === 'in_progress' ? rm_current_step($state) : null,
         'domain' => $state['domain'],
+        'new_domain' => $state['domain'],
         'old_domain' => $state['old_domain'],
         'plan' => $state['plan'],
+        'accounts' => rm_accounts_view($state, $cfg),
+        'server_info' => rm_server_info($state, $cfg),
+        'service_status' => rm_service_status($state),
+        'deployment_status' => $state['deployment_status'] ?? null,
+        'error' => $state['last_error'],
         'last_error' => $state['last_error'],
-        'can_switch' => in_array($state['status'], ['ready_to_switch', 'rolled_back'], true)
+        'error_message' => $state['last_error']['message'] ?? null,
+        'can_start' => in_array($status, ['idle', 'failed', 'rolled_back'], true),
+        'can_switch' => in_array($status, ['ready_to_switch', 'rolled_back'], true)
                         && !empty($state['domain']),
         'can_rollback' => $state['active'] === 'new',
+        'can_retry' => $status === 'failed',
+        'can_reset' => $state['active'] !== 'new' && $status !== 'idle',
+        'auto_switch' => !empty($state['auto_switch']),
+        'db_migrated' => !empty($state['db_migrated']),
+        'stale' => $stale,
+        'next_poll_ms' => $status === 'in_progress'
+            ? (!empty($state['next_poll_at']) && $state['next_poll_at'] > $now
+                ? max(1000, min(15000, ($state['next_poll_at'] - $now) * 1000))
+                : 3000)
+            : 0,
+        'started_at' => $state['started_at'] ?? null,
+        'switched_at' => $state['switched_at'] ?? null,
+        'updated_at' => $state['updated_at'] ?? null,
+        'warnings' => rm_warnings($state),
+        'limits' => array_column(rm_warnings($state), 'message'),
     ];
 }
 
@@ -345,6 +600,22 @@ function rm_cfg($cfg)
         'http' => null,                 // transport callable (tests)
         'sleep' => null,
         'now' => null,
+        // Edit 62 driver/timeouts/accounts.
+        'current_api_key' => '',         // RAILWAY_API_TOKEN of THIS server
+        'deploy_timeout_sec' => 1200,    // waiting deploy -> honest fail
+        'health_timeout_sec' => 300,     // waiting health -> honest fail
+        'step_stale_sec' => 240,         // running marker older = crashed
+        'stale_after_sec' => 120,        // in_progress untouched = stale
+        'tick_budget_sec' => 25,         // max seconds per poll tick
+        'tick_max_steps' => 4,
+        'http_timeout_sec' => 15,
+        'account_refresh_sec' => 600,
+        'lock_path' => null,             // flock file for rm_tick
+        'local_volume' => null,          // {mount,used,free,limit} bytes
+        'volume_limit_bytes' => null,
+        'running_on_new' => false,       // this process IS the new service
+        'auto_switch' => null,           // null = leave state as-is
+        'db_migrated' => null,
     ];
     return $cfg;
 }
@@ -359,7 +630,7 @@ function rm_now($cfg)
 function rm_secrets($cfg)
 {
     $out = [];
-    foreach (['api_key', 'bot_token'] as $k) {
+    foreach (['api_key', 'bot_token', 'current_api_key'] as $k) {
         if (!empty($cfg[$k])) {
             $out[] = (string)$cfg[$k];
         }
@@ -404,11 +675,14 @@ function rm_fail(&$state, $cfg, $step, $message, $retryable = true)
 {
     $message = rm_scrub($message, $cfg);
     $state['status'] = 'failed';
-    $state['steps'][$step] = [
+    $state['next_poll_at'] = null;
+    $state['steps'][$step] = array_merge(
+        $state['steps'][$step] ?? rm_blank_step(), [
         'state' => 'failed',
         'at' => rm_now($cfg),
         'detail' => $message,
-    ];
+        'waiting_since' => null,
+    ]);
     $state['last_error'] = [
         'step' => $step,
         'message' => $message,
@@ -421,15 +695,36 @@ function rm_fail(&$state, $cfg, $step, $message, $retryable = true)
 
 function rm_done(&$state, $cfg, $step, $detail = null)
 {
-    $state['steps'][$step] = [
+    $state['steps'][$step] = array_merge(
+        $state['steps'][$step] ?? rm_blank_step(), [
         'state' => 'done',
         'at' => rm_now($cfg),
         'detail' => $detail === null ? null : rm_scrub($detail, $cfg),
-    ];
+        'waiting_since' => null,
+    ]);
     if (($state['last_error']['step'] ?? null) === $step) {
         $state['last_error'] = null;
     }
     rm_touch($state, $cfg, $step, 'done', $detail);
+}
+
+/* Mark a step waiting (deploy building / health warming up).
+ * waiting_since is set ONCE per wait so timeouts measure the whole
+ * wait; returns true when the wait has exceeded $timeoutSec and
+ * the caller must fail the step instead of waiting forever. */
+function rm_waiting(&$state, $cfg, $step, $detail, $timeoutSec, $pollAfterSec = 10)
+{
+    $now = rm_now($cfg);
+    $prev = $state['steps'][$step] ?? rm_blank_step();
+    $since = !empty($prev['waiting_since']) ? (int)$prev['waiting_since'] : $now;
+    $state['steps'][$step] = array_merge($prev, [
+        'state' => 'waiting', 'at' => $now,
+        'detail' => $detail === null ? null : rm_scrub($detail, $cfg),
+        'waiting_since' => $since,
+    ]);
+    $state['next_poll_at'] = $now + max(1, (int)$pollAfterSec);
+    rm_touch($state, $cfg, $step, 'waiting', $detail);
+    return ($now - $since) >= (int)$timeoutSec;
 }
 
 /* ------------------------------------------------------------------ */
@@ -456,7 +751,7 @@ function rm_http($cfg, $method, $url, $headers = [], $body = null)
     curl_setopt_array($ch, [
         CURLOPT_CUSTOMREQUEST => $method,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 30,
+        CURLOPT_TIMEOUT => max(3, (int)($cfg['http_timeout_sec'] ?? 15)),
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_HTTPHEADER => $headers,
     ]);
@@ -585,6 +880,20 @@ function rm_q_customer()
         . ' trialDaysRemaining remainingUsageCreditBalance } } }';
 }
 
+/* Best-effort account identity. `me` works for account tokens;
+ * project/workspace tokens may reject it — callers ignore failure
+ * and fall back to the workspace name. Never fatal. */
+function rm_q_me()
+{
+    return 'query RmMe { me { id name email } }';
+}
+
+function rm_q_project_volumes()
+{
+    return 'query RmProjectVolumes($projectId: String!) {'
+        . ' project(id: $projectId) { volumes { edges { node { id name } } } } }';
+}
+
 function rm_q_workspace_projects()
 {
     return 'query RmWorkspaceProjects($workspaceId: String!) {'
@@ -705,9 +1014,86 @@ function rm_validate_key($cfg)
             ];
         }
     }
+    $accountName = null;
+    $email = null;
+    $me = rm_gql($cfg, rm_q_me());
+    if ($me['ok']) {
+        $accountName = $me['data']['me']['name'] ?? null;
+        $email = $me['data']['me']['email'] ?? null;
+    }
     return ['ok' => true, 'workspace_id' => $picked['id'],
             'workspace_name' => $picked['name'], 'workspaces' => $list,
-            'plan' => $plan];
+            'plan' => $plan, 'account_name' => $accountName,
+            'email' => $email];
+}
+
+/* Account snapshot for state/UI (no secrets). $cfg['api_key'] is
+ * whichever account to describe (new key, or current key). */
+function rm_account_info($cfg)
+{
+    $cfg = rm_cfg($cfg);
+    $v = rm_validate_key($cfg);
+    if (!$v['ok']) {
+        return ['ok' => false, 'error' => $v['error'],
+                'retryable' => $v['retryable'] ?? true];
+    }
+    return ['ok' => true, 'snapshot' => [
+        'account_name' => $v['account_name'],
+        'email' => $v['email'],
+        'workspace_id' => $v['workspace_id'],
+        'workspace_name' => $v['workspace_name'],
+        'plan' => $v['plan'],
+        'fetched_at' => rm_now($cfg),
+    ]];
+}
+
+/* Refresh cached current/new account snapshots when stale.
+ * Skipped while provisioning is in flight (progress first) unless
+ * forced — a status poll must never spend a minute on account
+ * cards instead of advancing the transfer. */
+function rm_refresh_accounts($state, $cfg, $force = false)
+{
+    $cfg = rm_cfg($cfg);
+    if (!$force && ($state['status'] ?? '') === 'in_progress') {
+        return $state;
+    }
+    $now = rm_now($cfg);
+    $fresh = function ($snap) use ($now, $cfg) {
+        return is_array($snap) && !empty($snap['fetched_at'])
+            && ($now - (int)$snap['fetched_at']) < (int)$cfg['account_refresh_sec'];
+    };
+    if (!empty($cfg['current_api_key']) && ($force || !$fresh($state['current_account'] ?? null))) {
+        $c = $cfg;
+        $c['api_key'] = $cfg['current_api_key'];
+        $info = rm_account_info($c);
+        $state['current_account'] = $info['ok'] ? $info['snapshot']
+            : array_merge(is_array($state['current_account'] ?? null)
+                    ? $state['current_account'] : [],
+                ['fetched_at' => $now,
+                 'error' => rm_scrub($info['error'] ?? 'خوانده نشد', $cfg)]);
+    }
+    if (!empty($cfg['api_key']) && ($force || !$fresh($state['new_account'] ?? null))) {
+        $info = rm_account_info($cfg);
+        if (!$info['ok']) {
+            $state['new_account'] = array_merge(
+                is_array($state['new_account'] ?? null) ? $state['new_account'] : [],
+                ['fetched_at' => $now,
+                 'error' => rm_scrub($info['error'] ?? 'خوانده نشد', $cfg)]);
+        }
+        if ($info['ok']) {
+            $state['new_account'] = $info['snapshot'];
+            $state['account_name'] = $info['snapshot']['account_name'];
+            $state['account_email'] = $info['snapshot']['email'];
+            if (empty($state['workspace_id'])) {
+                $state['workspace_id'] = $info['snapshot']['workspace_id'];
+                $state['workspace_name'] = $info['snapshot']['workspace_name'];
+            }
+            if (empty($state['plan'])) {
+                $state['plan'] = $info['snapshot']['plan'];
+            }
+        }
+    }
+    return $state;
 }
 
 /* Dry-run: validates the key and reports plan/limits WITHOUT
@@ -796,6 +1182,16 @@ function rm_step_validate_key($state, $cfg)
     $state['workspace_id'] = $v['workspace_id'];
     $state['workspace_name'] = $v['workspace_name'];
     $state['plan'] = $v['plan'];
+    $state['account_name'] = $v['account_name'] ?? null;
+    $state['account_email'] = $v['email'] ?? null;
+    $state['new_account'] = [
+        'account_name' => $state['account_name'],
+        'email' => $state['account_email'],
+        'workspace_id' => $v['workspace_id'],
+        'workspace_name' => $v['workspace_name'],
+        'plan' => $v['plan'],
+        'fetched_at' => rm_now($cfg),
+    ];
     rm_done($state, $cfg, 'validate_key', $v['workspace_name']);
     return $state;
 }
@@ -914,6 +1310,26 @@ function rm_step_create_volume($state, $cfg)
     if (!empty($state['volume_id'])) {
         rm_done($state, $cfg, 'create_volume', 'از قبل ساخته شده');
         return $state;
+    }
+    // Adopt an existing volume (crash after create, before save):
+    // a second volumeCreate on the same service would just error.
+    $q = rm_gql($cfg, rm_q_project_volumes(),
+                ['projectId' => $state['project_id']]);
+    if ($q['ok']) {
+        $vols = [];
+        foreach (($q['data']['project']['volumes']['edges'] ?? []) as $e) {
+            if (!empty($e['node']['id'])) {
+                $vols[] = $e['node'];
+            }
+        }
+        foreach ($vols as $vol) {
+            if (($vol['name'] ?? '') === 'data' || count($vols) === 1) {
+                $state['volume_id'] = $vol['id'];
+                rm_done($state, $cfg, 'create_volume',
+                        'حجم از قبل بود؛ همون استفاده شد');
+                return $state;
+            }
+        }
     }
     $r = rm_gql($cfg, rm_m_volume_create(), ['input' => [
         'projectId' => $state['project_id'],
@@ -1070,12 +1486,12 @@ function rm_step_deploy($state, $cfg)
     ]);
     if (!$r['ok']) {
         // Trigger already sent; a poll failure is not a deploy
-        // failure — stay waiting and let the next advance re-poll.
-        $state['steps']['deploy'] = [
-            'state' => 'waiting', 'at' => rm_now($cfg),
-            'detail' => rm_scrub($r['error'], $cfg),
-        ];
-        rm_touch($state, $cfg, 'deploy', 'waiting', $r['error']);
+        // failure — stay waiting (bounded by the deploy timeout).
+        if (rm_waiting($state, $cfg, 'deploy', $r['error'],
+                       $cfg['deploy_timeout_sec'])) {
+            return rm_fail($state, $cfg, 'deploy',
+                'وضعیت دیپلوی خونده نشد و مهلتش تموم شد: ' . $r['error']);
+        }
         return $state;
     }
     $node = $r['data']['deployments']['edges'][0]['node'] ?? null;
@@ -1093,12 +1509,14 @@ function rm_step_deploy($state, $cfg)
             'دیپلوی ناموفق بود (' . $state['deployment_status']
             . ')؛ لاگ بیلد رو توی داشبورد اکانت جدید ببین');
     } else {
-        $state['steps']['deploy'] = [
-            'state' => 'waiting', 'at' => rm_now($cfg),
-            'detail' => (string)($state['deployment_status'] ?? 'در حال دیپلوی'),
-        ];
-        rm_touch($state, $cfg, 'deploy', 'waiting',
-                 $state['deployment_status']);
+        $detail = (string)($state['deployment_status'] ?? 'در حال دیپلوی');
+        if (rm_waiting($state, $cfg, 'deploy', $detail,
+                       $cfg['deploy_timeout_sec'])) {
+            return rm_fail($state, $cfg, 'deploy',
+                'دیپلوی بیش از ' . (int)round($cfg['deploy_timeout_sec'] / 60)
+                . ' دقیقه طول کشید (' . $detail
+                . ')؛ لاگ بیلد رو توی داشبورد اکانت جدید ببین و دوباره تلاش کن');
+        }
     }
     return $state;
 }
@@ -1140,7 +1558,16 @@ function rm_step_health_check($state, $cfg)
 {
     $h = rm_health_probe($state['domain'] ?? '', $cfg);
     if (!$h['ok']) {
-        return rm_fail($state, $cfg, 'health_check', $h['error']);
+        // A just-deployed service may need a warm-up minute; wait
+        // (bounded) instead of failing on the first probe — but
+        // never wait forever.
+        if ((int)$cfg['health_timeout_sec'] <= 0
+            || rm_waiting($state, $cfg, 'health_check', $h['error'],
+                          $cfg['health_timeout_sec'])) {
+            return rm_fail($state, $cfg, 'health_check',
+                $h['error'] . ' — سرور جدید سالم نشد؛ روی سرور فعلی موندی');
+        }
+        return $state;
     }
     rm_done($state, $cfg, 'health_check', $state['domain']);
     return $state;
@@ -1173,12 +1600,27 @@ function rm_advance($state, $cfg)
         'deploy' => 'rm_step_deploy',
         'health_check' => 'rm_step_health_check',
     ];
+    if (empty($state['started_at'])) {
+        $state['started_at'] = rm_now($cfg);
+    }
     foreach (rm_steps() as $step) {
         $st = $state['steps'][$step]['state'] ?? 'pending';
         if ($st === 'done') {
             continue;
         }
+        // Running marker: rm_tick persists this BEFORE the step so
+        // a crash mid-step is detectable (stale-running reset).
+        $prev = $state['steps'][$step] ?? rm_blank_step();
+        $state['steps'][$step] = array_merge($prev, [
+            'state' => 'running',
+            'started_at' => rm_now($cfg),
+            'attempts' => (int)($prev['attempts'] ?? 0)
+                + ($st === 'waiting' ? 0 : 1),
+        ]);
         $state = call_user_func($handlers[$step], $state, $cfg);
+        if (($state['steps'][$step]['state'] ?? '') !== 'waiting') {
+            $state['next_poll_at'] = null;
+        }
         break;
     }
     if ($state['status'] !== 'failed') {
@@ -1220,15 +1662,17 @@ function rm_run_until_blocked($state, $cfg, $maxSteps = 20)
     return $state;
 }
 
-function rm_retry_failed($state)
+function rm_retry_failed($state, $cfg = [])
 {
     if ($state['status'] !== 'failed') {
         return $state;
     }
     foreach (rm_steps() as $step) {
         if (($state['steps'][$step]['state'] ?? '') === 'failed') {
-            $state['steps'][$step] = ['state' => 'pending', 'at' => null,
-                                      'detail' => null];
+            $prev = $state['steps'][$step] ?? rm_blank_step();
+            $state['steps'][$step] = array_merge(rm_blank_step(), [
+                'attempts' => (int)($prev['attempts'] ?? 0),
+            ]);
             if ($step === 'deploy') {
                 // Fresh trigger next time, not a re-poll of the corpse.
                 $state['deployment_id'] = null;
@@ -1238,7 +1682,222 @@ function rm_retry_failed($state)
     }
     $state['status'] = 'in_progress';
     $state['last_error'] = null;
+    $state['next_poll_at'] = null;
+    $state['updated_at'] = rm_now(rm_cfg($cfg));
     return $state;
+}
+
+/* انتقال به سرور جدید: start (or resume) provisioning.
+ * auto_switch=true means: once healthy, rm_tick switches the
+ * webhook by itself; any failure leaves traffic on the current
+ * server (webhook is only touched after a fresh health probe). */
+function rm_start($state, $cfg = [])
+{
+    $cfg = rm_cfg($cfg);
+    if (!empty($cfg['old_domain']) && empty($state['old_domain'])) {
+        $state['old_domain'] = rm_clean_domain($cfg['old_domain']);
+    }
+    if ($state['status'] === 'switched' && $state['active'] === 'new') {
+        $state['last_error'] = ['step' => 'start', 'retryable' => false,
+            'at' => rm_now($cfg),
+            'message' => 'الان روی سرور جدید هستی؛ اول برگرد به سرور فعلی'];
+        return $state;
+    }
+    if (array_key_exists('auto_switch', $cfg) && $cfg['auto_switch'] !== null) {
+        $state['auto_switch'] = !empty($cfg['auto_switch']);
+    }
+    if (!empty($cfg['db_migrated'])) {
+        $state['db_migrated'] = true;
+    }
+    if ($state['status'] === 'failed') {
+        $state = rm_retry_failed($state, $cfg);
+    } elseif (in_array($state['status'], ['idle', 'rolled_back'], true)) {
+        // Fresh run from rolled_back keeps created resources (IDs
+        // stay, steps re-verify cheaply); from idle nothing exists.
+        if ($state['status'] === 'idle') {
+            foreach (rm_steps() as $step) {
+                $state['steps'][$step] = rm_blank_step();
+            }
+            $state['started_at'] = null;
+        }
+        $state['status'] = 'in_progress';
+        $state['last_error'] = null;
+    }
+    // in_progress / ready_to_switch: resume as-is (idempotent).
+    if (empty($state['started_at'])) {
+        $state['started_at'] = rm_now($cfg);
+    }
+    $state['next_poll_at'] = null;
+    $state['updated_at'] = rm_now($cfg);
+    rm_touch($state, $cfg, 'start', 'started',
+             !empty($state['auto_switch']) ? 'auto_switch' : 'provision_only');
+    return $state;
+}
+
+/* Escape hatch from any stuck state: forget the migration (the
+ * webhook is NOT touched; created resources on the new account
+ * are left for manual dashboard cleanup). Refused while traffic
+ * is on the new server — roll back first. */
+function rm_reset($state, $cfg = [])
+{
+    $cfg = rm_cfg($cfg);
+    if (($state['active'] ?? 'old') === 'new') {
+        $state['last_error'] = ['step' => 'reset', 'retryable' => false,
+            'at' => rm_now($cfg),
+            'message' => 'الان روی سرور جدید هستی؛ اول بازگشت به سرور فعلی رو بزن'];
+        return $state;
+    }
+    $fresh = rm_new_state($state['old_domain'] ?? ($cfg['old_domain'] ?? ''));
+    $fresh['current_account'] = $state['current_account'] ?? null;
+    $fresh['created_at'] = $state['created_at'] ?? $fresh['created_at'];
+    rm_touch($fresh, $cfg, 'reset', 'reset', null);
+    return $fresh;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tick driver (Edit 62) — what actually runs the steps                */
+/* ------------------------------------------------------------------ */
+
+/* Called by the mini-app status poll (and safe for a cron_loop
+ * hook). Loads state, recovers stale/crashed steps, advances
+ * within a time budget, auto-switches when asked + healthy,
+ * persists after every step, writes railway_server_info, and
+ * returns the state with a transient '_tick' report. Concurrent
+ * polls: flock winner drives, losers return the stored state
+ * with busy=true instead of double-running a step. */
+function rm_tick($pdo, $cfg = [], $opts = [])
+{
+    $cfg = rm_cfg($cfg);
+    $now = rm_now($cfg);
+    $tick = ['driven' => false, 'busy' => false, 'stale' => false,
+             'steps_run' => 0, 'recovered' => null];
+    $lockFh = null;
+    if (!empty($cfg['lock_path'])) {
+        $lockFh = @fopen($cfg['lock_path'], 'c');
+        if ($lockFh && !flock($lockFh, LOCK_EX | LOCK_NB)) {
+            $state = rm_db_load($pdo) ?: rm_new_state($cfg['old_domain']);
+            $tick['busy'] = true;
+            $state['_tick'] = $tick;
+            fclose($lockFh);
+            return $state;
+        }
+    }
+    try {
+        $state = rm_db_load($pdo);
+        if ($state === null) {
+            $state = rm_new_state($cfg['old_domain']);
+            rm_db_save($pdo, $state);
+        }
+        if (!empty($cfg['old_domain']) && empty($state['old_domain'])) {
+            $state['old_domain'] = rm_clean_domain($cfg['old_domain']);
+        }
+        // Stale: in_progress but nobody polled for a while. The
+        // closed-app gap must not eat the deploy/health timeouts,
+        // so shift the waiting clocks forward by the gap, then
+        // drive immediately — never sit in «آماده‌سازی».
+        if ($state['status'] === 'in_progress'
+            && ($now - (int)$state['updated_at']) > (int)$cfg['stale_after_sec']) {
+            $gap = $now - (int)$state['updated_at'];
+            $tick['stale'] = true;
+            $state['last_stale_at'] = $now;
+            foreach (rm_steps() as $step) {
+                if (!empty($state['steps'][$step]['waiting_since'])) {
+                    $state['steps'][$step]['waiting_since'] += $gap;
+                }
+                if (!empty($state['steps'][$step]['started_at'])) {
+                    $state['steps'][$step]['started_at'] += $gap;
+                }
+            }
+            if (!empty($state['started_at'])) {
+                $state['started_at'] += $gap;
+            }
+            rm_touch($state, $cfg, 'tick', 'stale_resume', (string)$gap);
+            $state['next_poll_at'] = null;
+        }
+        // Crashed mid-step: 'running' marker older than any single
+        // step can legitimately take -> reset for idempotent retry
+        // (adoption by name covers resources already created).
+        if ($state['status'] === 'in_progress') {
+            $cur = rm_current_step($state);
+            if ($cur !== null
+                && ($state['steps'][$cur]['state'] ?? '') === 'running'
+                && !empty($state['steps'][$cur]['started_at'])
+                && ($now - (int)$state['steps'][$cur]['started_at'])
+                    > (int)$cfg['step_stale_sec']) {
+                $attempts = (int)($state['steps'][$cur]['attempts'] ?? 0);
+                $state['steps'][$cur] = array_merge(rm_blank_step(),
+                    ['attempts' => $attempts]);
+                if ($cur === 'deploy') {
+                    $state['deployment_id'] = null;
+                    $state['deployment_status'] = null;
+                }
+                $tick['recovered'] = $cur;
+                rm_touch($state, $cfg, $cur, 'stale_running_reset', null);
+                $state['next_poll_at'] = null;
+            }
+        }
+        $state = rm_refresh_accounts($state, $cfg, !empty($opts['refresh_accounts']));
+        // Drive provisioning.
+        if ($state['status'] === 'in_progress'
+            && (empty($state['next_poll_at']) || $state['next_poll_at'] <= $now
+                || !empty($opts['force']))) {
+            $deadline = $now + max(1, (int)$cfg['tick_budget_sec']);
+            $maxSteps = max(1, (int)$cfg['tick_max_steps']);
+            for ($i = 0; $i < $maxSteps; $i++) {
+                $cur = rm_current_step($state);
+                if ($cur === null) {
+                    break;
+                }
+                // Persist the running marker BEFORE executing.
+                $prev = $state['steps'][$cur] ?? rm_blank_step();
+                if (($prev['state'] ?? '') !== 'waiting') {
+                    $state['steps'][$cur] = array_merge($prev, [
+                        'state' => 'running', 'started_at' => rm_now($cfg)]);
+                    rm_db_save($pdo, $state);
+                }
+                $state = rm_advance($state, $cfg);
+                $tick['driven'] = true;
+                $tick['steps_run']++;
+                rm_db_save($pdo, $state);
+                if ($state['status'] !== 'in_progress') {
+                    break;
+                }
+                $curState = $state['steps'][$cur]['state'] ?? '';
+                if ($curState === 'waiting' || $curState === 'failed') {
+                    break;
+                }
+                if (rm_now($cfg) >= $deadline) {
+                    break;
+                }
+            }
+        }
+        // انتقال خودکار: healthy + asked -> switch now. Failure
+        // leaves the webhook on the current server (rm_switch
+        // re-probes health first) and disarms auto_switch so
+        // polls don't hammer Telegram; user retries explicitly.
+        if ($state['status'] === 'ready_to_switch'
+            && !empty($state['auto_switch'])) {
+            $state = rm_switch($state, $cfg);
+            $tick['driven'] = true;
+            if ($state['status'] !== 'switched') {
+                $state['auto_switch'] = false;
+            }
+            rm_db_save($pdo, $state);
+        }
+        rm_db_save($pdo, $state);
+        try {
+            rm_write_server_info($pdo, $state, $cfg);
+        } catch (Throwable $e) {
+            // مشخصات info is best-effort; never break the driver.
+        }
+        $state['_tick'] = $tick;
+        return $state;
+    } finally {
+        if ($lockFh) {
+            flock($lockFh, LOCK_UN);
+            fclose($lockFh);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1251,30 +1910,53 @@ function rm_webhook_url($domain, $cfg)
     return 'https://' . rm_clean_domain($domain) . $path;
 }
 
-function rm_set_webhook($state, $cfg, $domain, $action)
+function rm_raw_set_webhook($cfg, $url, $allowedUpdates)
 {
-    $url = rm_webhook_url($domain, $cfg);
     $params = ['url' => $url];
-    if (is_array($cfg['allowed_updates']) && $cfg['allowed_updates']) {
-        // e.g. include my_chat_member (index.php relies on it).
-        $params['allowed_updates'] = array_values($cfg['allowed_updates']);
+    if (is_array($allowedUpdates) && $allowedUpdates) {
+        $params['allowed_updates'] = array_values($allowedUpdates);
     }
     $r = rm_telegram($cfg, 'setWebhook', $params);
     if (!$r['ok']) {
-        $state['last_error'] = ['step' => $action, 'message' => $r['error'],
-                                'retryable' => true, 'at' => rm_now($cfg)];
-        rm_touch($state, $cfg, $action, 'failed', $r['error']);
-        return [$state, false];
+        return [false, $r['error']];
     }
-    // Verify Telegram really points where we think it does.
     $info = rm_telegram($cfg, 'getWebhookInfo');
     $actual = $info['ok'] ? ($info['result']['url'] ?? '') : '';
     if ($actual !== $url) {
-        $msg = 'وبهوک ست شد ولی تأیید نشد'
-            . ($actual !== '' ? ' (الان روی ' . rm_scrub($actual, $cfg) . ' هست)' : '');
-        $state['last_error'] = ['step' => $action, 'message' => $msg,
+        return [false, 'وبهوک ست شد ولی تأیید نشد'
+            . ($actual !== '' ? ' (الان روی ' . rm_scrub($actual, $cfg) . ' هست)' : '')];
+    }
+    return [true, null];
+}
+
+function rm_set_webhook($state, $cfg, $domain, $action)
+{
+    $url = rm_webhook_url($domain, $cfg);
+    // Preserve the CURRENT allowed_updates (my_chat_member etc.
+    // only arrive when listed; a bare setWebhook would silently
+    // drop them) unless cfg overrides explicitly.
+    $allowed = $cfg['allowed_updates'];
+    $before = rm_telegram($cfg, 'getWebhookInfo');
+    $beforeUrl = $before['ok'] ? ($before['result']['url'] ?? '') : '';
+    if (!is_array($allowed) || !$allowed) {
+        $allowed = $before['ok']
+            ? ($before['result']['allowed_updates'] ?? null) : null;
+    }
+    list($ok, $err) = rm_raw_set_webhook($cfg, $url, $allowed);
+    if (!$ok) {
+        // Automatic rollback: if Telegram ended up somewhere else,
+        // point it back where it was before we touched anything.
+        if ($beforeUrl !== '' && $beforeUrl !== $url) {
+            list($backOk, $backErr) = rm_raw_set_webhook($cfg, $beforeUrl, $allowed);
+            $err .= $backOk
+                ? ' — وبهوک به سرور فعلی برگردونده شد'
+                : ' — برگردوندن وبهوک هم ناموفق بود: ' . $backErr;
+            rm_touch($state, $cfg, $action, 'auto_rollback',
+                     $backOk ? $beforeUrl : $backErr);
+        }
+        $state['last_error'] = ['step' => $action, 'message' => $err,
                                 'retryable' => true, 'at' => rm_now($cfg)];
-        rm_touch($state, $cfg, $action, 'unverified', $msg);
+        rm_touch($state, $cfg, $action, 'failed', $err);
         return [$state, false];
     }
     return [$state, true];
@@ -1310,6 +1992,8 @@ function rm_switch($state, $cfg)
     }
     $state['active'] = 'new';
     $state['status'] = 'switched';
+    $state['switched_at'] = rm_now($cfg);
+    $state['auto_switch'] = false;
     $state['last_error'] = null;
     $state['updated_at'] = rm_now($cfg);
     rm_touch($state, $cfg, 'switch', 'done', $state['domain']);
@@ -1344,6 +2028,8 @@ function rm_rollback($state, $cfg)
     }
     $state['active'] = 'old';
     $state['status'] = 'rolled_back';
+    $state['rolled_back_at'] = rm_now($cfg);
+    $state['auto_switch'] = false;
     $state['last_error'] = null;
     $state['updated_at'] = rm_now($cfg);
     rm_touch($state, $cfg, 'rollback', 'done', $old);
