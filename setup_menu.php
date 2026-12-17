@@ -21,17 +21,17 @@ $result = bot("setChatMenuButton", [
     "menu_button" => json_encode([
         "type" => "web_app",
         "text" => "مینی اپ",
-        // ?v=64 cache-buster (Edit 64): Telegram caches the mini app
+        // ?v=65 cache-buster (Edit 65): Telegram caches the mini app
         // page, so a new query string forces it to fetch the new
         // version instead of the cached one. Bump on every mini-app
         // change that must reach users immediately.
-        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/?v=64"],
+        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/?v=65"],
     ]),
 ]);
 
 echo json_encode([
     "ok" => !empty($result["ok"]),
     "menu_button" => "miniapp",
-    "url" => "https://sholsholak-production.up.railway.app/miniapp/?v=64",
+    "url" => "https://sholsholak-production.up.railway.app/miniapp/?v=65",
     "telegram_says" => $result,
 ], JSON_UNESCAPED_UNICODE);
