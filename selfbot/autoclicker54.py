@@ -220,6 +220,7 @@ __all__ = [
     "extract_channels",
     "is_confirm_button",
     "is_reaction_button",
+    "is_gate_button",
     "find_confirm_button",
     "find_reaction_button",
     "is_delivery_button",
@@ -919,6 +920,31 @@ def is_reaction_button(text):
     return any(word in t for word in _REACTION_WORDS)
 
 
+# Edit 64 (Ali correction): the 15s wait belongs to the
+# view/reaction/delivery gate button («ری اکشن زدم» /
+# «بازدید کردم» / «دریافت فایل»), NOT to «تایید عضویت» —
+# membership confirm is clicked promptly again. Gate buttons
+# wait 15s before the first click, then re-click every 5s
+# until the file arrives (was: one click + 90s sit).
+_GATE_WORDS = _REACTION_WORDS + (
+    "دریافت فایل", "گرفتن فایل", "دریافت رسانه", "دانلود فایل",
+    "get file", "download file", "receive file",
+)
+
+
+def is_gate_button(text):
+    t = _btn_norm(text)
+    if not t:
+        return False
+    # «تایید عضویت | دانلود» is a membership confirm first.
+    if any(word in t for word in (
+            "تایید عضویت", "تأیید عضویت", "عضو شدم", "عضوم شدم",
+            "جوین شدم", "بررسی عضویت", "چک عضویت",
+            "check membership", "i joined")):
+        return False
+    return any(word in t for word in _GATE_WORDS)
+
+
 def find_confirm_button(msgs):
     """(msg, button_text) of the forced-join confirm button, or
     (None, None).  Any name: strong confirm words first
@@ -1265,11 +1291,11 @@ class AutoclickerEngine:
     def __init__(self, transport, on_update=None, run_id="",
                  clock=None, response_timeout=30.0, burst_window=10.0,
                  burst_quiet=3.0, join_delay=3.0, leave_delay=3.0,
-                 view_wait=7.0, file_timeout=90.0, media_quiet=5.0,
+                 view_wait=15.0, file_timeout=90.0, media_quiet=5.0,
                  choice_timeout=300.0, poll_interval=0.25,
                  max_problems=20, history_limit=15,
                  max_depth=3, join_delay_many=5.0,
-                 confirm_wait=15.0):
+                 gate_wait=15.0, gate_retry=5.0):
         self.transport = transport
         self.on_update = on_update
         self.run_id = str(run_id or "1")
@@ -1288,10 +1314,13 @@ class AutoclickerEngine:
         self.history_limit = int(history_limit)
         self.max_depth = int(max_depth)
         self.join_delay_many = float(join_delay_many)
-        # Edit 63: uploaders differ — wait 15s after joining
-        # before clicking تایید عضویت (Ali).
-        self.confirm_wait = float(confirm_wait)
-        self._confirm_waited_for = set()
+        # Edit 64: gate button («ری اکشن زدم»/«بازدید کردم»/
+        # «دریافت فایل») waits gate_wait (15s) before its first
+        # click, then re-clicks every gate_retry (5s). The
+        # membership confirm («تایید عضویت») is prompt again.
+        self.gate_wait = float(gate_wait)
+        self.gate_retry = float(gate_retry)
+        self._gate_waited_for = set()
 
         self.bot = ""
         self.start_param = ""
@@ -1336,7 +1365,7 @@ class AutoclickerEngine:
         self._confirm = (None, None)
         self._reaction = (None, None)  # Edit 62: «انجام دادم» gate
         self._reaction_clicks = 0
-        self.reaction_reclick = 12.0  # flood-safe re-click gap
+        self.reaction_reclick = self.gate_retry  # Edit 64: 5s
 
     # -- public control ------------------------------------------------
     def cancel(self):
@@ -2183,29 +2212,40 @@ class AutoclickerEngine:
 
 
     # -- confirm clicking ------------------------------------------------------
+    async def _gate_wait_once(self, msg, text):
+        """Edit 64: 15s before the FIRST gate-button click
+        («ری اکشن زدم»/«بازدید کردم»/«دریافت فایل»), once per
+        button; re-clicks every 5s happen in _collect_file."""
+        if not is_gate_button(text) or self.gate_wait <= 0:
+            return
+        key = (self.bot.lower(), _msg_id(msg), text)
+        if key in self._gate_waited_for:
+            return
+        self._gate_waited_for.add(key)
+        await self._step(
+            5, "running",
+            "%d ثانیه صبر برای بازدید/ری‌اکشن، بعد کلیک «%s»..."
+            % (int(self.gate_wait), text),
+            phase="view_react")
+        await self._sleep(self.gate_wait)
+
     async def _click_confirm(self, msgs, joined=False):
         """Find + click the confirm button; ask on click failure.
         Returns True clicked, False not found / Ali skipped.
-        Edit 63: after a join, wait confirm_wait (15s) first —
-        uploaders register membership at different speeds and
-        an instant click can fail / be ignored. The click uses
-        a FRESH copy of the bot message (history refetch): the
-        screenshot bug was «The specified message ID is
-        invalid... GetBotCallbackAnswerRequest» on a stale
-        message object while Ali's manual tap worked at once."""
+        Edit 64 (Ali correction): «تایید عضویت» is clicked
+        PROMPTLY (the Edit 63 15s wait there was a misread);
+        the 15s wait + 5s re-clicks belong to the gate button
+        («ری اکشن زدم»/«بازدید کردم»/«دریافت فایل» — screenshot:
+        visit/react on the channels, then «دریافت فایل»).
+        The click uses a FRESH copy of the bot message
+        (history refetch): the Edit 63 screenshot bug was
+        «The specified message ID is invalid...
+        GetBotCallbackAnswerRequest» on a stale message
+        object while Ali's manual tap worked at once."""
         msg, text = find_confirm_button(msgs)
         if msg is None:
             return False
-        if joined and self.confirm_wait > 0:
-            key = (self.bot.lower(), _msg_id(msg), text)
-            if key not in self._confirm_waited_for:
-                self._confirm_waited_for.add(key)
-                await self._step(
-                    3, "running",
-                    "%d ثانیه صبر برای ثبت عضویت، بعد کلیک «%s»..."
-                    % (int(self.confirm_wait), text),
-                    phase="confirming")
-                await self._sleep(self.confirm_wait)
+        await self._gate_wait_once(msg, text)
         # Prefer the freshest copy of the same button.
         fresh = await self._history_msgs()
         fmsg, ftext = find_confirm_button(fresh)
@@ -2260,6 +2300,11 @@ class AutoclickerEngine:
                     await self._sleep((flood or 0) + 1)
                 continue
             await self._step(3, "done", "«%s» کلیک شد" % text)
+            if is_gate_button(text):
+                # Edit 64: _collect_file re-clicks this every
+                # gate_retry (5s) until the file arrives.
+                self._reaction = (msg, text)
+                self._reaction_clicks += 1
             return True
 
     # -- one round ---------------------------------------------------------------
@@ -2330,6 +2375,9 @@ class AutoclickerEngine:
         self._tried_candidates.add(key)
         if cand["kind"] == "callback":
             text = cand["button_text"]
+            # Edit 64: «دریافت فایل» via the delivery-candidate
+            # path gets the same 15s gate wait + 5s re-clicks.
+            await self._gate_wait_once(cand["msg"], text)
             while True:
                 await self._step(3, "running",
                                  "در حال کلیک «%s»..." % text,
@@ -2363,6 +2411,9 @@ class AutoclickerEngine:
                         await self._sleep((flood or 0) + 1)
                     continue
                 await self._step(3, "done", "«%s» کلیک شد" % text)
+                if is_gate_button(text):
+                    self._reaction = (cand["msg"], text)
+                    self._reaction_clicks += 1
                 return "collect"
         bot, param = cand["bot"], cand["param"]
         if (bot.lower(), param) in self._visited \
@@ -2793,7 +2844,7 @@ class AutoclickerEngine:
             if next_reaction_click is not None \
                     and not self._round_saved \
                     and now >= next_reaction_click \
-                    and self._reaction_clicks < 10:
+                    and self._reaction_clicks < 40:
                 if await self._click_reaction():
                     await self._step(
                         5, "running",

