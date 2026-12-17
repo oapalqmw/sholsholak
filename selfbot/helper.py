@@ -295,11 +295,15 @@ def _read_helper_rows(db_path):
 
 def _is_subscriber_active(uid):
     """Ali is always served; a subscriber only while their
-    subscription is active (the same gate as PHP selfDbFor)."""
+    subscription is live. Edit 61: M.subscription_live is the
+    ONE rule (expires_at 0/NULL = unlimited legacy row; a stale
+    'expired' status written by the pre-61 bug does not kill a
+    live account — that status check here made discover_helpers
+    skip the subscriber's OWN helper row and poll a stale
+    main-db token instead: the mismatched helper usernames)."""
     if int(uid) == M.OWNER_ID:
         return True
-    row = M.get_account_row(uid)
-    return bool(row and (row.get("status") or "") == "active")
+    return M.subscription_live(M.get_account_row(uid))
 
 
 def discover_helpers(main_db=None):
@@ -324,6 +328,11 @@ def discover_helpers(main_db=None):
         except (TypeError, ValueError):
             continue
         if not (row.get("token") or ""):
+            continue
+        # Edit 61: a dead subscriber's stale main-db row must
+        # not be polled (it shadowed the real helper); the
+        # owner + live subscribers only. Own-db row still wins.
+        if uid != M.OWNER_ID and not _is_subscriber_active(uid):
             continue
         out[uid] = dict(row, db_path=main_db)
     db_dir = os.path.dirname(os.path.abspath(main_db))
@@ -1389,16 +1398,21 @@ def show_page(token, uid, page, db_path=None, chat_id=None, message_id=None, ext
                       inline_message_id=inline_message_id)
 
 
-def _show_guide(token, uid, data, db_path=None, chat_id=None, message_id=None):
+def _show_guide(token, uid, data, db_path=None, chat_id=None, message_id=None,
+                inline_message_id=None):
     """The guide page: set page=guide and edit it into the panel
     (back button only). Edit 46 — edit_panel splits by panel kind:
     a photo panel's caption takes the first <=1024 chars and the
     rest follows as text messages; a text panel takes it whole
     (Edit 43: 2768 chars, one chunk)."""
     M.set_panel_state(uid, path=db_path, page="guide")
+    # Edit 61: thread the TAPPED message's inline id — relying
+    # on recorded state edited a stale panel and left this one
+    # stuck on دستورات (راهنما).
     return edit_panel(token, uid, guide_text(), back_keyboard(),
                       db_path=db_path, chat_id=chat_id,
-                      message_id=message_id)
+                      message_id=message_id,
+                      inline_message_id=inline_message_id)
 
 
 def _panel_instance(uid, token, db_path=None):
@@ -1694,14 +1708,8 @@ def is_active_subscriber(user_id):
         return False
     if uid == M.OWNER_ID:
         return True
-    row = M.get_account_row(uid)
-    if not row or (row.get("status") or "") != "active":
-        return False
-    try:
-        expires = int(row.get("expires_at") or 0)
-    except (TypeError, ValueError):
-        expires = 0
-    return not expires or expires > int(time.time())
+    # Edit 61: one live rule everywhere (see M.subscription_live).
+    return M.subscription_live(M.get_account_row(uid))
 
 
 # ---------- callback_query ----------
@@ -1993,14 +2001,16 @@ def handle_callback(uid, token, cb, db_path=None):
                 return finish_edit(show_page(token, uid, "menu", db_path=db_path,
                                              chat_id=chat_id, message_id=msg_id))
             return finish_edit(_show_guide(token, uid, data, db_path=db_path,
-                                           chat_id=chat_id, message_id=msg_id))
+                                           chat_id=chat_id, message_id=msg_id,
+                                           inline_message_id=inline_id or None))
 
         # Pages.
         if data.startswith("hm:"):
             page = data[3:]
             if page == "guide":
                 return finish_edit(_show_guide(token, uid, data, db_path=db_path,
-                                               chat_id=chat_id, message_id=msg_id))
+                                               chat_id=chat_id, message_id=msg_id,
+                                               inline_message_id=inline_id or None))
             if page not in _KNOWN_PAGES:
                 answer_fail("دستور ناشناخته‌ست", "data=" + data + " unknown hm: page")
                 return True
@@ -2048,7 +2058,8 @@ def handle_callback(uid, token, cb, db_path=None):
             else:
                 M.set_panel_state(uid, path=db_path, page=page, awaiting="")
             return finish_edit(show_page(token, uid, page, db_path=db_path,
-                                         chat_id=chat_id, message_id=msg_id))
+                                         chat_id=chat_id, message_id=msg_id,
+                                         inline_message_id=inline_id or None))
 
         # Toggles: flip via the ONE set_toggle path, then re-render
         # the page the toggle belongs to, with the live ✓/✗ + style.
@@ -3222,6 +3233,22 @@ async def run():
     current = {}
     while True:
         try:
+            # Edit 61: a poll task that DIED (exception outside
+            # poll_once's guards) stayed in `tasks` forever, so
+            # sync_tokens never restarted it — that helper was
+            # silently dead until a container restart. Prune
+            # done tasks so the rescan respawns them.
+            for _uid, _task in list(tasks.items()):
+                if _task.done():
+                    _exc = None
+                    try:
+                        _exc = _task.exception()
+                    except Exception:
+                        pass
+                    log("helper %d: poll task died (%s); "
+                        "respawning" % (_uid, _exc or "done"))
+                    del tasks[_uid]
+                    current.pop(_uid, None)
             discovered = await asyncio.to_thread(discover_helpers)
             to_start, to_stop = sync_tokens(tasks, discovered, current)
             for uid in to_stop:

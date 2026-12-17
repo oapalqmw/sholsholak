@@ -195,6 +195,7 @@ from telethon.tl.functions.channels import (  # noqa: E402
 from telethon.tl.functions.messages import (  # noqa: E402
     AddChatUserRequest,
     DeleteMessagesRequest as MessageDeleteMessagesRequest,
+    GetMessagesRequest as MessageGetMessagesRequest,
     DeleteHistoryRequest,
     SetTypingRequest,
     UpdatePinnedMessageRequest,
@@ -266,8 +267,8 @@ SPAM_REST_SECONDS = 2.0
 HELPER_ACTION_POLL_SECONDS = 0.5
 PANEL_SPAM_MIN_COUNT = 5  # a panel spam sends 5..1000 messages
 PANEL_SPAM_MAX_COUNT = 1000
-CACHE_MAX_ROWS = 500  # recent cache: at most 500 messages / 7 days
-CACHE_MAX_AGE = 7 * 24 * 3600
+CACHE_MAX_ROWS = 300  # recent cache: at most 500 messages / 7 days
+CACHE_MAX_AGE = 3 * 24 * 3600
 # Edit 38 — the per-file arrival cap is 500 MB now (it was 50 MB:
 # a 400 MB video was skipped at arrival, so on deletion there was
 # no file to send — a deleted message cannot be fetched afterwards).
@@ -284,7 +285,7 @@ MEDIA_MAX_BYTES = 100 * 1024 * 1024
 # ensure_storage_space also works off the ACTUAL free bytes
 # (shutil.disk_usage/statvfs), evicting oldest dl/recent until the
 # incoming file fits, so a big conversion frees its own room.
-CACHE_MAX_BYTES = 120 * 1024 * 1024
+CACHE_MAX_BYTES = 80 * 1024 * 1024
 # Edit 38 — how long on_deleted waits for a still-running arrival
 # download before deciding the media is unrecoverable (a 400-500 MB
 # arrival download at Railway speed takes minutes; the wait is
@@ -294,8 +295,8 @@ ON_DELETED_WAIT_SECONDS = 300
 # the main owner (Ali: «هفت روز زیاده»). The owner of each file is
 # ledgered at conversion time (dl_ledger in the main db state);
 # files with no ledger entry (pre-Edit-52) get the 6h rule.
-DL_RETENTION_SECONDS = 6 * 3600
-DL_RETENTION_OWNER_SECONDS = 24 * 3600
+DL_RETENTION_SECONDS = 2 * 3600
+DL_RETENTION_OWNER_SECONDS = 6 * 3600
 # Edit 51 — the /data volume filled up («No space left on device» on
 # a 282 MB conversion): dl/ had NO total cap and every account's
 # recent cache had its own 2 GB cap, so owner + subscribers could
@@ -304,10 +305,10 @@ DL_RETENTION_OWNER_SECONDS = 24 * 3600
 # are swept, and a conversion first cleans up / evicts oldest files
 # until the file fits with headroom — the volume self-heals.
 # Edit 52 — caps sized to the real 500 MB volume (see above).
-DL_MAX_BYTES = 150 * 1024 * 1024
-CACHE_GLOBAL_MAX_BYTES = 120 * 1024 * 1024
+DL_MAX_BYTES = 100 * 1024 * 1024
+CACHE_GLOBAL_MAX_BYTES = 80 * 1024 * 1024
 STORAGE_RESERVE_BYTES = 40 * 1024 * 1024
-TEMP_MAX_AGE_SECONDS = 3600
+TEMP_MAX_AGE_SECONDS = 900
 # Edit 60 — emergency headroom: cleanup evicts oldest dl/cache
 # until at least this much of the volume is free again, so DB
 # writes (webhook dedupe, state, sessions) never hit a full disk.
@@ -339,6 +340,19 @@ def log(*a):
 def db(path=None):
     conn = sqlite3.connect(path or DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    try:
+        # Edit 61 — many processes share these files (owner,
+        # subscribers, helper, PHP). Delete-journal mode made
+        # every writer block every reader; a lease BEGIN
+        # IMMEDIATE could then fail/timing-out and the waiter
+        # logged "lease held" forever. WAL + busy_timeout lets
+        # readers/writers coexist; autocheckpoint bounds -wal.
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA wal_autocheckpoint=256")
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except Exception:
+        pass
     return conn
 
 
@@ -478,22 +492,83 @@ def clear_session(path=None):
 # across containers), claimed atomically, renewed while running,
 # taken over only after it expires (the holder died). A process
 # that cannot claim it WAITS — it never connects the session.
-SESSION_LEASE_TTL = 20  # seconds; renewed every run-loop pass (5s)
+SESSION_LEASE_TTL = 30  # Edit 61: renewed by a THREAD every 5s
+LEASE_HEARTBEAT_STALE = 45  # holder silent this long = wedged/dead
 
 
 def _ensure_lease_table(c):
     c.execute(
         "CREATE TABLE IF NOT EXISTS self_lease"
         "(id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT, "
-        "expires_at INTEGER)"
+        "expires_at INTEGER, pid INTEGER, boot_id TEXT, "
+        "heartbeat_at INTEGER)"
     )
+    for col in ("pid INTEGER", "boot_id TEXT",
+                "heartbeat_at INTEGER"):
+        try:
+            c.execute("ALTER TABLE self_lease ADD COLUMN " + col)
+        except Exception:
+            pass
+
+
+def lease_info(path=None):
+    """Current lease row as dict, or None. Never raises."""
+    try:
+        with db(path) as c:
+            _ensure_lease_table(c)
+            r = c.execute(
+                "SELECT * FROM self_lease WHERE id = 1").fetchone()
+            return dict(r) if r else None
+    except Exception as e:
+        log("lease read failed:", e)
+        return None
+
+
+def _lease_holder_dead(row, uid=None, now=None):
+    """Edit 61 — True when the recorded holder cannot be a live
+    process in THIS container: boot id from a previous
+    container, pid dead, pid recycled by a non-subscriber
+    process, or heartbeat stale (renewal thread beats every
+    5s; 45s of silence = wedged/deadlocked/disk-stuck).
+    Legacy rows (no pid/boot/heartbeat, pre-61) fall back to
+    expiry only — never steal a live legacy holder early."""
+    now = int(time.time()) if now is None else int(now)
+    if not row or not row.get("token"):
+        return True
+    boot = str(row.get("boot_id") or "")
+    if boot and boot != _boot_id():
+        return True
+    pid = int(row.get("pid") or 0)
+    if pid and boot:
+        # Same container: the pid must be alive AND (for a
+        # subscriber) really that account's self process.
+        if uid is not None and int(uid) != OWNER_ID:
+            if not _process_is_subscriber(pid, int(uid)):
+                return True
+        else:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return True
+    beat = int(row.get("heartbeat_at") or 0)
+    if beat and now - beat > LEASE_HEARTBEAT_STALE:
+        return True
+    return False
 
 
 def acquire_session_lease(token, ttl=SESSION_LEASE_TTL, now=None,
-                          path=None):
+                          path=None, uid=None):
     """Claim (or renew, when token already holds it) the lease.
     True when this process may connect the session. Atomic via
-    BEGIN IMMEDIATE so two containers cannot both win."""
+    BEGIN IMMEDIATE so two containers cannot both win.
+    Edit 61 — takeover is no longer expiry-only: a holder that
+    is dead/foreign/recycled/stale-heartbeat (the 2026-12-17
+    deadlock: adopted waiters stuck on a lease whose holder
+    never connected and never released) is taken over at once,
+    with the reason logged. Renewal runs on a dedicated thread
+    (see _lease_renewal_thread) so a busy/blocked event loop
+    (sync Bot API HTTP, panel compose) can no longer starve
+    the 20s TTL and flap the session every ~21s."""
     now = int(time.time()) if now is None else int(now)
     try:
         conn = db(path)
@@ -502,18 +577,34 @@ def acquire_session_lease(token, ttl=SESSION_LEASE_TTL, now=None,
             conn.execute("BEGIN IMMEDIATE")
             _ensure_lease_table(conn)
             row = conn.execute(
-                "SELECT token, expires_at FROM self_lease WHERE id = 1"
-            ).fetchone()
-            if row and row[0] and row[0] != token \
-                    and int(row[1] or 0) > now:
+                "SELECT * FROM self_lease WHERE id = 1").fetchone()
+            row = dict(row) if row else None
+            if row and row.get("token") \
+                    and row["token"] != token \
+                    and int(row.get("expires_at") or 0) > now \
+                    and not _lease_holder_dead(row, uid=uid,
+                                               now=now):
                 conn.execute("ROLLBACK")
                 return False
+            if row and row.get("token") \
+                    and row["token"] != token:
+                log("session lease takeover: previous holder "
+                    "pid=%s boot=%s heartbeat_age=%ss "
+                    "expires_in=%ss"
+                    % (row.get("pid"),
+                       str(row.get("boot_id") or "")[:8],
+                       now - int(row.get("heartbeat_at") or now),
+                       int(row.get("expires_at") or 0) - now))
             conn.execute(
-                "INSERT INTO self_lease (id, token, expires_at) "
-                "VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "INSERT INTO self_lease (id, token, expires_at, "
+                "pid, boot_id, heartbeat_at) VALUES "
+                "(1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                 "token = excluded.token, "
-                "expires_at = excluded.expires_at",
-                (str(token), now + int(ttl)),
+                "expires_at = excluded.expires_at, "
+                "pid = excluded.pid, boot_id = excluded.boot_id, "
+                "heartbeat_at = excluded.heartbeat_at",
+                (str(token), now + int(ttl), os.getpid(),
+                 _boot_id(), now),
             )
             conn.execute("COMMIT")
             return True
@@ -521,8 +612,8 @@ def acquire_session_lease(token, ttl=SESSION_LEASE_TTL, now=None,
             conn.close()
     except Exception as e:
         # A lease read/write failure must not wedge the self
-        # forever; log loudly and let the caller retry next pass
-        # (False = do not connect yet).
+        # forever; log loudly (disk-full/locked look exactly
+        # like "held" to the waiter — name the real reason).
         log("session lease failed:", e)
         return False
 
@@ -1584,9 +1675,84 @@ def cleanup_storage(base_dir=None, now=None, dl_max_bytes=None,
         log("storage cleanup EMERGENCY: free was %.1f MB, "
             "freed %.1f MB" % (free / 1048576.0,
                                stats["emergency_freed"] / 1048576.0))
+    # Edit 61 store-nothing: done/failed helper_actions and
+    # seen-update rows accumulated forever in every db (the
+    # overnight disk climb). Prune >1 day, checkpoint WAL.
+    try:
+        stats["db_rows"] = prune_old_db_rows(base, now=now)
+    except Exception as e:
+        log("storage cleanup: db prune failed:", e)
     if any(stats.values()):
         log("storage cleanup:", stats)
     return stats
+
+
+def prune_old_db_rows(base_dir=None, now=None):
+    """Edit 61 — delete bookkeeping rows older than a day from
+    the main + per-user dbs (done/failed helper_actions,
+    helper_seen_updates) and checkpoint WAL files so they do
+    not grow unbounded. Sessions/settings/state untouched.
+    Returns rows deleted."""
+    base = _storage_base_dir(base_dir)
+    now = int(time.time() if now is None else now)
+    cutoff = now - 86400
+    deleted = 0
+    try:
+        names = [n for n in os.listdir(base)
+                 if n.endswith(".db")]
+    except OSError:
+        return 0
+    for name in names:
+        path = os.path.join(base, name)
+        try:
+            with db(path) as c:
+                for sql in (
+                        "DELETE FROM helper_actions WHERE "
+                        "status != 'pending' AND created_at < ?",
+                        "DELETE FROM helper_seen_updates WHERE "
+                        "processed_at < ?"):
+                    try:
+                        cur = c.execute(sql, (cutoff,))
+                        deleted += max(0, cur.rowcount or 0)
+                    except Exception:
+                        pass
+                try:
+                    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception:
+                    pass
+        except Exception as e:
+            log("db prune failed for", name, e)
+    return deleted
+
+
+def storage_report(base_dir=None):
+    """Edit 61 diagnostics: bytes by area (dl, caches, dbs,
+    wal) so the next disk climb names its culprit in logs."""
+    base = _storage_base_dir(base_dir)
+    report = {"dl": 0, "cache": 0, "db": 0, "wal": 0,
+              "other": 0}
+    try:
+        for root, _dirs, files in os.walk(base):
+            for name in files:
+                path = os.path.join(root, name)
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    continue
+                rel = os.path.relpath(path, base)
+                if rel.startswith("dl" + os.sep):
+                    report["dl"] += size
+                elif "selfbot_cache" in rel:
+                    report["cache"] += size
+                elif name.endswith(("-wal", "-shm", "-journal")):
+                    report["wal"] += size
+                elif name.endswith(".db"):
+                    report["db"] += size
+                else:
+                    report["other"] += size
+    except OSError:
+        pass
+    return report
 
 
 def ensure_storage_space(required_bytes, base_dir=None, reserve=None):
@@ -1761,6 +1927,55 @@ def get_account_row(user_id, path=None):
             return dict(r) if r else None
     except Exception:
         return None
+
+
+def subscription_live(row, now=None):
+    """Edit 61 — THE old-subscriber root cause. An unlimited /
+    legacy subscription carries expires_at = 0 or NULL. PHP
+    selfSubscriptionLive() and helper.is_active_subscriber()
+    both treat 0 as LIVE (unlimited), but _check_subscription
+    used `expires_at <= now`, so every old unlimited account
+    was flipped to status='expired', disconnected, and never
+    respawned (the supervisor only spawns 'active' rows) — no
+    panel, no commands, forever. New subscribers always get a
+    future expires_at, so they were fine. One rule everywhere:
+    no row = not live; expires_at 0/NULL = unlimited = live;
+    otherwise live until expires_at. Status is NOT consulted:
+    a stale 'expired' status on a live row is repaired by the
+    supervisor / _check_subscription, never trusted."""
+    if not row:
+        return False
+    try:
+        expires = int(row.get("expires_at") or 0)
+    except (TypeError, ValueError, AttributeError):
+        expires = 0
+    if not expires:
+        return True
+    return expires > int(time.time() if now is None else now)
+
+
+def repair_subscription_status(uid, row=None, now=None,
+                               path=None):
+    """Edit 61 self-healing: a live row stuck at status='expired'
+    (written by the pre-61 expiry bug) is flipped back to
+    'active'. Returns True when a repair was written."""
+    row = get_account_row(uid, path=path) if row is None else row
+    if not subscription_live(row, now=now):
+        return False
+    if (row.get("status") or "") == "active":
+        return False
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            c.execute(
+                "UPDATE selfbot_accounts SET status = 'active' "
+                "WHERE user_id = ?", (int(uid),))
+        log("subscription: repaired stale status for", uid,
+            "(was %r, expires_at=%r — live row)"
+            % (row.get("status"), row.get("expires_at")))
+        return True
+    except Exception as e:
+        log("subscription status repair failed for", uid, e)
+        return False
 
 
 def is_owner_or_admin(user_id, path=None):
@@ -2831,6 +3046,8 @@ def subscription_box_value(uid, row, now=None):
         expires = int(row.get("expires_at") or 0)
     except (TypeError, ValueError, AttributeError):
         expires = 0
+    if not expires:
+        return "نامحدود"  # Edit 61: legacy unlimited row
     left = expires - int(now)
     if left <= 0:
         return "تموم شده"
@@ -4644,6 +4861,104 @@ class _AdoptedProc:
         _kill_pid(self.pid)
 
 
+def db_integrity_ok(path=None):
+    """Edit 61 — PRAGMA quick_check on one db file. True when
+    healthy (or the file does not exist yet); False only on a
+    real corruption report / unreadable header. Never raises."""
+    p = path or DB_PATH
+    if not os.path.exists(p):
+        return True
+    try:
+        conn = sqlite3.connect(p, timeout=10)
+        try:
+            rows = conn.execute("PRAGMA quick_check").fetchall()
+        finally:
+            conn.close()
+        return bool(rows) and all(
+            str(r[0]).lower() == "ok" for r in rows)
+    except Exception as e:
+        log("db integrity check failed for", p, e)
+        return False
+
+
+# Tables whose contents must survive a corrupt-db salvage:
+# session/settings/helper/panel — never the recent-media cache.
+_SALVAGE_TABLES = (
+    "self_accounts", "self_login", "selfbot_state",
+    "self_helper", "helper_panel_state", "selfbot_enemies",
+    "selfbot_managers",
+)
+
+
+def salvage_corrupt_db(path=None):
+    """Edit 61 — disk-full aftermath: if a per-user db is
+    corrupt, quarantine it (rename, never delete) and rebuild a
+    fresh db carrying over every salvageable session/settings
+    row, table by table, ignoring per-table failures. The
+    recent-media cache is dropped (it is re-cacheable); the
+    session and settings are preserved whenever readable.
+    Returns True when a salvage happened. Healthy db: no-op."""
+    p = path or DB_PATH
+    if db_integrity_ok(p):
+        return False
+    log("db corrupt, salvaging session/settings from", p)
+    salvaged = {}
+    try:
+        conn = sqlite3.connect(p, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            for table in _SALVAGE_TABLES:
+                try:
+                    cols = [r[1] for r in conn.execute(
+                        "PRAGMA table_info(%s)" % table)]
+                    if not cols:
+                        continue
+                    rows = [dict(r) for r in conn.execute(
+                        "SELECT * FROM %s" % table)]
+                    salvaged[table] = (cols, rows)
+                except Exception as e:
+                    log("salvage: table", table, "unreadable:", e)
+        finally:
+            conn.close()
+    except Exception as e:
+        log("salvage: corrupt db unreadable:", e)
+    quarantine = "%s.corrupt-%d" % (p, int(time.time()))
+    try:
+        os.rename(p, quarantine)
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                os.rename(p + suffix, quarantine + suffix)
+            except OSError:
+                pass
+    except OSError as e:
+        log("salvage: quarantine rename failed:", e)
+        return False
+    log("salvage: corrupt db quarantined as", quarantine)
+    try:
+        ensure_selfbot_schema(p)
+        with db(p) as c:
+            for table, (cols, rows) in salvaged.items():
+                have = [r[1] for r in c.execute(
+                    "PRAGMA table_info(%s)" % table)]
+                use = [col for col in cols if col in have]
+                if not use or not rows:
+                    continue
+                sql = ("INSERT OR IGNORE INTO %s (%s) VALUES (%s)"
+                       % (table, ",".join(use),
+                          ",".join("?" * len(use))))
+                for row in rows:
+                    try:
+                        c.execute(sql, [row.get(col)
+                                        for col in use])
+                    except Exception:
+                        pass
+        log("salvage: rebuilt", p, "tables:",
+            {t: len(r) for t, (_c, r) in salvaged.items()})
+    except Exception as e:
+        log("salvage: rebuild failed:", e)
+    return True
+
+
 def ensure_selfbot_schema(path=None):
     """Create every table a self-bot process needs in its own db."""
     with db(path) as c:
@@ -5771,7 +6086,7 @@ GUIDE_TEXT_2 = (
     "<b>۲۰. ست هلپر</b>\n"
     "<code>ست هلپر [توکن]</code> — توکن هلپر رو از BotFather بگیر و ست کن؛ پنل با دستور <code>پنل</code> همون‌جا احضار می‌شه (اینلاین با /setinline، /start لازم نیست)؛ <code>ست هلپر حذف</code> حذفش می‌کنه.\n\n"
     "<b>۲۱. تبدیل به لینک</b>\n"
-    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ با درصد پیشرفت تبدیل به لینک موقت سرور می‌شه (۶ ساعت).\n\n"
+    "<code>تبدیل به لینک</code> — روی یه ویدیو یا فایل ریپلای کن؛ با درصد پیشرفت تبدیل به لینک موقت سرور می‌شه (۲ ساعت).\n\n"
     "<b>متفرقه</b>\n"
     "<code>نمایش آنلاین بودن روشن</code> / <code>نمایش آفلاین بودن روشن</code> / <code>نمایش درحال تایپ روشن</code> / <code>نمایش درحال ارسال ویدیو روشن</code> / <code>نمایش درحال بازی روشن</code> — وضعیتت رو اون‌جوری نشون می‌ده (خاموشش هم با «خاموش»).\n"
     "<code>نرخ ارز</code> — نرخ زنده دلار، یورو، تتر، طلا و سکه (تومان). <code>چک لست سین @یوزرنیم</code> — آنلاین/آفلاین شدنش رو با تایم دقیق و مدت گزارش می‌ده؛ مقصد با <code>چک لست سین @یوزرنیم سیو مسیج</code> یا <code>هلپر بات</code>. <code>شمارش پیام روشن</code> — تا وقتی خاموشش نکنی می‌شمره (حتی بعد از ری‌استارت). نمایش آنلاین/آفلاین استثناهای حریم خصوصیت رو پاک نمی‌کنه.\n\n"
@@ -6262,6 +6577,8 @@ class SelfBot:
             os.getpid(), int(time.time() * 1000),
             "".join(random.choice("0123456789abcdef") for _ in range(12)))
         self._lease_held = False
+        self._lease_thread = None
+        self._lease_lost = threading.Event()
         self._auth_retry_after = 0.0
         self._auth_backoff = 60.0
         # Edit 52 — متفرقه/بازی/پاکسازی/اتو کلیکر runtime state.
@@ -6289,6 +6606,39 @@ class SelfBot:
         self._delivery_lock = None     # asyncio.Lock, lazy
         self._autoclicker_engine = None
         self._account_deleted = False
+
+    def _start_lease_thread(self):
+        """Edit 61 — renew the lease from a dedicated thread.
+        The event loop routinely blocks for seconds on sync
+        Bot API HTTP / panel compose / ffmpeg; renewal inside
+        the run loop starved the old 20s TTL, the lease expired
+        under a LIVE holder, a waiter took over, and the two
+        flapped the same session (Rudi reconnecting every
+        ~21s). The thread only touches SQLite; on loss it sets
+        _lease_lost and the run loop disconnects."""
+        if self._lease_thread is not None \
+                and self._lease_thread.is_alive():
+            return
+        self._lease_lost.clear()
+
+        def _renew():
+            while self._lease_held:
+                time.sleep(5)
+                if not self._lease_held:
+                    break
+                if not acquire_session_lease(
+                        self._lease_token, uid=self.owner_id):
+                    log("session lease lost (renewal thread)")
+                    self._lease_lost.set()
+                    break
+
+        self._lease_thread = threading.Thread(
+            target=_renew, name="lease-renewal", daemon=True)
+        self._lease_thread.start()
+
+    def _wait_for_lease(self):
+        return acquire_session_lease(
+            self._lease_token, uid=self.owner_id)
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -6663,8 +7013,8 @@ class SelfBot:
                     try:
                         data = await asyncio.wait_for(
                             asyncio.to_thread(
-                                fetch_currency_data, timeout=4),
-                            timeout=5)
+                                fetch_currency_data, timeout=2),
+                            timeout=2.5)
                     except Exception:
                         data = {}
                 if data:
@@ -6714,7 +7064,10 @@ class SelfBot:
             composed_path = os.path.join(
                 CACHE_DIR, "panel_home_%d_%s.jpg"
                 % (self.owner_id, state_hash[:10]))
-            if not compose_panel_image(
+            # Edit 61 speed: compose (~0.3s CPU) off the event
+            # loop — it also starved lease renewal pre-61.
+            if not await asyncio.to_thread(
+                    compose_panel_image,
                     profile_path, name, composed_path,
                     sub_value=sub_value, user_id=self.owner_id,
                     self_on=self_is_on(), bio=bio,
@@ -7033,7 +7386,13 @@ class SelfBot:
     def _helper_inline_edit(self, inline_message_id, text,
                             keyboard=None, caption=False):
         """Edit a helper inline message by its inline_message_id.
-        True when Telegram accepted. Never sends anywhere else."""
+        True when Telegram accepted. Never sends anywhere else.
+        Edit 61: «message is not modified» is SUCCESS (the old
+        code counted it as failure, so the autoclicker resent a
+        duplicate checklist with a live stale لغو button); a
+        429 flood-wait is retried once after retry_after
+        (capped); every real rejection logs its description —
+        silent edit failure was undebuggable."""
         if not inline_message_id:
             return False
         data = {"inline_message_id": inline_message_id,
@@ -7041,14 +7400,33 @@ class SelfBot:
         data["caption" if caption else "text"] = text
         if keyboard is not None:
             data["reply_markup"] = {"inline_keyboard": keyboard}
-        try:
-            res = self.helper_api(
-                "editMessageCaption" if caption
-                else "editMessageText", data)
-        except Exception as e:
-            log("helper inline edit failed:", e)
+        method = ("editMessageCaption" if caption
+                  else "editMessageText")
+        for attempt in range(2):
+            try:
+                res = self.helper_api(method, data)
+            except Exception as e:
+                log("helper inline edit failed:", e)
+                return False
+            if res and res.get("ok"):
+                return True
+            desc = str((res or {}).get("description") or "")
+            if "not modified" in desc.lower():
+                return True
+            retry_after = int(((res or {}).get("parameters")
+                               or {}).get("retry_after") or 0)
+            if attempt == 0 and (retry_after
+                                 or (res or {}).get(
+                                     "error_code") == 429):
+                wait = min(max(retry_after, 1), 5)
+                log("helper inline edit flood-wait %ss; retrying"
+                    % wait)
+                time.sleep(wait)
+                continue
+            log("helper inline edit rejected: %s"
+                % (desc or res))
             return False
-        return bool(res and res.get("ok"))
+        return False
 
     async def _record_panel(self, kind, page, chat_id, clicked,
                             token=""):
@@ -7681,9 +8059,29 @@ class SelfBot:
             log("panel_menu: no helper set, keeping the photo panel")
             return
         if not await self._delete_panel_message(payload):
-            log("panel_menu: photo not deleted, NOT summoning the "
-                "menu next to it")
-            return
+            # Edit 61: aborting here left the panel STUCK on
+            # دستورات/راهنما forever (every بازگشت re-queued the
+            # same failing swap). Edit the existing message
+            # into the menu in place instead.
+            log("panel_menu: photo not deleted, editing in place")
+            inline_id = str((payload or {}).get(
+                "inline_message_id") or "") or str(
+                get_panel_state(self.owner_id).get(
+                    "inline_message_id") or "")
+            import helper as _helper61
+            text, kb = _helper61.render_page(
+                self.owner_id, "menu",
+                get_panel_state(self.owner_id))
+            if inline_id and (self._helper_inline_edit(
+                    inline_id, text, kb, caption=True)
+                    or self._helper_inline_edit(
+                        inline_id, text, kb)):
+                set_panel_state(self.owner_id, page="menu",
+                                panel_kind="menu", awaiting="")
+                return
+            # Last resort: summon anyway (a duplicate menu
+            # beats a dead panel).
+            log("panel_menu: in-place edit failed, summoning")
         clicked, token = await self._summon_inline(
             chat_id, "گزینه ها", "menu")
         if clicked is False:
@@ -10457,6 +10855,8 @@ class SelfBot:
             return
         if chat_kind == "channel" and not recent_channel_is_on():
             return
+        if chat_kind == "pv" and not recent_is_on():
+            return  # Edit 61: store nothing when ریسنت is off
         chat_id = getattr(event, "chat_id", None)
         if not chat_id or int(chat_id) == (self.me.id if self.me else 0):
             return  # Saved Messages to self — nothing to recover there
@@ -10653,6 +11053,15 @@ class SelfBot:
                        recent_group_is_on() if row_kind == "group"
                        else recent_channel_is_on())
             if not kind_on:
+                # Edit 61 leak: row deleted with remove_file=
+                # False and this continue left the media file
+                # on disk forever.
+                _p = row.get("media_path") or ""
+                if _p:
+                    try:
+                        os.remove(_p)
+                    except OSError:
+                        pass
                 continue
             name = (row.get("sender_name") or "").strip()
             uname = (row.get("sender_username") or "").strip()
@@ -11514,11 +11923,24 @@ class SelfBot:
             elif action == "delete_stop":
                 self._delete_cancelled = True
             elif action == "autoclicker_cancel":
-                if self._autoclicker_engine is not None:
-                    self._autoclicker_engine.cancel()
+                # Edit 61: a stale لغو from a duplicate/previous
+                # checklist must not cancel the CURRENT run
+                # (it ate the leave-ask: «📌 چنل‌ها موندن»).
+                _eng = self._autoclicker_engine
+                if _eng is not None and str(
+                        payload.get("run_id") or "") in (
+                        "", _eng.run_id):
+                    _eng.cancel()
+                elif _eng is not None:
+                    log("autoclicker: stale cancel ignored "
+                        "(run %s != %s)"
+                        % (payload.get("run_id"), _eng.run_id))
             elif action == "autoclicker_choice":
-                if self._autoclicker_engine is not None:
-                    self._autoclicker_engine.choose(
+                _eng = self._autoclicker_engine
+                if _eng is not None and str(
+                        payload.get("run_id") or "") in (
+                        "", _eng.run_id):
+                    _eng.choose(
                         str(payload.get("choice") or ""))
             elif action == "cleanup_cancel":
                 self._cleanup_cancelled = True
@@ -11728,18 +12150,39 @@ class SelfBot:
         entity and on the raw chat id.  MessageEmpty / None
         entries are gone; a fetched message is alive whatever
         pts said."""
+        def _peer_marked(g):
+            peer = getattr(g, "peer_id", None)
+            if peer is None:
+                return None
+            for attr, sign in (("user_id", 1), ("chat_id", -1)):
+                v = getattr(peer, attr, None)
+                if v:
+                    return sign * int(v)
+            v = getattr(peer, "channel_id", None)
+            if v:
+                return -1000000000000 - int(v)
+            return None
+
         def _alive(got):
             if got is None:
                 return False
             items = got if isinstance(got, (list, tuple)) \
                 else [got]
-            # Raw GetMessages wraps in .messages.
             wrapped = getattr(got, "messages", None)
             if wrapped is not None:
                 items = list(wrapped)
-            return any(g is not None
-                       and type(g).__name__ != "MessageEmpty"
-                       for g in items)
+            for g in items:
+                if g is None or type(g).__name__ == "MessageEmpty":
+                    continue
+                # Edit 61: a fetched message from a DIFFERENT
+                # chat (global-id collision in PV space) is not
+                # proof our dice survived.
+                marked = _peer_marked(g)
+                if marked is not None and chat_id \
+                        and marked != int(chat_id):
+                    continue
+                return True
+            return False
 
         is_channel = int(chat_id or 0) <= -1000000000000
         if not is_channel:
@@ -12053,6 +12496,35 @@ class SelfBot:
             self._fun_last_report = report
             log("fun cheat report: %s" % report)
             if alive:
+                # Edit 61: Telegram refused every immediate
+                # delete (pts_count=0, 554 log lines). Retry in
+                # the background with real backoff — a dice
+                # message may only become deletable once the
+                # roll settles — and log the outcome. The
+                # honest report below still fires if it fails.
+                _losers = [a for a in losers(keep_id)
+                           if a["id"] in alive]
+
+                async def _delayed_sweep(_losers=_losers):
+                    for _wait in (5, 15, 30, 60):
+                        await asyncio.sleep(_wait)
+                        _still = []
+                        for _a in _losers:
+                            if await self._fun_delete_one(
+                                    _a["msg"], entity, chat_id):
+                                _a["deleted"] = True
+                            else:
+                                _still.append(_a)
+                        _losers = _still
+                        log("fun cheat delayed sweep: %d "
+                            "losers left in chat %s"
+                            % (len(_losers), chat_id))
+                        if not _losers:
+                            return
+                try:
+                    asyncio.create_task(_delayed_sweep())
+                except Exception:
+                    pass
                 # Honest private report (helper PV / Saved,
                 # never the opponent chat): Telegram refused
                 # or no-op'd the revoke delete for these ids.
@@ -13565,9 +14037,16 @@ class SelfBot:
         reg = "hreg:autoclicker:" + reg_token
         holder = {"inline_message_id": "", "msg_id": 0,
                   "chat_id": chat_id, "last_text": "",
-                  "edit_fails": 0}
+                  "edit_fails": 0, "lock": asyncio.Lock()}
 
         async def edit_checklist(snapshot):
+            # Edit 61: serialize emits — a prompt emit and the
+            # final emit racing could land out of order and the
+            # final (no buttons) overwrote the leave-ask.
+            async with holder["lock"]:
+                return await _edit_checklist_locked(snapshot)
+
+        async def _edit_checklist_locked(snapshot):
             """Edit the checklist in place; Edit 59: when the
             edit fails (flood / inline-callback rejection —
             Ali's last AniPlus episode froze at 0% with only
@@ -13615,12 +14094,26 @@ class SelfBot:
             keyboard = list(kb) + [[{
                 "text": "⏳", "callback_data": reg,
                 "style": "primary"}]]
+            _old_msg_id = holder["msg_id"]
             sent = await self._helper_inline_send(
                 chat_id, text, keyboard=keyboard, register=reg)
             if sent is not None and (
                     sent.get("inline_message_id")
                     or sent.get("msg_id")):
                 holder["msg_id"] = int(sent.get("msg_id") or 0)
+                # Edit 61: remove the stale checklist so its
+                # لغو/choice buttons cannot fire into this run
+                # (duplicate messages + eaten leave-ask).
+                if _old_msg_id and _old_msg_id != holder["msg_id"] \
+                        and self.client:
+                    try:
+                        await self.client.delete_messages(
+                            chat_id, [_old_msg_id])
+                        self._note_self_deleted(
+                            chat_id, _old_msg_id)
+                    except Exception as e:
+                        log("autoclicker stale checklist "
+                            "delete failed:", e)
                 holder["inline_message_id"] = str(
                     sent.get("inline_message_id") or "")
                 holder["last_text"] = text
@@ -14591,7 +15084,7 @@ class SelfBot:
     # which has had this long since spawn/adoption) is hung or
     # wedged before its first beat: terminate + respawn it instead
     # of leaving the account dead forever.
-    CHILD_HEARTBEAT_TIMEOUT = 240
+    CHILD_HEARTBEAT_TIMEOUT = 150  # Edit 61: was 240
 
     async def _supervise(self):
         """Keep one subprocess per active subscriber account. Runs
@@ -14619,9 +15112,19 @@ class SelfBot:
         try:
             with db(MAIN_DB_PATH) as c:
                 rows = c.execute(
-                    "SELECT user_id FROM selfbot_accounts WHERE status = 'active'"
-                ).fetchall()
-            active = {int(r[0]) for r in rows}
+                    "SELECT * FROM selfbot_accounts").fetchall()
+            # Edit 61 — live = subscription_live() (expires_at
+            # 0/NULL = unlimited legacy rows), NOT status alone:
+            # the pre-61 bug flipped old unlimited accounts to
+            # 'expired' and the old WHERE status='active' then
+            # never respawned them. Repair + spawn every live row.
+            active = set()
+            for r in rows:
+                row = dict(r)
+                if subscription_live(row):
+                    repair_subscription_status(
+                        int(row["user_id"]), row=row)
+                    active.add(int(row["user_id"]))
         except Exception as e:
             log("supervisor: accounts read failed, skipping pass:", e)
             return
@@ -14662,6 +15165,27 @@ class SelfBot:
             beat = get_last_beat(user_db_path(uid))
             last_alive = max(started, beat or 0)
             if now - last_alive > self.CHILD_HEARTBEAT_TIMEOUT:
+                # Edit 61: if the lease is held by a DIFFERENT
+                # pid than the tracked child, that duplicate is
+                # the wedged holder starving the waiter — kill
+                # it (identity-checked) so the waiter takes over
+                # instead of respawning waiters forever.
+                try:
+                    _linfo = lease_info(user_db_path(uid)) or {}
+                    _hpid = int(_linfo.get("pid") or 0)
+                    if _hpid and _hpid != getattr(proc, "pid", 0) \
+                            and _process_is_subscriber(_hpid, uid):
+                        log("supervisor: killing wedged lease "
+                            "holder pid %d for %s (tracked "
+                            "child pid %s, no heartbeat %ds)"
+                            % (_hpid, uid,
+                               getattr(proc, "pid", "?"),
+                               int(now - last_alive)))
+                        _kill_pid(_hpid)
+                        self._child_started_at[uid] = now
+                        continue
+                except Exception as e:
+                    log("supervisor lease-holder check failed:", e)
                 log("supervisor: child for", uid,
                     "has no heartbeat for %ds; restarting"
                     % int(now - last_alive))
@@ -14712,9 +15236,9 @@ class SelfBot:
         if row is None:
             log("subscription: account removed, exiting")
             raise SystemExit(0)
-        expires_at = int(row.get("expires_at") or 0)
-        status = row.get("status") or ""
-        if status != "active" or expires_at <= int(time.time()):
+        # Edit 61: expires_at 0/NULL = unlimited (legacy rows);
+        # a stale 'expired' status on a live row self-heals.
+        if not subscription_live(row):
             if not self.expired:
                 # Edit 39 — the expiry is now WRITTEN BACK: the row
                 # used to stay 'active' forever (nothing ever wrote
@@ -14765,6 +15289,7 @@ class SelfBot:
                     self.handler_registered = False
                     log("subscription expired; waiting for a renewal")
             return
+        repair_subscription_status(self.owner_id, row=row)
         if self.expired:
             if self.me:
                 # Connected again already (e.g. a manual login) —
@@ -14876,9 +15401,37 @@ class SelfBot:
         # failure falls through to the loop instead of killing the
         # process.
         try:
+            salvage_corrupt_db()
+        except Exception as e:
+            log("db salvage failed:", e)
+        try:
             ensure_selfbot_schema()
         except Exception as e:
             log("schema setup failed:", e)
+        # Edit 61 stale-state repair (old rows): a panel left
+        # mid-flow / awaiting a reply across deploys, or a
+        # spam_running flag with no task, must not wedge the
+        # account; a lease row from a dead holder expires on
+        # its own (20s TTL) and is only logged here.
+        try:
+            _st = get_panel_state(self.owner_id)
+            if _st.get("awaiting") or _st.get("spam_running"):
+                log("stale panel state repaired: awaiting=%r "
+                    "spam_running=%r page=%r"
+                    % (_st.get("awaiting"),
+                       _st.get("spam_running"), _st.get("page")))
+            set_panel_state(self.owner_id, awaiting="",
+                            spam_running=0, spam_job_id=0)
+        except Exception as e:
+            log("stale panel repair failed:", e)
+        log("diagnostics: uid=%s owner=%s session=%s helper=%s "
+            "self_on=%s sub_live=%s"
+            % (self.owner_id, self.is_owner,
+               bool(get_session()),
+               bool(get_helper(self.owner_id)),
+               self_is_on(),
+               True if self.is_owner else subscription_live(
+                   get_account_row(self.owner_id))))
         try:
             self.restore_uptime()
         except Exception as e:
@@ -14896,10 +15449,31 @@ class SelfBot:
         # as logged out), and its pidfile overwrote the live
         # child's, so the supervisor adopted the waiter. Only the
         # lease holder heartbeats / owns the pidfile.
-        while not acquire_session_lease(self._lease_token):
-            log("session lease held by another process; waiting")
+        _lease_wait_since = time.time()
+        while not self._wait_for_lease():
+            _info = lease_info() or {}
+            log("session lease held by pid %s (heartbeat %ss "
+                "ago, expires in %ss); waiting %ds"
+                % (_info.get("pid"),
+                   int(time.time()) - int(
+                       _info.get("heartbeat_at")
+                       or time.time()),
+                   int(_info.get("expires_at") or 0)
+                   - int(time.time()),
+                   int(time.time() - _lease_wait_since)))
+            if time.time() - _lease_wait_since > 60:
+                # Edit 61: a waiter must never wait forever.
+                # acquire already takes over dead/stale holders;
+                # still here means DB writes are failing (disk
+                # full / locked) — free space and keep trying.
+                try:
+                    cleanup_storage()
+                except Exception as e:
+                    log("lease-wait cleanup failed:", e)
+                _lease_wait_since = time.time()
             await asyncio.sleep(5)
         self._lease_held = True
+        self._start_lease_thread()
         if not self.is_owner:
             _write_pidfile(self.owner_id)
         try:
@@ -14942,8 +15516,7 @@ class SelfBot:
             # Edit 49 — renew the lease every pass; if it was taken
             # over (we were presumed dead), disconnect at once and
             # wait to re-acquire rather than double-connecting.
-            if self._lease_held and not acquire_session_lease(
-                    self._lease_token):
+            if self._lease_held and self._lease_lost.is_set():
                 log("session lease lost; disconnecting and waiting")
                 self._lease_held = False
                 if not self.is_owner:
@@ -14956,8 +15529,9 @@ class SelfBot:
                     pass
                 self.client = None
             if not self._lease_held:
-                if acquire_session_lease(self._lease_token):
+                if self._wait_for_lease():
                     self._lease_held = True
+                    self._start_lease_thread()
                     if not self.is_owner:
                         _write_pidfile(self.owner_id)
                     heartbeat(connected=False)
@@ -15026,6 +15600,9 @@ class SelfBot:
                 try:
                     if self.is_owner:
                         cleanup_storage()
+                        log("storage report (MB):", {
+                            k: round(v / 1048576.0, 1)
+                            for k, v in storage_report().items()})
                     else:
                         prune_cache()
                         prune_dl_dir()
