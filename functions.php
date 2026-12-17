@@ -4933,7 +4933,8 @@ function attackerSpeedSet($mode, $msgs)
 function anonChatHasAccess($uid)
 {
     global $db;
-    if ((int)$uid === (int)OWNER_ID) return true;
+    // Edit 63/64: added main owners are identical to root.
+    if (isMainOwner($uid)) return true;
     ensureEdit55Tables();
     try {
         $stmt = $db->prepare("SELECT user_id FROM anon_chat_access WHERE user_id = ?");
@@ -6218,6 +6219,17 @@ function anonSend($requesterId, $payload)
     global $db;
     $requesterId = (int)$requesterId;
     $payload = is_array($payload) ? $payload : [];
+    // Edit 64 — attacker options belong to the ATTACKER only.
+    // A self-account chat (account_id set, not "attacker") may
+    // never run spam/for/etc. through this path; normal chat
+    // for self accounts goes via anon_self_send (queued to
+    // that account's own self process).
+    $acct64 = $payload["account_id"] ?? "attacker";
+    if ((string)$acct64 !== "attacker" && (string)$acct64 !== ""
+        && (int)$acct64 !== 0) {
+        return ["ok" => false,
+            "error" => "گزینه‌های اتکر (اسپم/فور/…) فقط برای اتکره — این اکانت سلفه، فقط چت معمولی داره."];
+    }
     $chatId = (int)($payload["group_id"] ?? 0);
     $mode = (string)($payload["mode"] ?? "chat");
     $text = mb_substr(trim((string)($payload["text"] ?? "")), 0, 4096);
@@ -6608,6 +6620,140 @@ function anonSendSingle($chatId, $mode, $text, $replyTo, $payload, $requesterId 
         ],
     ]];
 }
+// ---------------------------------------------------------------------
+// Edit 64 — چت ناشناس accounts row: the attacker (default, as
+// before) + every account that has a self. Selecting a self
+// account lists ALL its dialogs (پیوی‌ها، بات‌ها، گروه‌ها with
+// counts) and opens normal chat only — attacker options
+// (اسپم/فور/…) exist ONLY on the attacker, enforced here and
+// in anonSend. Self-account work is queued to that account's
+// own self process (helper_actions mini_anon_* in its db,
+// result panel_result_anon_* in the same db, nonce-matched).
+// Self accounts are main-owner only; granted anon users keep
+// the attacker only.
+// ---------------------------------------------------------------------
+function anonAccountsList($callerUid)
+{
+    $out = [[
+        "id" => "attacker", "kind" => "attacker",
+        "name" => "اتکر", "username" => "",
+        "photo" => null, "alive" => true,
+    ]];
+    if (!isMainOwner($callerUid)) return $out;
+    // Root's own self first, then active subscribers.
+    $seen = [];
+    $add = function ($uid, $name, $username, $alive)
+        use (&$out, &$seen) {
+        $uid = (int)$uid;
+        if ($uid <= 0 || isset($seen[$uid])) return;
+        $seen[$uid] = true;
+        $out[] = [
+            "id" => $uid, "kind" => "self",
+            "name" => trim((string)$name) !== ""
+                ? (string)$name
+                : ($username !== "" ? "@" . $username
+                    : ("ID: " . $uid)),
+            "username" => (string)$username,
+            "photo" => "photo.php?user=" . $uid,
+            "alive" => (bool)$alive,
+        ];
+    };
+    $rootRow = null;
+    try {
+        global $db;
+        $stmt = $db->prepare(
+            "SELECT first_name, username FROM self_accounts "
+            . "WHERE user_id = ?");
+        $stmt->execute([(int)OWNER_ID]);
+        $rootRow = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Exception $e) {
+    }
+    if ($rootRow) {
+        $add(OWNER_ID, $rootRow["first_name"] ?? "",
+            $rootRow["username"] ?? "", true);
+    }
+    foreach (selfAccountsList() as $a) {
+        if (($a["status"] ?? "") !== "active") continue;
+        $exp = (int)($a["expires_at"] ?? 0);
+        if ($exp !== 0 && $exp <= time()) continue;
+        $add($a["user_id"], $a["first_name"] ?? "",
+            $a["username"] ?? "", !empty($a["alive"]));
+    }
+    return $out;
+}
+function anonSelfAccountAllowed($callerUid, $accountId)
+{
+    if (!isMainOwner($callerUid)) return false;
+    foreach (anonAccountsList($callerUid) as $a) {
+        if ((string)$a["id"] === (string)(int)$accountId
+            && $a["kind"] === "self") return true;
+    }
+    return false;
+}
+function anonSelfDb($accountId)
+{
+    global $db;
+    $accountId = (int)$accountId;
+    if ($accountId === (int)OWNER_ID) return $db;
+    try {
+        $pdo = new PDO("sqlite:" . selfUserDbPath($accountId));
+        $pdo->setAttribute(PDO::ATTR_ERRMODE,
+            PDO::ERRMODE_EXCEPTION);
+        ensureSelfbotSchema($pdo);
+        return $pdo;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+// Queue mini_<action> into the account's own db; returns nonce.
+function anonQueueSelfAction($accountId, $action, $payload)
+{
+    $accountId = (int)$accountId;
+    $pdo = anonSelfDb($accountId);
+    if (!$pdo) return false;
+    try {
+        $nonce = bin2hex(random_bytes(8));
+    } catch (Exception $e) {
+        $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
+    }
+    $payload = is_array($payload) ? $payload : [];
+    $payload["_nonce"] = $nonce;
+    try {
+        $pdo->prepare(
+            "INSERT INTO helper_actions "
+            . "(user_id, action, payload, status, created_at) "
+            . "VALUES (?, ?, ?, 'pending', ?)")
+            ->execute([$accountId, "mini_" . $action,
+                json_encode($payload, JSON_UNESCAPED_UNICODE),
+                time()]);
+    } catch (Exception $e) {
+        return false;
+    }
+    return $nonce;
+}
+function anonSelfResult($accountId, $action, $nonce)
+{
+    $pdo = anonSelfDb($accountId);
+    if (!$pdo) return ["done" => false, "text" => "", "data" => []];
+    $raw = "";
+    try {
+        $stmt = $pdo->prepare(
+            "SELECT value FROM selfbot_state WHERE key = ?");
+        $stmt->execute(["panel_result_" . $action]);
+        $raw = (string)($stmt->fetchColumn() ?: "");
+    } catch (Exception $e) {
+    }
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)
+        || (string)($decoded["nonce"] ?? "") !== (string)$nonce) {
+        return ["done" => false, "text" => "", "data" => []];
+    }
+    return ["done" => true,
+        "text" => (string)($decoded["text"] ?? ""),
+        "data" => is_array($decoded["data"] ?? null)
+            ? $decoded["data"] : []];
+}
+
 // Synchronous چت ناشناس execution (Edit 56). The result
 // envelope is ALSO stored as panel_result_anon_<x> in the main
 // db so the Edit 55 queue/poll contract (self_panel_action +

@@ -68,6 +68,96 @@ if ($data === "anon_sticker_done" || $data === "anon_sticker_cancel") {
     return;
 }
 
+// Edit 64 — new-self notification glass buttons (تمدید اشتراک /
+// حذف اشتراک under the «سلف جدید ساخته شد» report). Main owners
+// only; reuses selfAccountsAdd(extend) / selfAccountsRemove.
+if (str_starts_with($data, "sub_extend:")
+    || str_starts_with($data, "sub_remove:")
+    || str_starts_with($data, "sub_extend_days:")
+    || str_starts_with($data, "sub_remove_confirm:")) {
+    $fromId64 = (int)($callback["from"]["id"] ?? 0);
+    if (!isMainOwner($fromId64)) {
+        bot("answerCallbackQuery", [
+            "callback_query_id" => $callback["id"],
+            "text" => "⛔ فقط مالک اصلی.", "show_alert" => true]);
+        return;
+    }
+    $parts64 = explode(":", $data);
+    $target64 = (int)($parts64[1] ?? 0);
+    if ($target64 <= 0) return;
+    if ($parts64[0] === "sub_extend") {
+        bot("answerCallbackQuery", [
+            "callback_query_id" => $callback["id"]]);
+        $rows64 = [];
+        foreach ([7, 15, 30] as $d64) {
+            $rows64[] = [[
+                "text" => "➕ تمدید " . $d64 . " روز",
+                "style" => "success",
+                "callback_data" => "sub_extend_days:"
+                    . $target64 . ":" . $d64]];
+        }
+        bot("editMessageReplyMarkup", [
+            "chat_id" => $chat_id, "message_id" => $message_id,
+            "reply_markup" => ["inline_keyboard" => $rows64]]);
+        return;
+    }
+    if ($parts64[0] === "sub_extend_days") {
+        $days64 = (int)($parts64[2] ?? 0);
+        $r64 = selfAccountsAdd($target64, $days64,
+            ["mode" => "extend"]);
+        bot("answerCallbackQuery", [
+            "callback_query_id" => $callback["id"],
+            "text" => !empty($r64["ok"])
+                ? "✅ اشتراک " . $days64 . " روز تمدید شد."
+                : "❌ " . ($r64["error"] ?? "خطا."),
+            "show_alert" => empty($r64["ok"])]);
+        if (!empty($r64["ok"])) {
+            bot("sendMessage", [
+                "chat_id" => $chat_id,
+                "text" => "✅ اشتراک <code>" . $target64
+                    . "</code> به اندازه " . $days64
+                    . " روز تمدید شد.",
+                "parse_mode" => "HTML"]);
+        }
+        return;
+    }
+    if ($parts64[0] === "sub_remove") {
+        bot("answerCallbackQuery", [
+            "callback_query_id" => $callback["id"]]);
+        bot("editMessageReplyMarkup", [
+            "chat_id" => $chat_id, "message_id" => $message_id,
+            "reply_markup" => ["inline_keyboard" => [[
+                ["text" => "🗑 بله، حذف اشتراک", "style" => "danger",
+                 "callback_data" => "sub_remove_confirm:"
+                     . $target64],
+                ["text" => "لغو", "style" => "primary",
+                 "callback_data" => "sub_remove_cancel"],
+            ]]]]);
+        return;
+    }
+    // sub_remove_confirm
+    $r64 = selfAccountsRemove($target64);
+    bot("answerCallbackQuery", [
+        "callback_query_id" => $callback["id"],
+        "text" => !empty($r64["ok"]) ? "🗑 اشتراک حذف شد."
+            : "❌ حذف نشد.",
+        "show_alert" => empty($r64["ok"])]);
+    if (!empty($r64["ok"])) {
+        bot("sendMessage", [
+            "chat_id" => $chat_id,
+            "text" => "🗑 اشتراک <code>" . $target64
+                . "</code> حذف شد.",
+            "parse_mode" => "HTML"]);
+    }
+    return;
+}
+if ($data === "sub_remove_cancel") {
+    bot("answerCallbackQuery", [
+        "callback_query_id" => $callback["id"],
+        "text" => "لغو شد."]);
+    return;
+}
+
 if ($data == "cancel_op" || str_starts_with($data, "cancel_op:")) {
 
     $stopChat = null;
