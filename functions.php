@@ -5010,8 +5010,21 @@ function ensureEdit56Tables()
         foreach ($db->query("PRAGMA table_info(anon_group_messages)")->fetchAll(PDO::FETCH_ASSOC) as $c57) {
             $cols57[] = (string)($c57["name"] ?? "");
         }
+        // Edit 61 — anon media thumbnails + TTL, per-user saved
+        // stickers (file_ids only, never files on disk), the
+        // sticker-add PV state, and cached group admin roles
+        // (مالک/مدیر labels). New tables/columns are created
+        // here only; setup_database.php / backup DDL are the
+        // integrator's to extend (CREATE IF NOT EXISTS is safe
+        // on every path that reaches anon code first).
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_user_stickers(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, file_id TEXT NOT NULL, thumb_file_id TEXT DEFAULT '', emoji TEXT DEFAULT '', is_animated INTEGER DEFAULT 0, is_video INTEGER DEFAULT 0, added_at INTEGER DEFAULT 0, UNIQUE(user_id, file_id))");
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_sticker_add_state(user_id INTEGER PRIMARY KEY, started_at INTEGER DEFAULT 0, added_count INTEGER DEFAULT 0, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0)");
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_member_roles(chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, status TEXT DEFAULT '', custom_title TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, user_id))");
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_role_checks(chat_id INTEGER PRIMARY KEY, checked_at INTEGER DEFAULT 0)");
         foreach (["media_file_id TEXT DEFAULT ''",
-                  "entities_json TEXT DEFAULT ''"] as $col57) {
+                  "entities_json TEXT DEFAULT ''",
+                  "thumb_file_id TEXT DEFAULT ''",
+                  "media_expires_at INTEGER DEFAULT 0"] as $col57) {
             $name57 = strtok($col57, " ");
             if (!in_array($name57, $cols57, true)) {
                 $db->exec("ALTER TABLE anon_group_messages ADD COLUMN " . $col57);
@@ -5284,6 +5297,259 @@ function anonSenderPhotoUrl($senderId, $attackerIds = null)
     }
     return "photo.php?user=" . $senderId;
 }
+
+// ---- Edit 61: anon media display / stickers / roles ----
+// Photo/sticker media is shown in the mini app via the
+// photo.php file_id proxy (token never reaches the client)
+// and auto-expires after a few hours: the file_id/thumb are
+// wiped from the capture row, the text/caption stays. Nothing
+// is ever downloaded to disk for display.
+define("ANON_MEDIA_TTL", 6 * 3600);
+function anonMediaThumbFileId($msg, $kind)
+{
+    if (!is_array($msg)) return "";
+    if ($kind === "photo" && is_array($msg["photo"] ?? null)
+        && $msg["photo"]) {
+        // Smallest size at least ~320px wide (crisp at the
+        // ~120px display size), else the largest available.
+        $best = "";
+        foreach ($msg["photo"] as $sz) {
+            if (!is_array($sz) || empty($sz["file_id"])) continue;
+            $best = (string)$sz["file_id"];
+            if ((int)($sz["width"] ?? 0) >= 320) break;
+        }
+        return $best;
+    }
+    if ($kind === "sticker" && is_array($msg["sticker"] ?? null)) {
+        $th = $msg["sticker"]["thumbnail"] ?? $msg["sticker"]["thumb"] ?? null;
+        if (is_array($th) && !empty($th["file_id"])) {
+            return (string)$th["file_id"];
+        }
+        // Static webp stickers render as-is; animated (.tgs)
+        // and video (.webm) ones without a thumbnail fall back
+        // to the 🎭 label in the UI.
+        if (empty($msg["sticker"]["is_animated"])
+            && empty($msg["sticker"]["is_video"])) {
+            return (string)($msg["sticker"]["file_id"] ?? "");
+        }
+    }
+    return "";
+}
+function anonMediaCleanup()
+{
+    global $db;
+    ensureEdit56Tables();
+    try {
+        $db->prepare("UPDATE anon_group_messages SET media_file_id = '', thumb_file_id = '' WHERE media_kind IN ('photo','sticker') AND media_expires_at > 0 AND media_expires_at < ? AND (media_file_id <> '' OR thumb_file_id <> '')")
+            ->execute([time()]);
+    } catch (Exception $e) {
+    }
+}
+function anonMediaUrl($chatId, $messageId, $row)
+{
+    $kind = (string)($row["media_kind"] ?? "");
+    if ($kind !== "photo" && $kind !== "sticker") return null;
+    $exp = (int)($row["media_expires_at"] ?? 0);
+    if ($exp > 0 && $exp < time()) return null;
+    $fid = (string)($row["thumb_file_id"] ?? "");
+    if ($fid === "") $fid = (string)($row["media_file_id"] ?? "");
+    if ($fid === "") return null;
+    return "photo.php?anon_media=" . (int)$chatId . ":" . (int)$messageId;
+}
+// Cached creator/administrator set per group (getChatAdministrators,
+// refreshed at most every 10 minutes). Telegram shows مالک for the
+// creator and مدیر (or the custom title) for administrators.
+function anonRefreshMemberRoles($chatId)
+{
+    global $db;
+    $chatId = (int)$chatId;
+    ensureEdit56Tables();
+    try {
+        $stmt = $db->prepare("SELECT checked_at FROM anon_role_checks WHERE chat_id = ?");
+        $stmt->execute([$chatId]);
+        $checked = (int)($stmt->fetchColumn() ?: 0);
+        if ($checked > 0 && time() - $checked < 600) return;
+    } catch (Exception $e) {
+    }
+    $res = bot("getChatAdministrators", ["chat_id" => $chatId]);
+    if (empty($res["ok"]) || !is_array($res["result"] ?? null)) return;
+    try {
+        $db->prepare("INSERT INTO anon_role_checks (chat_id, checked_at) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET checked_at = excluded.checked_at")
+            ->execute([$chatId, time()]);
+        $db->prepare("DELETE FROM anon_member_roles WHERE chat_id = ?")
+            ->execute([$chatId]);
+        $ins = $db->prepare("INSERT OR REPLACE INTO anon_member_roles (chat_id, user_id, status, custom_title, checked_at) VALUES (?, ?, ?, ?, ?)");
+        foreach ($res["result"] as $m) {
+            if (!is_array($m)) continue;
+            $uid = (int)($m["user"]["id"] ?? 0);
+            $status = (string)($m["status"] ?? "");
+            if ($uid === 0 || ($status !== "creator"
+                && $status !== "administrator")) continue;
+            $ins->execute([$chatId, $uid, $status,
+                (string)($m["custom_title"] ?? ""), time()]);
+        }
+    } catch (Exception $e) {
+    }
+}
+function anonMemberRoleMap($chatId)
+{
+    global $db;
+    ensureEdit56Tables();
+    $out = [];
+    try {
+        $stmt = $db->prepare("SELECT user_id, status, custom_title FROM anon_member_roles WHERE chat_id = ?");
+        $stmt->execute([(int)$chatId]);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $r) {
+            $status = (string)$r["status"];
+            $label = trim((string)($r["custom_title"] ?? ""));
+            if ($label === "") {
+                $label = $status === "creator" ? "مالک" : "مدیر";
+            }
+            $out[(int)$r["user_id"]] = ["role" => $status,
+                "label" => $label];
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+// Per-user saved stickers for چت ناشناس (file_ids only).
+function anonUserStickers($userId)
+{
+    global $db;
+    ensureEdit56Tables();
+    $out = [];
+    try {
+        $stmt = $db->prepare("SELECT * FROM anon_user_stickers WHERE user_id = ? ORDER BY id ASC LIMIT 200");
+        $stmt->execute([(int)$userId]);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $r) {
+            $out[] = [
+                "id" => (int)$r["id"],
+                "emoji" => (string)($r["emoji"] ?? ""),
+                "is_animated" => !empty($r["is_animated"]),
+                "is_video" => !empty($r["is_video"]),
+                // High-quality thumb via the photo.php proxy;
+                // null only for animated/video without thumb.
+                "thumb_url" => ((string)($r["thumb_file_id"] ?? "") !== ""
+                    || (empty($r["is_animated"]) && empty($r["is_video"])))
+                    ? "photo.php?anon_sticker=" . (int)$r["id"] : null,
+            ];
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+function anonStickerAddStart($userId)
+{
+    global $db;
+    $userId = (int)$userId;
+    ensureEdit56Tables();
+    $res = bot("sendMessage", [
+        "chat_id" => $userId,
+        "text" => "استیکر مورد نظر خودت رو ارسال کن",
+        "reply_markup" => json_encode(["inline_keyboard" => [[
+            ["text" => "کنسل", "callback_data" => "anon_sticker_cancel",
+             "style" => "danger"],
+        ]]], JSON_UNESCAPED_UNICODE),
+    ]);
+    if (empty($res["ok"])) {
+        return ["ok" => false,
+            "error" => "پیام به پیویت نرسید — اول ربات اصلی رو استارت کن، بعد دوباره تلاش کن."];
+    }
+    try {
+        $db->prepare("INSERT OR REPLACE INTO anon_sticker_add_state (user_id, started_at, added_count, prompt_chat_id, prompt_message_id) VALUES (?, ?, 0, ?, ?)")
+            ->execute([$userId, time(), $userId,
+                (int)($res["result"]["message_id"] ?? 0)]);
+    } catch (Exception $e) {
+        return ["ok" => false, "error" => "ذخیره نشد — دوباره تلاش کن."];
+    }
+    return ["ok" => true, "text" => "استیکر مورد نظر خودت رو ارسال کن",
+        "data" => ["ok" => true, "adding" => true]];
+}
+function anonStickerAddFinish($userId, $cancelled)
+{
+    global $db;
+    ensureEdit56Tables();
+    $count = 0;
+    try {
+        $stmt = $db->prepare("SELECT added_count FROM anon_sticker_add_state WHERE user_id = ?");
+        $stmt->execute([(int)$userId]);
+        $count = (int)($stmt->fetchColumn() ?: 0);
+        $db->prepare("DELETE FROM anon_sticker_add_state WHERE user_id = ?")
+            ->execute([(int)$userId]);
+    } catch (Exception $e) {
+    }
+    return $count;
+}
+// Private-chat sticker while the add flow is open (called from
+// anonCaptureUpdate, i.e. BEFORE the index.php fast-path gate,
+// so granted non-admin users work too). Stores the file_id,
+// then the prompt gains «تا همینجا کافیه» after the first one.
+function anonStickerAddCapture($msg)
+{
+    global $db;
+    if (!is_array($msg) || !is_array($msg["sticker"] ?? null)) return;
+    if ((string)($msg["chat"]["type"] ?? "") !== "private") return;
+    $userId = (int)($msg["from"]["id"] ?? 0);
+    if ($userId <= 0 || !empty($msg["from"]["is_bot"])) return;
+    ensureEdit56Tables();
+    $state = null;
+    try {
+        $stmt = $db->prepare("SELECT * FROM anon_sticker_add_state WHERE user_id = ?");
+        $stmt->execute([$userId]);
+        $state = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Exception $e) {
+    }
+    if (!$state) return;
+    // Add flow expires after 30 minutes of silence.
+    if (time() - (int)($state["started_at"] ?? 0) > 1800) {
+        anonStickerAddFinish($userId, true);
+        return;
+    }
+    if (!anonChatHasAccess($userId)) return;
+    $st = $msg["sticker"];
+    $fileId = (string)($st["file_id"] ?? "");
+    if ($fileId === "") return;
+    try {
+        $db->prepare("INSERT OR IGNORE INTO anon_user_stickers (user_id, file_id, thumb_file_id, emoji, is_animated, is_video, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            ->execute([$userId, $fileId,
+                anonMediaThumbFileId($msg, "sticker"),
+                (string)($st["emoji"] ?? ""),
+                !empty($st["is_animated"]) ? 1 : 0,
+                !empty($st["is_video"]) ? 1 : 0, time()]);
+        $db->prepare("UPDATE anon_sticker_add_state SET added_count = added_count + 1, started_at = ? WHERE user_id = ?")
+            ->execute([time(), $userId]);
+        $stmt = $db->prepare("SELECT added_count FROM anon_sticker_add_state WHERE user_id = ?");
+        $stmt->execute([$userId]);
+        $count = (int)($stmt->fetchColumn() ?: 0);
+    } catch (Exception $e) {
+        return;
+    }
+    $promptId = (int)($state["prompt_message_id"] ?? 0);
+    $text = "استیکر مورد نظر خودت رو ارسال کن\n✅ تا الان "
+        . $count . " استیکر اضافه شد — بازم بفرست یا «تا همینجا کافیه» رو بزن.";
+    $markup = json_encode(["inline_keyboard" => [
+        [["text" => "تا همینجا کافیه",
+          "callback_data" => "anon_sticker_done", "style" => "success"]],
+        [["text" => "کنسل",
+          "callback_data" => "anon_sticker_cancel", "style" => "danger"]],
+    ]], JSON_UNESCAPED_UNICODE);
+    $edited = $promptId > 0 ? bot("editMessageText", [
+        "chat_id" => $userId, "message_id" => $promptId,
+        "text" => $text, "reply_markup" => $markup,
+    ]) : null;
+    if (!$edited || empty($edited["ok"])) {
+        $res = bot("sendMessage", ["chat_id" => $userId,
+            "text" => $text, "reply_markup" => $markup]);
+        if (!empty($res["ok"])) {
+            try {
+                $db->prepare("UPDATE anon_sticker_add_state SET prompt_message_id = ? WHERE user_id = ?")
+                    ->execute([(int)($res["result"]["message_id"] ?? 0),
+                        $userId]);
+            } catch (Exception $e) {
+            }
+        }
+    }
+}
 function anonMediaKind($msg)
 {
     foreach (["photo", "video", "animation", "document", "sticker",
@@ -5359,6 +5625,10 @@ function anonCaptureMessage($msg)
     $media57 = forMediaPayload($msg);
     $fileId57 = ($media57 && ($media57["kind"] ?? "") === "media")
         ? (string)$media57["file_id"] : "";
+    // Edit 61 — display thumb + few-hours TTL for photo/sticker.
+    $thumb61 = anonMediaThumbFileId($msg, $kind);
+    $expires61 = ($kind === "photo" || $kind === "sticker")
+        ? (int)($msg["date"] ?? time()) + ANON_MEDIA_TTL : 0;
     $entities57 = [];
     if ($media57 && ($media57["kind"] ?? "") === "media") {
         $entities57 = $media57["caption_entities"] ?? [];
@@ -5366,13 +5636,14 @@ function anonCaptureMessage($msg)
         $entities57 = $media57["entities"] ?? [];
     }
     try {
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             ->execute([$chatId, $msgId, $senderId, $senderName,
                 $senderUsername, $text,
                 (int)($msg["reply_to_message"]["message_id"] ?? 0),
                 $kind, (int)($msg["date"] ?? time()), $fileId57,
                 $entities57 ? json_encode($entities57,
-                    JSON_UNESCAPED_UNICODE) : ""]);
+                    JSON_UNESCAPED_UNICODE) : "", $thumb61, $expires61]);
+        if ($msgId % 50 === 0) anonMediaCleanup();
         // Keep the newest ~1000 captured messages per group;
         // pruned occasionally, never on every message.
         if ($msgId % 200 === 0) {
@@ -5401,9 +5672,12 @@ function anonCaptureBotMessage($chatId, $msgId, $text, $mediaKind = "",
     $sname = $senderName === null || $senderName === ""
         ? "اتکر اصلی" : (string)$senderName;
     try {
-        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json) VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, '')")
+        $isMedia61 = ($mediaKind === "photo" || $mediaKind === "sticker");
+        $db->prepare("INSERT OR REPLACE INTO anon_group_messages (chat_id, message_id, sender_id, sender_name, sender_username, text, reply_to_message_id, media_kind, date, media_file_id, entities_json, thumb_file_id, media_expires_at) VALUES (?, ?, ?, ?, '', ?, 0, ?, ?, ?, '', ?, ?)")
             ->execute([$chatId, $msgId, $sid, $sname, (string)$text,
-                (string)$mediaKind, time(), (string)$mediaFileId]);
+                (string)$mediaKind, time(), (string)$mediaFileId,
+                $isMedia61 ? (string)$mediaFileId : "",
+                $isMedia61 ? time() + ANON_MEDIA_TTL : 0]);
     } catch (Exception $e) {
     }
 }
@@ -5424,6 +5698,11 @@ function anonCaptureUpdate($update)
         if (is_array($update[$k] ?? null)) {
             anonCaptureMessage($update[$k]);
         }
+    }
+    // Edit 61 — افزودن استیکر flow: stickers sent to the main
+    // bot's PV while the add state is open.
+    if (is_array($update["message"] ?? null)) {
+        anonStickerAddCapture($update["message"]);
     }
 }
 // Main bot's status in a group, cached in anon_groups for
@@ -5551,7 +5830,7 @@ function anonGroupsList()
     }
     return $out;
 }
-function anonHistory($chatId, $afterId)
+function anonHistory($chatId, $afterId, $query = "")
 {
     global $db;
     $chatId = (int)$chatId;
@@ -5567,9 +5846,18 @@ function anonHistory($chatId, $afterId)
             "error" => "ربات اصلی دیگه توی این گروه نیست."];
     }
     ensureEdit56Tables();
+    anonMediaCleanup();
+    anonRefreshMemberRoles($chatId);
     $rows = [];
     try {
-        if ($afterId > 0) {
+        $query = trim((string)$query);
+        if ($query !== "") {
+            // Edit 61 — search inside چت ناشناس (text or sender).
+            $like = "%" . str_replace(["\\", "%", "_"],
+                ["\\\\", "\\%", "\\_"], $query) . "%";
+            $stmt = $db->prepare("SELECT * FROM (SELECT * FROM anon_group_messages WHERE chat_id = ? AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\' OR sender_username LIKE ? ESCAPE '\\') ORDER BY message_id DESC LIMIT 150) ORDER BY message_id ASC");
+            $stmt->execute([$chatId, $like, $like, $like]);
+        } elseif ($afterId > 0) {
             $stmt = $db->prepare("SELECT * FROM anon_group_messages WHERE chat_id = ? AND message_id > ? ORDER BY message_id ASC LIMIT 150");
             $stmt->execute([$chatId, $afterId]);
         } else {
@@ -5582,6 +5870,7 @@ function anonHistory($chatId, $afterId)
     $messages = [];
     $lastId = $afterId;
     $attackerIds57 = anonAttackerIds();
+    $roleMap61 = anonMemberRoleMap($chatId);
     foreach ($rows as $r) {
         $mid = (int)$r["message_id"];
         if ($mid > $lastId) $lastId = $mid;
@@ -5595,6 +5884,11 @@ function anonHistory($chatId, $afterId)
             "sender_photo" => anonSenderPhotoUrl((int)$r["sender_id"], $attackerIds57),
             "text" => (string)($r["text"] ?? ""),
             "media_kind" => (string)($r["media_kind"] ?? ""),
+            // Edit 61 — small photo/sticker thumbnail (proxy URL,
+            // null after the few-hours TTL) + مالک/مدیر label.
+            "media_url" => anonMediaUrl($chatId, $mid, $r),
+            "sender_role" => $roleMap61[(int)$r["sender_id"]]["role"] ?? "",
+            "sender_role_label" => $roleMap61[(int)$r["sender_id"]]["label"] ?? "",
             "reply_to_id" => (int)($r["reply_to_message_id"] ?? 0),
             "time" => (int)($r["date"] ?? 0),
             // Out = any attacker (main or relay), so the UI
@@ -5783,7 +6077,7 @@ function anonSend($requesterId, $payload)
                 "deleted_id" => $delId, "group_id" => $chatId]];
     }
     if ($mode === "chat" || $mode === "photo" || $mode === "sticker") {
-        return anonSendSingle($chatId, $mode, $text, $replyTo, $payload);
+        return anonSendSingle($chatId, $mode, $text, $replyTo, $payload, $requesterId);
     }
     // Long modes share the per-chat operation lock with
     // .spam/.تکرار/.فور — one operation per group at a time.
@@ -5917,7 +6211,7 @@ function anonSend($requesterId, $payload)
 // Photo/sticker arrive as base64 media_data (file picker in
 // the mini app), a media_file_id, or (sticker) a saved-sticker
 // number. Caption = the composer text; reply_to is honoured.
-function anonSendSingle($chatId, $mode, $text, $replyTo, $payload)
+function anonSendSingle($chatId, $mode, $text, $replyTo, $payload, $requesterId = 0)
 {
     $data = ["chat_id" => $chatId];
     if ($replyTo > 0) {
@@ -5935,6 +6229,24 @@ function anonSendSingle($chatId, $mode, $text, $replyTo, $payload)
         $method = $isPhoto ? "sendPhoto" : "sendSticker";
         $field = $isPhoto ? "photo" : "sticker";
         $fileId = trim((string)($payload["media_file_id"] ?? ""));
+        // Edit 61 — a saved sticker from the mini-app grid: only
+        // the owner's own row resolves (file_id never client-side).
+        if (!$isPhoto && $fileId === ""
+            && (int)($payload["sticker_id"] ?? 0) > 0) {
+            global $db;
+            ensureEdit56Tables();
+            try {
+                $stmt61 = $db->prepare("SELECT file_id FROM anon_user_stickers WHERE id = ? AND user_id = ?");
+                $stmt61->execute([(int)$payload["sticker_id"],
+                    (int)$requesterId]);
+                $fileId = (string)($stmt61->fetchColumn() ?: "");
+            } catch (Exception $e) {
+            }
+            if ($fileId === "") {
+                return ["ok" => false,
+                    "error" => "این استیکر توی استیکرهای تو نیست."];
+            }
+        }
         if (!$isPhoto && $fileId === ""
             && (int)($payload["sticker_number"] ?? 0) > 0) {
             $saved = getMediaByNumber("sticker",
@@ -6016,6 +6328,10 @@ function anonSendSingle($chatId, $mode, $text, $replyTo, $payload)
             "sender_name" => "اتکر اصلی", "sender_username" => "",
             "sender_photo" => anonSenderPhotoUrl((int)BOT_ID),
             "text" => $text, "media_kind" => $mediaKind,
+            "media_url" => ($mediaKind === "photo"
+                || $mediaKind === "sticker")
+                ? "photo.php?anon_media=" . $chatId . ":" . $mid : null,
+            "sender_role" => "", "sender_role_label" => "",
             "reply_to_id" => $replyTo, "time" => time(),
             "out" => true,
         ],
@@ -6030,7 +6346,8 @@ function anonExecute($action, $payload, $requesterId)
 {
     global $db;
     if (!in_array($action,
-            ["anon_groups", "anon_history", "anon_send"], true)) {
+            ["anon_groups", "anon_history", "anon_send",
+            "anon_stickers_list", "anon_sticker_add_start"], true)) {
         return ["ok" => false, "error" => "اکشن نامعتبر."];
     }
     ensureEdit56Tables();
@@ -6039,8 +6356,14 @@ function anonExecute($action, $payload, $requesterId)
             "data" => ["groups" => anonGroupsList()]];
     } elseif ($action === "anon_history") {
         $r = anonHistory((int)($payload["group_id"] ?? 0),
-            (int)($payload["after_id"] ?? 0));
+            (int)($payload["after_id"] ?? 0),
+            (string)($payload["q"] ?? ""));
         if (!empty($r["ok"])) $r["text"] = "";
+    } elseif ($action === "anon_stickers_list") {
+        $r = ["ok" => true, "text" => "",
+            "data" => ["stickers" => anonUserStickers($requesterId)]];
+    } elseif ($action === "anon_sticker_add_start") {
+        $r = anonStickerAddStart($requesterId);
     } else {
         $r = anonSend($requesterId, $payload);
     }
@@ -6066,7 +6389,8 @@ function anonPanelResult($action, $nonce = "")
 {
     global $db;
     if (!in_array($action,
-            ["anon_groups", "anon_history", "anon_send"], true)) {
+            ["anon_groups", "anon_history", "anon_send",
+             "anon_stickers_list", "anon_sticker_add_start"], true)) {
         return ["done" => false, "text" => "", "data" => []];
     }
     $raw = "";
@@ -6309,7 +6633,8 @@ function selfBackupMainTables()
 {
     return [
         "admin_permissions", "admin_states", "admins", "anon_chat_access",
-        "anon_groups", "anon_group_messages",
+        "anon_groups", "anon_group_messages", "anon_member_roles",
+        "anon_role_checks", "anon_sticker_add_state", "anon_user_stickers",
         "attacker_speed", "bot_tokens", "global_feature_switches",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
         "gdrive_tokens", "helper_actions", "helper_panel_state",
@@ -6335,6 +6660,10 @@ function selfBackupTableDDL()
         "anon_chat_access" => "CREATE TABLE IF NOT EXISTS anon_chat_access(user_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', granted_at INTEGER)",
         "anon_groups" => "CREATE TABLE IF NOT EXISTS anon_groups(chat_id INTEGER PRIMARY KEY, title TEXT DEFAULT '', username TEXT DEFAULT '', type TEXT DEFAULT '', member_count INTEGER DEFAULT 0, bot_status TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, last_seen_at INTEGER DEFAULT 0, joined_at INTEGER DEFAULT 0)",
         "anon_group_messages" => "CREATE TABLE IF NOT EXISTS anon_group_messages(chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, sender_id INTEGER DEFAULT 0, sender_name TEXT DEFAULT '', sender_username TEXT DEFAULT '', text TEXT DEFAULT '', reply_to_message_id INTEGER DEFAULT 0, media_kind TEXT DEFAULT '', date INTEGER DEFAULT 0, media_file_id TEXT DEFAULT '', entities_json TEXT DEFAULT '', PRIMARY KEY(chat_id, message_id))",
+        "anon_member_roles" => "CREATE TABLE IF NOT EXISTS anon_member_roles(chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, status TEXT DEFAULT '', custom_title TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, user_id))",
+        "anon_role_checks" => "CREATE TABLE IF NOT EXISTS anon_role_checks(chat_id INTEGER PRIMARY KEY, checked_at INTEGER DEFAULT 0)",
+        "anon_sticker_add_state" => "CREATE TABLE IF NOT EXISTS anon_sticker_add_state(user_id INTEGER PRIMARY KEY, started_at INTEGER DEFAULT 0, added_count INTEGER DEFAULT 0, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0)",
+        "anon_user_stickers" => "CREATE TABLE IF NOT EXISTS anon_user_stickers(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, file_id TEXT NOT NULL, thumb_file_id TEXT DEFAULT '', emoji TEXT DEFAULT '', is_animated INTEGER DEFAULT 0, is_video INTEGER DEFAULT 0, added_at INTEGER DEFAULT 0, UNIQUE(user_id, file_id))",
         "attacker_speed" => "CREATE TABLE IF NOT EXISTS attacker_speed(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT DEFAULT 'default', msgs INTEGER DEFAULT 5)",
         "global_feature_switches" => "CREATE TABLE IF NOT EXISTS global_feature_switches(feature_key TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, updated_at INTEGER DEFAULT 0)",
         "admin_permissions" => "CREATE TABLE IF NOT EXISTS admin_permissions(admin_id INTEGER, perm_key TEXT, allowed INTEGER DEFAULT 1, PRIMARY KEY(admin_id, perm_key))",
@@ -6409,6 +6738,10 @@ function selfBackupTableLabel($table)
         "anon_chat_access" => "دسترسی چت ناشناس",
         "anon_groups" => "گروه‌های چت ناشناس",
         "anon_group_messages" => "پیام‌های چت ناشناس",
+        "anon_member_roles" => "نقش‌های چت ناشناس",
+        "anon_role_checks" => "بررسی نقش‌های چت ناشناس",
+        "anon_sticker_add_state" => "وضعیت افزودن استیکر",
+        "anon_user_stickers" => "استیکرهای چت ناشناس",
         "hidden_groups" => "گروه‌های مخفی",
         "user_attackers" => "اتکرهای کاربران",
         "user_settings" => "تنظیمات کاربران",

@@ -11,7 +11,8 @@ $data = $callback["data"] ?? "";
 // /start HELP flow is public: anyone who got the welcome (including
 // non-admins in a private chat) may open HELP and go back to it.
 // Every other callback stays admin-only.
-$isPublicCallback = ($data === "help_main" || $data === "start_main");  
+$isPublicCallback = ($data === "help_main" || $data === "start_main"
+    || $data === "anon_sticker_done" || $data === "anon_sticker_cancel");  
   
 if(!$isPublicCallback && !isAdmin($callback["from"]["id"] ?? 0)){  
     return;  
@@ -40,6 +41,33 @@ answer before).
 // ("cancel_op:<chat_id>"), so it stops exactly that operation
 // when several groups run at once. A bare "cancel_op" (older
 // notices) stops everything, the old global behaviour.
+// Edit 61 — افزودن استیکر (چت ناشناس): «تا همینجا کافیه» /
+// کنسل under the main-bot PV prompt. Granted anon users may
+// not be admins, hence the public-callback exception above;
+// access is re-checked here.
+if ($data === "anon_sticker_done" || $data === "anon_sticker_cancel") {
+    $fromId61 = (int)($callback["from"]["id"] ?? 0);
+    bot("answerCallbackQuery", [
+        "callback_query_id" => $callback["id"],
+        "text" => $data === "anon_sticker_done" ? "✅" : "⛔ کنسل شد",
+    ]);
+    if ($fromId61 <= 0 || !anonChatHasAccess($fromId61)) {
+        return;
+    }
+    $count61 = anonStickerAddFinish($fromId61,
+        $data === "anon_sticker_cancel");
+    $total61 = count(anonUserStickers($fromId61));
+    bot("editMessageText", [
+        "chat_id" => $chat_id,
+        "message_id" => $message_id,
+        "text" => $data === "anon_sticker_cancel"
+            ? "⛔ افزودن استیکر کنسل شد."
+            : "✅ تموم شد — " . $count61 . " استیکر اضافه شد (مجموع: "
+                . $total61 . "). حالا توی مینی اپ، چت ناشناس، روی آیکون استیکر بزن تا بیان.",
+    ]);
+    return;
+}
+
 if ($data == "cancel_op" || str_starts_with($data, "cancel_op:")) {
 
     $stopChat = null;
