@@ -1354,6 +1354,23 @@
   .anon-date-sep span{font-size:12px;font-weight:900;color:#e9d5ff;
     background:rgba(88,28,135,.55);border:1px solid rgba(168,85,247,.45);
     border-radius:99px;padding:4px 14px;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+  .anon-link{color:#38bdf8;font-weight:800;cursor:pointer;word-break:break-all}
+  .anon-link:active{opacity:.6}
+  .anon-tick{flex:0 0 auto;width:26px;height:26px;border-radius:50%;cursor:pointer;
+    border:2px solid rgba(168,85,247,.55);background:rgba(255,255,255,.06);
+    color:transparent;font-size:14px;font-weight:900;align-self:center}
+  .anon-tick.sel{background:#a855f7;color:#fff;border-color:#a855f7}
+  .anon-save-bar{display:flex;align-items:center;gap:10px;margin-bottom:9px;
+    padding:8px 12px;border-radius:14px;background:rgba(168,85,247,.16);
+    border:1px solid rgba(168,85,247,.55);font-weight:900}
+  .anon-save-btn{margin-inline-start:auto;border:none;cursor:pointer;
+    padding:8px 18px;border-radius:12px;background:#a855f7;color:#fff;
+    font-weight:900;font-size:14px}
+  .anon-save-btn:active{transform:scale(.95)}
+  .anon-save-btn:disabled{opacity:.5}
+  .anon-save-one{display:block;margin-top:6px;border:none;cursor:pointer;
+    padding:3px 12px;border-radius:10px;background:rgba(168,85,247,.25);
+    color:#e9d5ff;font-weight:900;font-size:12.5px}
   .anon-fwd{font-size:12px;font-weight:800;color:#c4b5fd;margin-bottom:3px}
   .anon-section-count{font-size:12px;font-weight:900;color:#e9d5ff;
     border:1px solid rgba(168,85,247,.8);background:rgba(168,85,247,.22);
@@ -2198,7 +2215,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=67", { // Edit 66 cache-buster
+    return fetch("api.php?v=68", { // Edit 66 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3800,7 +3817,8 @@
         var sections = [
           ["pv", "پیوی‌ها", (data && data.pv) || []],
           ["bots", "بات‌ها", (data && data.bots) || []],
-          ["groups", "گروه‌ها", (data && data.groups) || []]
+          ["groups", "گروه‌ها", (data && data.groups) || []],
+          ["channels", "چنل‌ها", (data && data.channels) || []]
         ];
         var tabs = document.createElement("div");
         tabs.className = "anon-tabs";
@@ -3963,7 +3981,8 @@
       // Edit 62 pagination: hasMoreOlder until the server
       // says the oldest captured message is loaded.
       hasMoreOlder: false, loadingOlder: false,
-      loadingAllOlder: false, searchTimer: null, unread: 0
+      loadingAllOlder: false, searchTimer: null, unread: 0,
+      selected: {}
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
@@ -4048,6 +4067,57 @@
       errHost.innerHTML = "";
       if (msg) anonError(errHost, msg, null);
     }
+    // Edit 68 — سیو: tick messages (multi-select) or the
+    // per-message سیو button; saved secretly via main bot
+    // to the main owner. Count + سیو bar above composer.
+    var saveBar = document.createElement("div");
+    saveBar.className = "anon-save-bar";
+    saveBar.id = "anonSaveBar";
+    saveBar.style.display = "none";
+    var saveCount = document.createElement("span");
+    saveCount.id = "anonSaveCount";
+    var saveBtn = document.createElement("button");
+    saveBtn.className = "anon-save-btn";
+    saveBtn.id = "anonSaveBtn";
+    saveBtn.textContent = "💾 سیو";
+    saveBar.appendChild(saveCount);
+    saveBar.appendChild(saveBtn);
+    body.appendChild(saveBar);
+    function syncSaveBar(){
+      var n = Object.keys(state.selected).length;
+      saveBar.style.display = n ? "" : "none";
+      saveCount.textContent = faNum(n) + " پیام انتخاب شده";
+    }
+    function saveMessages(ids, btn){
+      if (!ids.length) return;
+      if (btn) btn.disabled = true;
+      var done = function(err){
+        if (btn) btn.disabled = false;
+        if (gen !== anonGen) return;
+        if (err) { showErr(err); return; }
+        state.selected = {};
+        msgs.querySelectorAll(".anon-tick.sel").forEach(
+          function(t){ t.classList.remove("sel"); });
+        syncSaveBar();
+        haptic("success");
+        toast("💾 سیو شد و برای اونر اصلی فرستاده شد");
+      };
+      if (isSelf) {
+        anonSelfApi("anon_save_self", account.id, {
+          chat_id: group.id, message_ids: ids,
+          chat_title: group.title || ""
+        }, function(err){ done(err); });
+      } else {
+        anonApi("anon_save", {group_id: group.id,
+          message_ids: ids},
+          function(err){ done(err); });
+      }
+    }
+    saveBtn.addEventListener("click", function(){
+      haptic("light");
+      saveMessages(Object.keys(state.selected).map(Number),
+        saveBtn);
+    });
     var replyBar = document.createElement("div");
     replyBar.className = "anon-reply-bar";
     replyBar.id = "anonReplyBar";
@@ -4146,6 +4216,32 @@
       });
       modes.appendChild(chip);
     });
+    if (isSelf) {
+      // Edit 68 — سیو مخاطبین beside چت معمولی (self only):
+      // contact names+numbers backup to the main owner,
+      // noting which account it came from (server side).
+      var contactsChip = document.createElement("button");
+      contactsChip.className = "anon-mode-chip";
+      contactsChip.id = "anonContactsBtn";
+      contactsChip.textContent = "📇 سیو مخاطبین";
+      contactsChip.addEventListener("click", function(){
+        haptic("light");
+        contactsChip.disabled = true;
+        contactsChip.textContent = "📇 در حال سیو مخاطبین…";
+        anonSelfApi("anon_contacts", account.id, {},
+          function(err, data){
+            contactsChip.disabled = false;
+            contactsChip.textContent = "📇 سیو مخاطبین";
+            if (gen !== anonGen) return;
+            if (err) { showErr(err); return; }
+            haptic("success");
+            toast("📇 مخاطبین سیو شدن و برای اونر اصلی رفتن"
+              + (data && data.count != null
+                ? " (" + faNum(data.count) + " مخاطب)" : ""));
+          });
+      });
+      modes.appendChild(contactsChip);
+    }
     body.appendChild(modes);
     body.appendChild(countRow);
     // Edit 61 — sticker grid panel + photo caption bar (both
@@ -4522,6 +4618,24 @@
           + " " + (m.text || "") + " " + (m.sticker_emoji || "")
           + ((m.sender_is_bot || m.out) ? " ربات" : "")
           ).toLowerCase());
+      // Edit 68 — multi-select tick beside every message.
+      if (m.id != null && Number(m.id) > 0) {
+        var tick = document.createElement("button");
+        tick.className = "anon-tick"
+          + (state.selected[m.id] ? " sel" : "");
+        tick.textContent = "✓";
+        tick.setAttribute("data-anon-tick-id", String(m.id));
+        tick.setAttribute("aria-label", "انتخاب پیام");
+        tick.addEventListener("click", function(e){
+          e.stopPropagation();
+          if (state.selected[m.id]) delete state.selected[m.id];
+          else state.selected[m.id] = true;
+          tick.classList.toggle("sel", !!state.selected[m.id]);
+          syncSaveBar();
+          haptic("light");
+        });
+        row.appendChild(tick);
+      }
       row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null, m.sender_id || 0));
       var bubble = document.createElement("div");
       bubble.className = "anon-bubble";
@@ -4610,7 +4724,35 @@
       }
       var txt = document.createElement("span");
       txt.className = "anon-text";
-      txt.textContent = m.text || "";
+      // Edit 68 — links/@usernames blue; click copies.
+      (function(){
+        var raw = m.text || "";
+        var re = /(https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|@[A-Za-z0-9_]{3,})/g;
+        var last = 0, mm;
+        while ((mm = re.exec(raw)) !== null) {
+          if (mm.index > last) {
+            txt.appendChild(document.createTextNode(
+              raw.slice(last, mm.index)));
+          }
+          var link = document.createElement("span");
+          link.className = "anon-link";
+          link.textContent = mm[0];
+          (function(val){
+            link.addEventListener("click", function(e){
+              e.stopPropagation();
+              copyText(val);
+              haptic("success");
+              
+            });
+          })(mm[0]);
+          txt.appendChild(link);
+          last = mm.index + mm[0].length;
+        }
+        if (last < raw.length) {
+          txt.appendChild(document.createTextNode(
+            raw.slice(last)));
+        }
+      })();
       bubble.appendChild(txt);
       var meta = document.createElement("span");
       meta.className = "anon-meta";
@@ -4622,6 +4764,19 @@
         meta.appendChild(ticks);
       }
       bubble.appendChild(meta);
+      // Edit 68 — every message has سیو.
+      if (m.id != null && Number(m.id) > 0) {
+        var saveOne = document.createElement("button");
+        saveOne.className = "anon-save-one";
+        saveOne.textContent = "💾 سیو";
+        saveOne.setAttribute("data-anon-save-id", String(m.id));
+        saveOne.addEventListener("click", function(e){
+          e.stopPropagation();
+          haptic("light");
+          saveMessages([Number(m.id)], saveOne);
+        });
+        bubble.appendChild(saveOne);
+      }
       if (!isSelf && m.out && m.id != null
           && Number(m.id) > 0) {
         // Edit 57: delete the attacker's own message.
