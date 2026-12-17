@@ -81,6 +81,7 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import ai_assistant as _ai61  # noqa: E402
 from util import (  # noqa: E402
     CHAT_FORMAT_COMMANDS,
     clean_session_string,
@@ -10835,6 +10836,42 @@ class SelfBot:
                     return
                 await self.dispatch_command(key, payload, event, is_manager=True)
                 return
+        # Edit 61 — دستیار سلف (ترور): only when toggled on in
+        # the mini app AND a key is stored server-side. Key is
+        # read per call, never logged. Reply continuation: a
+        # reply to one of the assistant's own messages counts.
+        if text and get_state("ai_assistant_on", "0") == "1":
+            _ai_key = (get_state("ai_api_key", "") or "").strip()
+            _reply_to_ai = bool(
+                getattr(msg, "reply_to_msg_id", None)
+                and getattr(msg, "reply_to_msg_id", None)
+                in getattr(self, "_ai_msg_ids", set()))
+            if _ai_key and _ai61.should_trigger(
+                    text, reply_to_ai=_reply_to_ai):
+                if not hasattr(self, "_ai_assistant"):
+                    self._ai_assistant = _ai61.Assistant()
+                    self._ai_msg_ids = set()
+                _sender_name = ""
+                try:
+                    _sender = await event.get_sender()
+                    _sender_name = getattr(
+                        _sender, "first_name", "") or ""
+                except Exception:
+                    pass
+                _ans = await self._ai_assistant.reply(
+                    text, api_key=_ai_key,
+                    chat_id=getattr(event, "chat_id", None),
+                    user_id=sender_id, sender_name=_sender_name)
+                if _ans:
+                    try:
+                        _sent = await event.reply(_ans)
+                        self._ai_msg_ids.add(_sent.id)
+                        if len(self._ai_msg_ids) > 200:
+                            self._ai_msg_ids = set(
+                                list(self._ai_msg_ids)[-100:])
+                    except Exception:
+                        pass
+                    return
         # 2) An enemy's message: reply with a saved attacker text.
         # (Edit 35 — the downloader no longer runs here: it reacted
         # to ANYONE's link, so other people got their messages

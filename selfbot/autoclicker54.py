@@ -1645,7 +1645,16 @@ class AutoclickerEngine:
             record = {"id": prompt_id, "title": title,
                       "detail": detail, "choice": None}
             self.problems.append(record)
-        await self._emit("problem" if kind == "problem" else "question")
+        _shown = await self._emit(
+            "problem" if kind == "problem" else "question")
+        if not _shown:
+            # Edit 61: the ask MUST be visible (leave-ask lost
+            # behind a failed edit = «📌 چنل‌ها موندن» with no
+            # buttons). One retry; the integrator resends a
+            # fresh message on edit failure.
+            await self.clock.sleep(1.0)
+            await self._emit(
+                "problem" if kind == "problem" else "question")
         deadline = self.clock.now() + (
             self.choice_timeout if timeout is None
             else float(timeout))
@@ -3134,6 +3143,9 @@ class AutoclickerEngine:
         (no buttons) and a result dict.  Never raises for flow
         problems."""
         self._choice_event = asyncio.Event()
+        # Edit 61: a stale cancel from a previous/duplicate
+        # checklist must not poison this run's leave-ask.
+        self._cancelled = False
         self._round_started_at = self.clock.now()
         bot, param = parse_bot_link(link)
         self.bot, self.start_param = bot, param

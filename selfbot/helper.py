@@ -485,7 +485,7 @@ def main_menu_keyboard(token=""):
         [btn("شناسایی جوین اجباری", "hm:autoclicker", "primary")],
         [btn("دستورات گروه", "hm:group", "danger"), btn("بازی", "hm:games", "danger")],
         [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hsoon:autoclicker", "danger")],
-        [btn("هوش مصنوعی", "hsoon:ai", "danger"), btn("دیلیت اکانت", "hdel:start", "danger")],
+        [btn("دستیار سلف", "hm:ai", "danger"), btn("دیلیت اکانت", "hdel:start", "danger")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
     ]
@@ -1111,6 +1111,22 @@ def render_page(uid, page, state, extra=None, db_path=None):
                  "hspam:set:helper",
                  "success" if method == "helper" else "danger")],
             [btn("بازگشت", "hm:spam", "danger")],
+        ]
+        return text, kb
+    if page == "ai":
+        # Edit 61 — دستیار سلف (ترور): toggle + key status.
+        # Key itself is entered in the mini app only.
+        on = M.get_state("ai_assistant_on", "0", path=db_path) == "1"
+        has_key = bool((M.get_state("ai_api_key", "", path=db_path)
+                        or "").strip())
+        text = ("<b>🤖 دستیار سلف — ترور:</b>\n\n"
+                "هرکی صداش کنه (هوی ترور، ترور الو...) جواب میده.\n"
+                "کلید API: " + ("ثبت شده ✅" if has_key else
+                "ثبت نشده — از مینی‌اپ، بخش دستیار سلف واردش کن"))
+        kb = [
+            [btn("دستیار سلف: روشن" if on else "دستیار سلف: خاموش",
+                 "hai:toggle", "success" if on else "danger")],
+            [btn("بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
     if page == "delete_account":
@@ -2200,6 +2216,18 @@ def handle_callback(uid, token, cb, db_path=None):
                 token, uid, "pv", db_path=db_path,
                 chat_id=chat_id, message_id=msg_id))
 
+        # Edit 61 — دستیار سلف toggle (key via mini app only).
+        if data == "hai:toggle":
+            _on = M.get_state("ai_assistant_on", "0",
+                              path=db_path) == "1"
+            M.set_state("ai_assistant_on", "0" if _on else "1",
+                        path=db_path)
+            answer_ok()
+            answered[0] = True
+            return finish_edit(show_page(
+                token, uid, "ai", db_path=db_path,
+                chat_id=chat_id, message_id=msg_id,
+                inline_message_id=inline_id or None))
         # Edit 53 — placeholders (اتو کلیکر/هوش مصنوعی/دیلیت اکانت):
         # completed next update; a clean «به زودی» alert only.
         if data.startswith("hsoon:"):
