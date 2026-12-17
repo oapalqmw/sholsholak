@@ -402,7 +402,8 @@ if ($targetUid > 0 && $targetUid !== $uid && in_array($action, [
         "self_reset", "self_options_get", "self_option_set",
         "self_panel_action", "self_panel_result",
         "self_session_copy", "self_session_file", "self_reset_all",
-        "self_logout"], true)) {
+        "self_logout", "ai_assistant_get", "ai_assistant_set",
+        "ai_assistant_key_set"], true)) {
     if (!$isMain) {
         apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
     }
@@ -1051,7 +1052,7 @@ switch ($action) {
         // NOT by a self subscription. The nonce + result
         // envelope keep the Edit 55 poll contract working, and
         // the data rides along so new clients need no poll.
-        if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send"], true)) {
+        if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send", "anon_stickers_list", "anon_sticker_add_start"], true)) {
             if (!anonChatHasAccess($callerUid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
             $anonRes = anonExecute($panelAction,
                 is_array($payload) ? $payload : [], $callerUid);
@@ -1089,7 +1090,7 @@ switch ($action) {
 
     case "self_panel_result":
         $panelAction = (string)($input["panel_action"] ?? "");
-        if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send"], true)) {
+        if (in_array($panelAction, ["anon_groups", "anon_history", "anon_send", "anon_stickers_list", "anon_sticker_add_start"], true)) {
             if (!anonChatHasAccess($callerUid)) apiOut(["ok" => false, "error" => "به چت ناشناس دسترسی نداری."], 403);
             $r = anonPanelResult($panelAction, (string)($input["nonce"] ?? ""));
             apiOut(["ok" => true, "done" => $r["done"], "text" => $r["text"], "data" => $r["data"]]);
@@ -1217,6 +1218,8 @@ switch ($action) {
     case "anon_groups":
     case "anon_history":
     case "anon_send":
+    case "anon_stickers_list":
+    case "anon_sticker_add_start":
         // Edit 56/57 — چت ناشناس direct actions (main bot side,
         // incl. mode=cancel/delete/photo/sticker/enemy_repeat
         // inside anon_send; photo/sticker media_data is base64
@@ -1236,6 +1239,103 @@ switch ($action) {
             "nonce" => $anonDirect["nonce"],
             "text" => $anonDirect["text"] ?? "",
             "data" => $anonDirect["data"] ?? []]);
+
+    case "ai_assistant_get":
+    case "ai_assistant_set":
+    case "ai_assistant_key_set":
+        // Edit 61 — دستیار سلف (کنترل تنظیمات): toggle + API key.
+        // Both live server-side ONLY in this user's selfbot_state
+        // (ai_assistant_on / ai_api_key in their self DB — the
+        // contract the self side reads). The key is NEVER echoed
+        // back: responses carry only has_key. Same gate as every
+        // self option (own active self, or main owner on target).
+        header("Cache-Control: no-store, no-cache, must-revalidate");
+        header("Pragma: no-cache");
+        if (!$isTarget && !selfAccountIsActive($uid)) apiOut(["ok" => false, "error" => "دسترسی نداری."], 403);
+        if ($action === "ai_assistant_set") {
+            if (!apiSelfStateSet("ai_assistant_on",
+                    !empty($input["on"]) ? "1" : "0")) {
+                apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+            }
+        }
+        if ($action === "ai_assistant_key_set") {
+            if (!empty($input["clear"])) {
+                if (!apiSelfStateSet("ai_api_key", "")) {
+                    apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+                }
+            } else {
+                $aiKey61 = trim((string)($input["api_key"] ?? ""));
+                if ($aiKey61 === "" || mb_strlen($aiKey61) > 512) {
+                    apiOut(["ok" => false, "error" => "کلید API رو بده."], 400);
+                }
+                if (!apiSelfStateSet("ai_api_key", $aiKey61)) {
+                    apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+                }
+                $aiKey61 = "";
+            }
+        }
+        $aiState61 = selfStateMap();
+        apiOut(["ok" => true,
+            "on" => (($aiState61["ai_assistant_on"] ?? "0") === "1"),
+            "has_key" => trim((string)($aiState61["ai_api_key"] ?? "")) !== ""]);
+
+    case "railway_status":
+    case "railway_set_key":
+    case "railway_start":
+    case "railway_switch":
+        // Edit 61 — تنظیمات ریلوی UI shell (main owner only).
+        // The migration backend is another module: until it
+        // lands these actions report the honest «در حال
+        // آماده‌سازی» state and NEVER fake a migration success.
+        // The key IS stored server-side only (main DB
+        // selfbot_state.railway_api_key, never echoed back —
+        // only has_key) so the backend can pick it up as-is.
+        header("Cache-Control: no-store, no-cache, must-revalidate");
+        header("Pragma: no-cache");
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط مالک اصلی."], 403);
+        global $db;
+        try {
+            $db->exec("CREATE TABLE IF NOT EXISTS selfbot_state(key TEXT PRIMARY KEY, value TEXT)");
+        } catch (Exception $e) {
+        }
+        if ($action === "railway_set_key") {
+            if (!empty($input["clear"])) {
+                try {
+                    $db->prepare("DELETE FROM selfbot_state WHERE key = 'railway_api_key'")->execute();
+                } catch (Exception $e) {
+                    apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+                }
+            } else {
+                $rwKey61 = trim((string)($input["api_key"] ?? ""));
+                if ($rwKey61 === "" || mb_strlen($rwKey61) > 512) {
+                    apiOut(["ok" => false, "error" => "کلید API ریلوی رو بده."], 400);
+                }
+                try {
+                    $db->prepare("INSERT INTO selfbot_state (key, value) VALUES ('railway_api_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+                        ->execute([$rwKey61]);
+                } catch (Exception $e) {
+                    apiOut(["ok" => false, "error" => "ذخیره نشد."]);
+                }
+                $rwKey61 = "";
+            }
+        }
+        $rwHasKey61 = false;
+        try {
+            $rwStmt61 = $db->prepare("SELECT value FROM selfbot_state WHERE key = 'railway_api_key'");
+            $rwStmt61->execute();
+            $rwHasKey61 = trim((string)($rwStmt61->fetchColumn() ?: "")) !== "";
+        } catch (Exception $e) {
+        }
+        if ($action === "railway_start" || $action === "railway_switch") {
+            apiOut(["ok" => false, "ready" => false,
+                "status" => "preparing", "has_key" => $rwHasKey61,
+                "error" => "در حال آماده‌سازی — انتقال به ریلوی هنوز فعال نشده."]);
+        }
+        apiOut(["ok" => true, "ready" => false,
+            "status" => "preparing", "has_key" => $rwHasKey61,
+            "message" => $action === "railway_set_key"
+                ? "کلید ذخیره شد — انتقال هنوز در حال آماده‌سازی است."
+                : "در حال آماده‌سازی"]);
 
     case "anon_access_list":
         // Edit 55 — چت ناشناس grants (main owner manages them in

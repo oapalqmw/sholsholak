@@ -35,7 +35,7 @@ function photoFail()
     exit;
 }
 
-function photoServeFileId($fileId)
+function photoServeFileId($fileId, $maxAge = 86400)
 {
     $file = bot("getFile", ["file_id" => $fileId]);
     $path = $file["result"]["file_path"] ?? null;
@@ -54,10 +54,62 @@ function photoServeFileId($fileId)
         photoFail();
     }
     header("Content-Type: " . $contentType);
-    header("Cache-Control: public, max-age=86400");
+    header("Cache-Control: public, max-age=" . (int)$maxAge);
     header("Content-Length: " . strlen($data));
     echo $data;
     exit;
+}
+
+// Edit 61 — anon-chat media + saved-sticker thumbnails.
+// ?anon_media=<chat_id>:<message_id> serves the captured
+// photo/sticker thumb file_id (only while inside its
+// few-hours TTL; expired -> 404, UI falls back to the label).
+// ?anon_sticker=<row id> serves a saved sticker's thumb
+// (or the static webp itself). file_ids/token never leave
+// the server; only image bytes do, like every branch here.
+if (isset($_GET["anon_media"]) || isset($_GET["anon_sticker"])) {
+    global $db;
+    ensureEdit56Tables();
+    if (isset($_GET["anon_sticker"])) {
+        $sid61 = (int)$_GET["anon_sticker"];
+        if ($sid61 <= 0) photoFail();
+        try {
+            $stmt61 = $db->prepare("SELECT file_id, thumb_file_id, is_animated, is_video FROM anon_user_stickers WHERE id = ?");
+            $stmt61->execute([$sid61]);
+            $row61 = $stmt61->fetch(PDO::FETCH_ASSOC) ?: null;
+        } catch (Exception $e) {
+            $row61 = null;
+        }
+        if (!$row61) photoFail();
+        $fid61 = (string)($row61["thumb_file_id"] ?? "");
+        if ($fid61 === "" && empty($row61["is_animated"])
+            && empty($row61["is_video"])) {
+            $fid61 = (string)($row61["file_id"] ?? "");
+        }
+        if ($fid61 === "") photoFail();
+        photoServeFileId($fid61, 3600);
+    }
+    $parts61 = explode(":", (string)$_GET["anon_media"], 2);
+    $chat61 = (int)($parts61[0] ?? 0);
+    $msg61 = (int)($parts61[1] ?? 0);
+    if ($chat61 >= 0 || $msg61 <= 0) photoFail();
+    anonMediaCleanup();
+    try {
+        $stmt61 = $db->prepare("SELECT media_kind, media_file_id, thumb_file_id, media_expires_at FROM anon_group_messages WHERE chat_id = ? AND message_id = ?");
+        $stmt61->execute([$chat61, $msg61]);
+        $row61 = $stmt61->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Exception $e) {
+        $row61 = null;
+    }
+    if (!$row61) photoFail();
+    $kind61 = (string)($row61["media_kind"] ?? "");
+    if ($kind61 !== "photo" && $kind61 !== "sticker") photoFail();
+    $exp61 = (int)($row61["media_expires_at"] ?? 0);
+    if ($exp61 > 0 && $exp61 < time()) photoFail();
+    $fid61 = (string)($row61["thumb_file_id"] ?? "");
+    if ($fid61 === "") $fid61 = (string)($row61["media_file_id"] ?? "");
+    if ($fid61 === "") photoFail();
+    photoServeFileId($fid61, 3600);
 }
 
 if (isset($_GET["chat"])) {

@@ -1230,6 +1230,99 @@
     background:#17212b;color:#fff;font-size:18px;font-family:inherit;
   }
   .anon-attach:active{transform:scale(.92)}
+  /* Edit 61 — anon media thumbs (small: photo ~120px, sticker
+     ~96px; chat page is small), مالک/مدیر role label, search,
+     sticker grid, photo caption bar. Thumbs are CSS backgrounds
+     (photo.php proxy) — no img element, no long-press URL leak. */
+  .anon-name-row{display:flex;align-items:center;gap:6px;margin-bottom:2px}
+  .anon-name-row .anon-name{margin-bottom:0}
+  .anon-role{
+    font-size:10.5px;font-weight:900;color:#e9d5ff;padding:1px 8px;
+    border-radius:99px;border:1px solid rgba(168,85,247,.75);
+    background:rgba(168,85,247,.28);box-shadow:0 0 8px rgba(168,85,247,.35);
+    white-space:nowrap;
+  }
+  .anon-role.creator{color:#fef3c7;border-color:rgba(250,204,21,.8);background:rgba(250,204,21,.18);box-shadow:0 0 8px rgba(250,204,21,.35)}
+  .anon-thumb{
+    width:120px;max-width:120px;height:120px;border-radius:12px;
+    margin:3px 0 5px;background-size:cover;background-position:center;
+    background-repeat:no-repeat;background-color:rgba(255,255,255,.08);
+    border:1px solid rgba(255,255,255,.14);pointer-events:none;
+    -webkit-touch-callout:none;user-select:none;
+  }
+  .anon-thumb.sticker{
+    width:96px;max-width:96px;height:96px;background-size:contain;
+    background-color:transparent;border:none;border-radius:0;
+  }
+  .anon-search-row{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .anon-search{
+    flex:1;min-width:0;padding:11px 14px;border-radius:14px;font-size:14px;
+    font-family:inherit;color:#fff;background:#17212b;
+    border:1px solid rgba(168,85,247,.45);
+  }
+  .anon-search:focus{border-color:rgba(168,85,247,.85);box-shadow:0 0 12px rgba(168,85,247,.35)}
+  .anon-search-count{font-size:12px;color:var(--muted);white-space:nowrap;font-weight:800}
+  .anon-sticker-panel{
+    border-radius:16px;padding:12px;margin-bottom:10px;
+    border:1.5px solid rgba(168,85,247,.55);
+    background:linear-gradient(135deg, rgba(168,85,247,.16), rgba(168,85,247,.05));
+    box-shadow:0 0 16px rgba(168,85,247,.28);
+  }
+  .anon-sticker-grid{
+    display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;
+  }
+  .anon-sticker-cell{
+    aspect-ratio:1;cursor:pointer;border-radius:14px;padding:4px;
+    border:1px solid rgba(168,85,247,.40);background:rgba(255,255,255,.06);
+    background-size:contain;background-position:center;background-repeat:no-repeat;
+    background-origin:content-box;font-size:30px;font-family:inherit;color:#fff;
+    transition:transform .12s ease;
+  }
+  .anon-sticker-cell:active{transform:scale(.93)}
+  .anon-sticker-empty{text-align:center;font-weight:900;font-size:15px;padding:10px 0 12px;color:var(--text)}
+  .anon-caption-bar{
+    display:flex;align-items:center;gap:9px;padding:10px;margin-bottom:9px;
+    border-radius:14px;border:1.5px solid rgba(168,85,247,.55);
+    background:rgba(168,85,247,.13);box-shadow:0 0 14px rgba(168,85,247,.28);
+  }
+  .anon-caption-thumb{
+    width:52px;height:52px;border-radius:10px;flex-shrink:0;
+    background-size:cover;background-position:center;background-repeat:no-repeat;
+    border:1px solid rgba(255,255,255,.18);pointer-events:none;
+  }
+  .anon-caption-input{
+    flex:1;min-width:0;padding:11px 12px;border-radius:12px;font-size:14px;
+    font-family:inherit;color:#fff;background:#17212b;
+    border:1px solid rgba(255,255,255,.16);
+  }
+  .anon-caption-send{
+    cursor:pointer;padding:11px 14px;border-radius:12px;border:none;
+    font-family:inherit;font-size:13.5px;font-weight:900;color:#fff;
+    background:linear-gradient(135deg,#15803d,#22c55e);
+    box-shadow:0 0 13px rgba(74,222,128,.40);
+  }
+  .anon-caption-x{
+    cursor:pointer;padding:11px 12px;border-radius:12px;font-family:inherit;
+    font-size:13.5px;font-weight:900;color:#fecaca;
+    border:1.5px solid rgba(248,113,113,.8);background:rgba(248,113,113,.12);
+  }
+  /* Edit 61 — دستیار سلف + تنظیمات ریلوی masked key rows. */
+  .key-row{display:flex;gap:8px;margin-bottom:10px}
+  .key-row .opt-input{flex:1;min-width:0;margin-bottom:0}
+  .key-save{
+    cursor:pointer;padding:0 18px;border-radius:13px;border:none;flex-shrink:0;
+    font-family:inherit;font-size:14px;font-weight:900;color:#fff;
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    box-shadow:0 6px 20px rgba(var(--acc),.50);
+  }
+  .key-save:active{transform:scale(.96)}
+  .railway-status{
+    white-space:pre-wrap;line-height:1.9;padding:13px 15px;border-radius:14px;
+    margin:4px 0 12px;font-size:14px;font-weight:800;color:var(--text);
+    border:1.5px solid rgba(168,85,247,.55);
+    background:linear-gradient(135deg, rgba(168,85,247,.20), rgba(168,85,247,.06));
+    box-shadow:0 0 16px rgba(168,85,247,.30);
+  }
 </style>
 </head>
 <body>
@@ -2048,10 +2141,11 @@
          "self_reset", "self_options_get", "self_option_set",
          "self_panel_action", "self_panel_result",
          "self_session_copy", "self_session_file", "self_reset_all",
-         "self_logout"].indexOf(action) !== -1) {
+         "self_logout", "ai_assistant_get", "ai_assistant_set",
+         "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php", {
+    return fetch("api.php?v=61", { // Edit 61 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3115,9 +3209,88 @@
     }).catch(function(){});
     return box;
   }
+  /* Edit 61 — تنظیمات ریلوی (تنظیمات پیشرفته, main owner only):
+     UI shell + status area + masked key entry, wired to
+     railway_status / railway_set_key / railway_start /
+     railway_switch. The migration backend is another module:
+     until it lands the server answers «در حال آماده‌سازی» and
+     this UI shows exactly that — never a fake success. The key
+     is sent once, cleared from the input, and never echoed. */
+  function buildRailwayBox(host){
+    if (myRole !== "main_owner") return;
+    var box = manageBox("تنظیمات ریلوی");
+    box.id = "railwayBox";
+    var status = document.createElement("div");
+    status.className = "railway-status";
+    status.id = "railwayStatus";
+    status.textContent = "در حال گرفتن وضعیت…";
+    box.appendChild(status);
+    var keyInput = mkInput("کلید API ریلوی", true);
+    keyInput.type = "password";
+    keyInput.id = "railwayKeyInput";
+    keyInput.setAttribute("autocomplete", "off");
+    var keyRow = document.createElement("div");
+    keyRow.className = "key-row";
+    var keySave = document.createElement("button");
+    keySave.className = "key-save";
+    keySave.id = "railwayKeySaveBtn";
+    keySave.textContent = "ذخیره کلید";
+    keyRow.appendChild(keyInput);
+    keyRow.appendChild(keySave);
+    box.appendChild(mkField("کلید API ریلوی", keyRow));
+    function paintRailway(res){
+      var hasKey = !!(res && res.has_key);
+      keyInput.placeholder = hasKey
+        ? "•••••••• (کلید ذخیره شده)" : "کلید API ریلوی";
+      var msg = (res && (res.message || res.error)) || "در حال آماده‌سازی";
+      status.textContent = "🚂 وضعیت ریلوی: " + msg
+        + "\nکلید API: " + (hasKey ? "ذخیره شده ✅" : "ثبت نشده");
+    }
+    function railwayCall(action, payload, btn){
+      if (btn) btn.disabled = true;
+      api(action, payload || {}).then(function(res){
+        if (btn) btn.disabled = false;
+        paintRailway(res);
+        if (res && res.ok && action === "railway_set_key") {
+          haptic("success");
+          toast("✅ " + (res.message || "کلید ذخیره شد"));
+        } else if (!(res && res.ok)) {
+          toast("🚂 " + ((res && res.error) || "در حال آماده‌سازی"), true);
+        }
+      }).catch(function(){
+        if (btn) btn.disabled = false;
+        status.textContent = "🚂 وضعیت ریلوی: " + t("err_conn");
+      });
+    }
+    keySave.addEventListener("click", function(){
+      var v = (keyInput.value || "").trim();
+      if (!v) { toast("❌ اول کلید API ریلوی رو بده", true); return; }
+      keyInput.value = "";
+      railwayCall("railway_set_key", {api_key: v}, keySave);
+    });
+    var startBtn = submitBtn("شروع انتقال به ریلوی", function(btn){
+      railwayCall("railway_start", {}, btn);
+    });
+    startBtn.id = "railwayStartBtn";
+    box.appendChild(startBtn);
+    var switchBtn = submitBtn("تعویض به سرور جدید", function(btn){
+      railwayCall("railway_switch", {}, btn);
+    });
+    switchBtn.id = "railwaySwitchBtn";
+    box.appendChild(switchBtn);
+    var refreshBtn = submitBtn("بررسی وضعیت", function(btn){
+      railwayCall("railway_status", {}, btn);
+    });
+    refreshBtn.id = "railwayStatusBtn";
+    box.appendChild(refreshBtn);
+    host.appendChild(box);
+    railwayCall("railway_status", {}, null);
+    return box;
+  }
   function buildAdvancedSettings(host){
     buildSpeedBox(host);
     buildAnonAccessBox(host);
+    buildRailwayBox(host);
   }
 
   /* Edit 55/56 — چت ناشناس: same box structure as the اسپم box,
@@ -3300,6 +3473,21 @@
     });
     head.appendChild(back);
     body.appendChild(head);
+    // Edit 61 — search inside چت ناشناس: filters the loaded
+    // messages by text / sender name / username as you type.
+    var searchRow = document.createElement("div");
+    searchRow.className = "anon-search-row";
+    var searchInput = document.createElement("input");
+    searchInput.className = "anon-search";
+    searchInput.id = "anonSearch";
+    searchInput.type = "text";
+    searchInput.placeholder = "🔎 جستجو توی پیام‌ها…";
+    var searchCount = document.createElement("span");
+    searchCount.className = "anon-search-count";
+    searchCount.id = "anonSearchCount";
+    searchRow.appendChild(searchInput);
+    searchRow.appendChild(searchCount);
+    body.appendChild(searchRow);
     var msgs = document.createElement("div");
     msgs.className = "anon-msgs";
     msgs.id = "anonMsgs";
@@ -3415,6 +3603,18 @@
     });
     body.appendChild(modes);
     body.appendChild(countRow);
+    // Edit 61 — sticker grid panel + photo caption bar (both
+    // hidden until the sticker/photo button is tapped).
+    var stickerPanel = document.createElement("div");
+    stickerPanel.className = "anon-sticker-panel";
+    stickerPanel.id = "anonStickerPanel";
+    stickerPanel.style.display = "none";
+    body.appendChild(stickerPanel);
+    var captionBar = document.createElement("div");
+    captionBar.className = "anon-caption-bar";
+    captionBar.id = "anonCaptionBar";
+    captionBar.style.display = "none";
+    body.appendChild(captionBar);
     var composer = document.createElement("div");
     composer.className = "anon-composer";
     var textInput = document.createElement("textarea");
@@ -3443,14 +3643,121 @@
     photoFile.id = "anonPhotoFile";
     photoFile.accept = "image/jpeg,image/png,image/webp";
     photoFile.style.display = "none";
-    var stickerFile = document.createElement("input");
-    stickerFile.type = "file";
-    stickerFile.id = "anonStickerFile";
-    stickerFile.accept = ".webp,.tgs,.webm,image/webp";
-    stickerFile.style.display = "none";
     photoBtn.addEventListener("click", function(){ photoFile.click(); });
-    stickerBtn.addEventListener("click", function(){ stickerFile.click(); });
-    function sendMediaFile(kind, file){
+    // Edit 61 — sticker button opens the saved-sticker grid
+    // (file-picker sticker send is replaced by the add flow).
+    stickerBtn.addEventListener("click", function(){
+      haptic("light");
+      if (stickerPanel.style.display !== "none") {
+        stickerPanel.style.display = "none";
+        return;
+      }
+      renderStickerPanel();
+    });
+    function startStickerAdd(){
+      anonApi("anon_sticker_add_start", {}, function(err, data, text2){
+        if (gen !== anonGen) return;
+        if (err) { showErr(err); return; }
+        haptic("success");
+        toast("🎭 استیکر مورد نظر خودت رو ارسال کن — توی پیوی ربات اصلی");
+        stickerPanel.innerHTML = "";
+        var hint = document.createElement("div");
+        hint.className = "anon-sticker-empty";
+        hint.id = "anonStickerAdding";
+        hint.textContent = "استیکرها رو توی پیوی ربات اصلی بفرست، بعد «تا همینجا کافیه» رو بزن.";
+        stickerPanel.appendChild(hint);
+        var refresh = submitBtn("استیکرها رو فرستادم — نشون بده",
+          function(){ renderStickerPanel(); });
+        refresh.id = "anonStickerRefreshBtn";
+        stickerPanel.appendChild(refresh);
+        stickerPanel.style.display = "";
+      });
+    }
+    function sendSavedSticker(st){
+      showErr("");
+      anonApi("anon_send", {
+        group_id: group.id, mode: "sticker", sticker_id: st.id,
+        reply_to_id: state.replyTo ? Number(state.replyTo.id || 0) : 0
+      }, function(err, data, text2){
+        if (gen !== anonGen) return;
+        if (err) { showErr(err); return; }
+        haptic("success");
+        stickerPanel.style.display = "none";
+        var sentReply = state.replyTo;
+        state.replyTo = null;
+        replyBar.style.display = "none";
+        var sm = (data && data.message) || {};
+        appendMessage({
+          id: sm.id != null ? sm.id : ("local-" + Date.now()),
+          sender_id: sm.sender_id || 0,
+          sender_name: sm.sender_name || "اتکر اصلی",
+          sender_photo: sm.sender_photo || null,
+          text: "", media_kind: "sticker",
+          media_url: sm.media_url || st.thumb_url || null,
+          time: sm.time != null ? sm.time
+            : Math.floor(Date.now() / 1000),
+          reply_to_id: sentReply ? sentReply.id : 0,
+          out: true
+        }, true);
+        scrollBottom();
+      });
+    }
+    function renderStickerPanel(){
+      stickerPanel.innerHTML = "";
+      stickerPanel.style.display = "";
+      var loadingSt = document.createElement("div");
+      loadingSt.className = "anon-sticker-empty";
+      loadingSt.textContent = "در حال گرفتن استیکرها…";
+      stickerPanel.appendChild(loadingSt);
+      anonApi("anon_stickers_list", {}, function(err, data){
+        if (gen !== anonGen) return;
+        stickerPanel.innerHTML = "";
+        if (err) {
+          var eSt = document.createElement("div");
+          eSt.className = "anon-sticker-empty";
+          eSt.textContent = "❌ " + err;
+          stickerPanel.appendChild(eSt);
+          return;
+        }
+        var stickers = (data && data.stickers) || [];
+        if (!stickers.length) {
+          var empty = document.createElement("div");
+          empty.className = "anon-sticker-empty";
+          empty.id = "anonStickerEmpty";
+          empty.textContent = "شما استیکری ندارید";
+          stickerPanel.appendChild(empty);
+        } else {
+          var grid = document.createElement("div");
+          grid.className = "anon-sticker-grid";
+          grid.id = "anonStickerGrid";
+          stickers.forEach(function(st){
+            var cell = document.createElement("button");
+            cell.className = "anon-sticker-cell";
+            cell.setAttribute("data-anon-sticker-id", String(st.id));
+            cell.setAttribute("aria-label",
+              "استیکر" + (st.emoji ? " " + st.emoji : ""));
+            if (st.thumb_url) {
+              cell.style.backgroundImage =
+                'url("' + st.thumb_url + '")';
+            } else {
+              cell.textContent = st.emoji || "🎭";
+            }
+            cell.addEventListener("click", function(){
+              haptic("light");
+              sendSavedSticker(st);
+            });
+            grid.appendChild(cell);
+          });
+          stickerPanel.appendChild(grid);
+        }
+        var addBtn = submitBtn("افزودن استیکر", function(){
+          startStickerAdd();
+        });
+        addBtn.id = "anonStickerAddBtn";
+        stickerPanel.appendChild(addBtn);
+      });
+    }
+    function sendMediaFile(kind, file, captionOverride){
       if (!file) return;
       var max = kind === "photo" ? 5 * 1024 * 1024 : 1024 * 1024;
       if (file.size > max) {
@@ -3462,7 +3769,8 @@
       reader.onload = function(){
         var payload = {
           group_id: group.id, mode: kind,
-          text: (textInput.value || "").trim(),
+          text: captionOverride != null ? captionOverride
+            : (textInput.value || "").trim(),
           reply_to_id: state.replyTo ? Number(state.replyTo.id || 0) : 0,
           media_data: String(reader.result || ""),
           media_name: file.name || ""
@@ -3484,6 +3792,7 @@
             sender_photo: sm.sender_photo || null,
             text: payload.text,
             media_kind: sm.media_kind || kind,
+            media_url: sm.media_url || null,
             time: sm.time != null ? sm.time
               : Math.floor(Date.now() / 1000),
             reply_to_id: sentReply ? sentReply.id : 0,
@@ -3494,13 +3803,55 @@
       };
       reader.readAsDataURL(file);
     }
+    // Edit 61 — caption field before sending a photo: pick the
+    // photo, write/check the caption (prefilled from the
+    // composer), then ارسال عکس. Photo send itself untouched.
     photoFile.addEventListener("change", function(){
-      sendMediaFile("photo", photoFile.files && photoFile.files[0]);
+      var file = photoFile.files && photoFile.files[0];
       photoFile.value = "";
-    });
-    stickerFile.addEventListener("change", function(){
-      sendMediaFile("sticker", stickerFile.files && stickerFile.files[0]);
-      stickerFile.value = "";
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        toast("❌ عکس بزرگه — حداکثر ۵ مگابایت", true);
+        return;
+      }
+      captionBar.innerHTML = "";
+      var thumb = document.createElement("div");
+      thumb.className = "anon-caption-thumb";
+      thumb.id = "anonCaptionThumb";
+      var capInput = document.createElement("input");
+      capInput.className = "anon-caption-input";
+      capInput.id = "anonCaptionInput";
+      capInput.type = "text";
+      capInput.placeholder = "کپشن عکس…";
+      capInput.value = (textInput.value || "").trim();
+      var capSend = document.createElement("button");
+      capSend.className = "anon-caption-send";
+      capSend.id = "anonCaptionSendBtn";
+      capSend.textContent = "ارسال عکس";
+      var capX = document.createElement("button");
+      capX.className = "anon-caption-x";
+      capX.id = "anonCaptionCancelBtn";
+      capX.textContent = "کنسل";
+      capSend.addEventListener("click", function(){
+        captionBar.style.display = "none";
+        sendMediaFile("photo", file, (capInput.value || "").trim());
+      });
+      capX.addEventListener("click", function(){
+        captionBar.style.display = "none";
+        haptic("light");
+      });
+      captionBar.appendChild(thumb);
+      captionBar.appendChild(capInput);
+      captionBar.appendChild(capSend);
+      captionBar.appendChild(capX);
+      captionBar.style.display = "";
+      var prevReader = new FileReader();
+      prevReader.onload = function(){
+        thumb.style.backgroundImage =
+          'url("' + String(prevReader.result || "") + '")';
+      };
+      prevReader.readAsDataURL(file);
+      try { capInput.focus(); } catch (e) {}
     });
     composer.appendChild(photoBtn);
     composer.appendChild(stickerBtn);
@@ -3508,7 +3859,6 @@
     composer.appendChild(sendBtn);
     body.appendChild(composer);
     body.appendChild(photoFile);
-    body.appendChild(stickerFile);
 
     function nearBottom(){
       return msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 140;
@@ -3527,13 +3877,27 @@
       row.className = "anon-msg-row" + (m.out ? " out" : "") +
         (isNew ? " anon-new" : "");
       if (m.id != null) row.setAttribute("data-anon-msg-id", String(m.id));
+      row.setAttribute("data-anon-search",
+        ((m.sender_name || "") + " " + (m.sender_username || "")
+          + " " + (m.text || "")).toLowerCase());
       row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null, m.sender_id || 0));
       var bubble = document.createElement("div");
       bubble.className = "anon-bubble";
+      var nameRow = document.createElement("div");
+      nameRow.className = "anon-name-row";
       var nameEl = document.createElement("div");
       nameEl.className = "anon-name";
       nameEl.textContent = m.sender_name || "";
-      bubble.appendChild(nameEl);
+      nameRow.appendChild(nameEl);
+      // Edit 61 — مالک/مدیر label beside the name, like Telegram.
+      if (m.sender_role_label) {
+        var roleEl = document.createElement("span");
+        roleEl.className = "anon-role"
+          + (m.sender_role === "creator" ? " creator" : "");
+        roleEl.textContent = m.sender_role_label;
+        nameRow.appendChild(roleEl);
+      }
+      bubble.appendChild(nameRow);
       if (m.reply_to_id && state.byId[m.reply_to_id]) {
         var q = document.createElement("div");
         q.className = "anon-reply-quote";
@@ -3542,7 +3906,21 @@
           (src.text || "");
         bubble.appendChild(q);
       }
-      if (m.media_kind) {
+      // Edit 61 — small photo (~120px) / sticker (~96px)
+      // thumbnail via the photo.php proxy; label stays as the
+      // fallback (other kinds, expired TTL, animated w/o thumb).
+      if ((m.media_kind === "photo" || m.media_kind === "sticker")
+          && m.media_url) {
+        var thumbEl = document.createElement("div");
+        thumbEl.className = "anon-thumb"
+          + (m.media_kind === "sticker" ? " sticker" : "");
+        thumbEl.setAttribute("role", "img");
+        thumbEl.setAttribute("aria-label",
+          m.media_kind === "photo" ? "عکس" : "استیکر");
+        thumbEl.style.backgroundImage =
+          'url("' + m.media_url + '")';
+        bubble.appendChild(thumbEl);
+      } else if (m.media_kind) {
         var mediaLbl = document.createElement("div");
         mediaLbl.className = "anon-media";
         mediaLbl.textContent = {
@@ -3603,7 +3981,22 @@
       });
       row.appendChild(bubble);
       msgs.appendChild(row);
+      applyAnonSearch();
     }
+    function applyAnonSearch(){
+      var q = (searchInput.value || "").trim().toLowerCase();
+      var rows = msgs.querySelectorAll(".anon-msg-row");
+      var shown = 0;
+      rows.forEach(function(r){
+        var hit = !q
+          || (r.getAttribute("data-anon-search") || "").indexOf(q) !== -1;
+        r.style.display = hit ? "" : "none";
+        if (hit) shown++;
+      });
+      searchCount.textContent = q
+        ? faNum(shown) + " نتیجه" : "";
+    }
+    searchInput.addEventListener("input", applyAnonSearch);
     function loadHistory(afterId, isPoll){
       if (state.polling && isPoll) return;
       state.polling = true;
@@ -5009,7 +5402,7 @@
     [["group_cmds", "دستورات گروه"], ["game", "بازی"]],
     [["cleanup", "پاکسازی اکانت"], ["chat", "چت"],
      ["soon_autoclicker", "اتو کلیکر"]],
-    [["soon_ai", "هوش مصنوعی"],
+    [["ai_assistant", "دستیار سلف"],
      ["delaccount", "دیلیت اکانت"]],
     // Edit 55 mirror: چت ناشناس (owner/granted only) + سرعت اتکر
     // (main owner only) — renderOptMenu hides each without access.
@@ -5195,6 +5588,10 @@
         ["فیلتر کلمه", "فیلتر کلمه + کلمه"],
         ["حذف فیلتر کلمه", "حذف فیلتر کلمه + کلمه"],
         ["لیست فیلتر کلمه", "لیست فیلتر کلمه"]] },
+    ai_assistant: { title: "دستیار سلف",
+      desc: "دستیار هوش مصنوعی سلف — روشنش کن و کلید API خودت رو بده. کلید فقط روی سرور ذخیره می‌شه و هیچ‌وقت نشون داده نمی‌شه.",
+      custom: "ai_assistant",
+      cmds: [["دستیار سلف", "دستیار هوش مصنوعی سلف"]] },
     delaccount: { title: "دیلیت اکانت", desc: "",
       custom: "delaccount",
       cmds: [["دیلیت اکانت", "حذف کامل اکانت تلگرام"]] },
@@ -5508,7 +5905,7 @@
         var feat57 = {video_note: "videonote", video_link: "videolink",
           helper: "sethelper", panel: "panelopts",
           group_cmds: "group", game: "games",
-          soon_autoclicker: "autoclicker_soon", soon_ai: "ai",
+          soon_autoclicker: "autoclicker_soon", ai_assistant: "ai",
           delaccount: "delete_account"}[it[0]] || it[0];
         if ((optState.global_disabled || []).indexOf(feat57) !== -1) {
           return false;
@@ -6042,6 +6439,108 @@
       host.appendChild(openAnon);
     } else if (page.custom === "speed") {
       buildSpeedBox(host);
+    } else if (page.custom === "ai_assistant") {
+      // Edit 61 — دستیار سلف: toggle + masked API-key entry.
+      // Server state: ai_assistant_on / ai_api_key in this
+      // user's selfbot_state; the key is never echoed back
+      // (only has_key), the input is password-masked + cleared.
+      var aiState = { on: false, has_key: false, loaded: false };
+      var aiToggleHost = document.createElement("div");
+      aiToggleHost.id = "aiAssistantToggleHost";
+      host.appendChild(aiToggleHost);
+      var aiKeyLbl = document.createElement("div");
+      aiKeyLbl.className = "opt-sec-lbl";
+      aiKeyLbl.textContent = "کلید API دستیار";
+      host.appendChild(aiKeyLbl);
+      var aiKeyRow = document.createElement("div");
+      aiKeyRow.className = "key-row";
+      var aiKeyInput = document.createElement("input");
+      aiKeyInput.className = "opt-input";
+      aiKeyInput.id = "aiAssistantKeyInput";
+      aiKeyInput.type = "password";
+      aiKeyInput.setAttribute("autocomplete", "off");
+      aiKeyInput.setAttribute("dir", "ltr");
+      aiKeyInput.style.textAlign = "left";
+      aiKeyInput.placeholder = "کلید API";
+      var aiKeySave = document.createElement("button");
+      aiKeySave.className = "key-save";
+      aiKeySave.id = "aiAssistantKeySaveBtn";
+      aiKeySave.textContent = "ذخیره کلید";
+      aiKeyRow.appendChild(aiKeyInput);
+      aiKeyRow.appendChild(aiKeySave);
+      host.appendChild(aiKeyRow);
+      var aiKeyDel = document.createElement("button");
+      aiKeyDel.className = "opt-run opt-danger";
+      aiKeyDel.id = "aiAssistantKeyDelBtn";
+      aiKeyDel.textContent = "حذف کلید API";
+      aiKeyDel.style.display = "none";
+      host.appendChild(aiKeyDel);
+      function paintAi(){
+        aiToggleHost.innerHTML = "";
+        aiToggleHost.appendChild(optStateBox(
+          "ctl-ai_assistant", "دستیار سلف", !!aiState.on,
+          aiState.loaded
+            ? (aiState.on ? t("self_ctl_on") : t("self_ctl_off"))
+            : "…",
+          function(){
+            api("ai_assistant_set", { on: !aiState.on })
+              .then(function(res){
+                if (res && res.ok) {
+                  aiState.on = !!res.on;
+                  aiState.has_key = !!res.has_key;
+                  paintAi(); haptic("success");
+                } else toast("❌ " + ((res && res.error)
+                  || t("err_generic")), true);
+              }).catch(function(){
+                toast("❌ " + t("err_conn"), true);
+              });
+          }));
+        aiKeyInput.placeholder = aiState.has_key
+          ? "•••••••• (کلید ذخیره شده)" : "کلید API";
+        aiKeyDel.style.display = aiState.has_key ? "" : "none";
+      }
+      paintAi();
+      api("ai_assistant_get", {}).then(function(res){
+        if (res && res.ok) {
+          aiState = { on: !!res.on, has_key: !!res.has_key,
+            loaded: true };
+          paintAi();
+        }
+      }).catch(function(){});
+      aiKeySave.addEventListener("click", function(){
+        var v = (aiKeyInput.value || "").trim();
+        if (!v) { toast("❌ اول کلید API رو بده", true); return; }
+        aiKeyInput.value = "";
+        aiKeySave.disabled = true;
+        api("ai_assistant_key_set", { api_key: v }).then(function(res){
+          aiKeySave.disabled = false;
+          if (res && res.ok) {
+            aiState.has_key = !!res.has_key;
+            aiState.on = !!res.on;
+            paintAi(); haptic("success");
+            toast("✅ کلید API ذخیره شد");
+          } else toast("❌ " + ((res && res.error)
+            || t("err_generic")), true);
+        }).catch(function(){
+          aiKeySave.disabled = false;
+          toast("❌ " + t("err_conn"), true);
+        });
+      });
+      aiKeyDel.addEventListener("click", function(){
+        aiKeyDel.disabled = true;
+        api("ai_assistant_key_set", { clear: true }).then(function(res){
+          aiKeyDel.disabled = false;
+          if (res && res.ok) {
+            aiState.has_key = !!res.has_key;
+            paintAi(); haptic("success");
+            toast("🗑 کلید API حذف شد");
+          } else toast("❌ " + ((res && res.error)
+            || t("err_generic")), true);
+        }).catch(function(){
+          aiKeyDel.disabled = false;
+          toast("❌ " + t("err_conn"), true);
+        });
+      });
     } else if (page.custom === "cleanup") {
       var scan = document.createElement("button");
       scan.className = "opt-run";
