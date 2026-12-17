@@ -8117,6 +8117,117 @@ class SelfBot:
     # API rejects spam/for/etc. for self accounts, and this
     # side only ever lists dialogs, reads history and sends
     # one plain message as the account itself.
+    # Edit 67 — profile/media thumbs for self-account anon
+    # chat. The main bot cannot see a subscriber's PVs/bots/
+    # groups, so photo.php?user= 404s for them (Ali: «پروفایل
+    # داخل اکانتا باز نمیشن»). This process downloads small
+    # thumbs into anon_cache_<owner>/ next to the main DB and
+    # photo.php serves ONLY those files (no token/domain in
+    # any URL). Background + UI retry, never blocks listing.
+    def _anon_cache_dir(self):
+        d = os.path.join(
+            os.path.dirname(os.path.abspath(MAIN_DB_PATH)),
+            "anon_cache_%d" % self.owner_id)
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def _anon_photo_path(self, peer_id):
+        return os.path.join(self._anon_cache_dir(),
+                            "p_%d.jpg" % int(peer_id))
+
+    def _anon_media_path(self, chat_id, msg_id):
+        return os.path.join(
+            self._anon_cache_dir(),
+            "m_%d_%d.jpg" % (int(chat_id), int(msg_id)))
+
+    def _anon_photo_url(self, peer_id):
+        if not peer_id:
+            return None
+        return "photo.php?anon_self_photo=%d:%d" % (
+            self.owner_id, int(peer_id))
+
+    def _anon_schedule(self, coro):
+        try:
+            task = asyncio.ensure_future(coro)
+            tasks = getattr(self, "_anon_dl_tasks", None)
+            if tasks is None:
+                tasks = self._anon_dl_tasks = set()
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        except Exception:
+            pass
+
+    async def _anon_dl_photo(self, entity, peer_id):
+        path = self._anon_photo_path(peer_id)
+        try:
+            if os.path.exists(path) and \
+                    time.time() - os.path.getmtime(path) < 86400:
+                return
+            sem = getattr(self, "_anon_dl_sem", None)
+            if sem is None:
+                sem = self._anon_dl_sem = asyncio.Semaphore(4)
+            async with sem:
+                tmp = path + ".tmp%d" % int(time.time() * 1000)
+                got = await asyncio.wait_for(
+                    self.client.download_profile_photo(
+                        entity, file=tmp), timeout=15)
+                if got and os.path.exists(tmp) \
+                        and os.path.getsize(tmp) > 0:
+                    os.replace(tmp, path)
+                elif os.path.exists(tmp):
+                    os.remove(tmp)
+        except Exception:
+            pass
+
+    async def _anon_dl_media(self, m, chat_id):
+        path = self._anon_media_path(chat_id, m.id)
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return
+            sem = getattr(self, "_anon_dl_sem", None)
+            if sem is None:
+                sem = self._anon_dl_sem = asyncio.Semaphore(4)
+            async with sem:
+                if os.path.exists(path):
+                    return
+                tmp = path + ".tmp%d" % int(time.time() * 1000)
+                got = None
+                # Thumb first (photo/sticker/gif all have one);
+                # static sticker/photo fall back to the file.
+                try:
+                    got = await asyncio.wait_for(
+                        m.download_media(file=tmp, thumb=-1),
+                        timeout=20)
+                except Exception:
+                    got = None
+                if not got or not os.path.exists(tmp) \
+                        or os.path.getsize(tmp) == 0:
+                    if getattr(m, "photo", None) or \
+                            (getattr(m, "sticker", None) and
+                             not getattr(m.sticker, "mime_type", "")
+                             .endswith(("tgs", "webm"))):
+                        got = await asyncio.wait_for(
+                            m.download_media(file=tmp), timeout=20)
+                if got and os.path.exists(tmp) \
+                        and 0 < os.path.getsize(tmp) <= 3_000_000:
+                    os.replace(tmp, path)
+                elif os.path.exists(tmp):
+                    os.remove(tmp)
+        except Exception:
+            pass
+
+    def _anon_prune_cache(self):
+        # Storage principle: thumbs only, drop after 3 days.
+        try:
+            d = self._anon_cache_dir()
+            now = time.time()
+            for name in os.listdir(d):
+                p = os.path.join(d, name)
+                if now - os.path.getmtime(p) > 3 * 86400:
+                    os.remove(p)
+        except Exception:
+            pass
+
     async def _anon_dialogs(self):
         if not self.client or not self.me:
             return {"error": "سلف این اکانت وصل نیست."}
@@ -8145,15 +8256,22 @@ class SelfBot:
                 "unread": int(getattr(d, "unread_count", 0) or 0),
                 "members": getattr(ent, "participants_count",
                                    None),
-                "photo": None,
+                # Edit 67: real profile photo (self-downloaded
+                # thumb via photo.php), letter only if none.
+                "photo": self._anon_photo_url(d.id)
+                if getattr(ent, "photo", None) else None,
             }
+            if getattr(ent, "photo", None):
+                self._anon_schedule(
+                    self._anon_dl_photo(ent, int(d.id)))
             (pv if kind == "pv" else
              bots if kind == "bot" else groups).append(row)
         return {"pv": pv, "bots": bots, "groups": groups,
                 "counts": {"pv": len(pv), "bots": len(bots),
                            "groups": len(groups)}}
 
-    def _anon_msg_dict(self, m, sender=None):
+    def _anon_msg_dict(self, m, sender=None, chat_id=0,
+                       fwd_name=""):
         media_kind = ""
         if getattr(m, "sticker", None):
             media_kind = "sticker"
@@ -8186,16 +8304,51 @@ class SelfBot:
             username = getattr(sender, "username", None) or ""
             is_bot = bool(getattr(sender, "bot", False))
         date = getattr(m, "date", None)
+        # Edit 67 — forwarded-from + sticker details + media
+        # thumb URL (photo/sticker/gif render in the chat).
+        fwd = getattr(m, "fwd_from", None)
+        fwd_id = 0
+        if fwd is not None:
+            peer = getattr(fwd, "from_id", None)
+            fwd_id = int(getattr(peer, "user_id", 0)
+                         or getattr(peer, "channel_id", 0)
+                         or getattr(peer, "chat_id", 0) or 0)
+            if not fwd_name:
+                fwd_name = getattr(fwd, "from_name", "") or ""
+        sticker = getattr(m, "sticker", None)
+        media_url = None
+        if chat_id and media_kind in (
+                "photo", "sticker", "animation", "document"):
+            media_url = "photo.php?anon_self_media=%d:%d:%d" % (
+                self.owner_id, int(chat_id), int(m.id))
         return {
             "id": int(m.id),
             "sender_id": int(getattr(m, "sender_id", 0) or 0),
             "sender_name": name,
             "sender_username": username,
             "sender_is_bot": is_bot,
-            "sender_photo": None,
+            "sender_photo": self._anon_photo_url(
+                getattr(m, "sender_id", 0))
+            if sender is not None
+            and getattr(sender, "photo", None) else None,
             "text": getattr(m, "message", None) or "",
             "media_kind": media_kind,
-            "media_url": None,
+            "media_url": media_url,
+            "sticker_emoji": (
+                getattr(sticker, "emoji", "")
+                or next((getattr(a, "alt", "") for a in
+                         getattr(sticker, "attributes", []) or []
+                         if getattr(a, "alt", "")), ""))
+            if sticker else "",
+            "sticker_animated": bool(sticker) and str(
+                getattr(sticker, "mime_type", ""))
+            .endswith("tgs"),
+            "sticker_video": bool(sticker) and str(
+                getattr(sticker, "mime_type", ""))
+            .endswith("webm"),
+            "forward_from_name": fwd_name if fwd else "",
+            "forward_from_id": fwd_id if fwd else 0,
+            "is_forwarded": bool(fwd),
             "reply_to_id": int(getattr(
                 m, "reply_to_msg_id", 0) or 0),
             "time": int(date.timestamp()) if date else 0,
@@ -8230,7 +8383,9 @@ class SelfBot:
                 has_more_older = True
                 msgs = msgs[:limit]
         msgs = sorted(msgs, key=lambda m: int(m.id))
+        self._anon_prune_cache()
         senders = {}
+        fwd_names = {}
         out = []
         for m in msgs:
             sid = int(getattr(m, "sender_id", 0) or 0)
@@ -8239,7 +8394,35 @@ class SelfBot:
                     senders[sid] = await m.get_sender()
                 except Exception:
                     senders[sid] = None
-            out.append(self._anon_msg_dict(m, senders.get(sid)))
+                snd = senders[sid]
+                if snd is not None and getattr(snd, "photo", None):
+                    self._anon_schedule(
+                        self._anon_dl_photo(snd, sid))
+            if getattr(m, "photo", None) or \
+                    getattr(m, "sticker", None) or \
+                    getattr(m, "gif", None):
+                self._anon_schedule(
+                    self._anon_dl_media(m, chat_id))
+            fwd_name = ""
+            fwd = getattr(m, "fwd_from", None)
+            if fwd is not None and not getattr(
+                    fwd, "from_name", ""):
+                peer = getattr(fwd, "from_id", None)
+                fid = int(getattr(peer, "user_id", 0)
+                          or getattr(peer, "channel_id", 0)
+                          or getattr(peer, "chat_id", 0) or 0)
+                if fid and fid not in fwd_names:
+                    try:
+                        ent = await self.client.get_entity(peer)
+                        fwd_names[fid] = " ".join(x for x in [
+                            getattr(ent, "first_name", "") or "",
+                            getattr(ent, "last_name", "") or ""]
+                            if x) or getattr(ent, "title", "") or ""
+                    except Exception:
+                        fwd_names[fid] = ""
+                fwd_name = fwd_names.get(fid, "")
+            out.append(self._anon_msg_dict(
+                m, senders.get(sid), chat_id, fwd_name))
         return {"messages": out,
                 "last_id": out[-1]["id"] if out else after_id,
                 "has_more_older": has_more_older,
