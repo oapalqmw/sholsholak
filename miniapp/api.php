@@ -446,6 +446,11 @@ switch ($action) {
             // Edit 55 — چت ناشناس section visibility (main owner
             // always; others only with a grant).
             "anon_chat" => anonChatHasAccess($uid),
+            // Edit 63: added main owners see everything the
+            // root sees; only the add-main-owner box is
+            // root-only (server enforces it too).
+            "is_root_main_owner" => isRootMainOwner($uid),
+            "is_main_owner" => $isMain,
         ]);
 
     case "get_settings":
@@ -504,6 +509,89 @@ switch ($action) {
         }
         addOwner((int)$target["id"], $target["username"] ?? "", $target["first_name"] ?? "Unknown", $uid);
         apiOut(["ok" => true, "message" => "مالک ثبت شد: " . ($target["first_name"] ?? "")]);
+
+    case "main_owners_list":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط اونر اصلی."], 403);
+        $mos = [["user_id" => (int)OWNER_ID, "username" => "", "first_name" => "اونر اصلی (رودی)", "root" => true]];
+        foreach (getAllMainOwners() as $mo) {
+            $mos[] = ["user_id" => (int)$mo["user_id"], "username" => $mo["username"] ?? "", "first_name" => $mo["first_name"] ?? "", "root" => false];
+        }
+        foreach (getPendingUsers("main_owner") as $po) {
+            $mos[] = ["user_id" => 0, "username" => $po["username"], "first_name" => "", "pending" => true, "root" => false];
+        }
+        apiOut(["ok" => true, "main_owners" => $mos,
+            "is_root_main_owner" => isRootMainOwner($uid)]);
+
+    case "add_main_owner":
+        // Edit 63: ONLY the root main owner (Rudi) can add a
+        // main owner. An added main owner is identical in
+        // every other setting but hits this 403.
+        if (!isRootMainOwner($uid)) {
+            apiOut(["ok" => false, "error" => "فقط اونر اصلی اول (رودی) می‌تونه اونر اصلی جدید اضافه کنه."], 403);
+        }
+        $target = resolveTargetUser($input["target"] ?? "");
+        if (!$target) apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
+        if ($target["kind"] === "username") {
+            $pendName = $target["username"];
+            if (pendingUserExists("main_owner", $pendName)) {
+                apiOut(["ok" => false, "error" => "این یوزرنیم قبلاً به‌عنوان اونر اصلی در انتظار ثبت شده."]);
+            }
+            addPendingUser("main_owner", $pendName, $uid);
+            apiOut(["ok" => true, "pending" => true, "message" => "⏳ @{$pendName} به‌عنوان اونر اصلی در انتظار ثبت شد — به محض اینکه با ربات کار کنه، اونر اصلی می‌شه."]);
+        }
+        if ((int)$target["id"] === (int)OWNER_ID) {
+            apiOut(["ok" => false, "error" => "این شخص خودش اونر اصلی اوله."]);
+        }
+        if (mainOwnerExists((int)$target["id"])) {
+            apiOut(["ok" => false, "error" => "این شخص قبلاً اونر اصلیه."]);
+        }
+        addMainOwner((int)$target["id"], $target["username"] ?? "", $target["first_name"] ?? "Unknown", $uid);
+        apiOut(["ok" => true, "message" => "👑 اونر اصلی ثبت شد: " . ($target["first_name"] ?? "")]);
+
+    case "del_main_owner":
+        if (!isRootMainOwner($uid)) {
+            apiOut(["ok" => false, "error" => "فقط اونر اصلی اول (رودی) می‌تونه اونر اصلی حذف کنه."], 403);
+        }
+        $target = resolveTargetUser($input["target"] ?? "");
+        if (!$target) apiOut(["ok" => false, "error" => "یوزرنیم یا آیدی رو بده."], 400);
+        if ($target["kind"] === "username") {
+            removePendingUser("main_owner", $target["username"]);
+            apiOut(["ok" => true, "message" => "اونر اصلی در انتظار حذف شد."]);
+        }
+        if ((int)$target["id"] === (int)OWNER_ID) {
+            apiOut(["ok" => false, "error" => "اونر اصلی اول رو نمی‌شه حذف کرد."], 400);
+        }
+        removeMainOwner((int)$target["id"]);
+        apiOut(["ok" => true, "message" => "اونر اصلی حذف شد."]);
+
+    case "tokens_backup":
+        // Edit 63: backup of ALL bot tokens (توکن‌ها box).
+        // Main-owner only; delivered as a file to the
+        // caller's bot PV — tokens never appear in the API
+        // response or UI text, and are never logged.
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط اونر اصلی."], 403);
+        $lines = [];
+        foreach (getAllBotTokens() as $tk) {
+            $lines[] = [
+                "bot_id" => (int)($tk["bot_id"] ?? 0),
+                "username" => $tk["bot_username"] ?? "",
+                "first_name" => $tk["bot_first_name"] ?? "",
+                "enabled" => (int)($tk["enabled"] ?? 1) === 1,
+                "token" => (string)($tk["token"] ?? ""),
+            ];
+        }
+        $payload = ["type" => "teror_tokens_backup", "version" => 1,
+            "exported_at" => time(), "count" => count($lines),
+            "tokens" => $lines];
+        $tmp = tempnam(sys_get_temp_dir(), "teror_tokens_");
+        file_put_contents($tmp, json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
+        $fname = "tokens-backup-" . date("Ymd-His") . ".json";
+        $sent = botSendDocument($uid, $tmp, $fname,
+            "🔐 بکاپ توکن‌های ربات‌ها — خیلی حساسه، جایی نفرستش و پیش خودت نگهش دار.");
+        @unlink($tmp);
+        if (empty($sent["ok"])) apiOut(["ok" => false, "error" => "ارسال بکاپ ناموفق بود — اول با ربات یه پیام بده، بعد دوباره تلاش کن."]);
+        apiOut(["ok" => true, "count" => count($lines),
+            "message" => "🔐 بکاپ " . count($lines) . " توکن به پیوی ربات فرستاده شد."]);
 
     case "add_admin":
         if (!$isOwn) {

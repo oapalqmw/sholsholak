@@ -103,11 +103,13 @@ if (isset($_GET["anon_media"]) || isset($_GET["anon_sticker"])) {
     }
     if (!$row61) photoFail();
     $kind61 = (string)($row61["media_kind"] ?? "");
-    if ($kind61 !== "photo" && $kind61 !== "sticker") photoFail();
+    if (!in_array($kind61, ["photo", "sticker", "animation", "document"], true)) photoFail();
     $exp61 = (int)($row61["media_expires_at"] ?? 0);
     if ($exp61 > 0 && $exp61 < time()) photoFail();
     $fid61 = (string)($row61["thumb_file_id"] ?? "");
-    if ($fid61 === "") $fid61 = (string)($row61["media_file_id"] ?? "");
+    if ($fid61 === "" && ($kind61 === "photo" || $kind61 === "sticker")) {
+        $fid61 = (string)($row61["media_file_id"] ?? "");
+    }
     if ($fid61 === "") photoFail();
     photoServeFileId($fid61, 3600);
 }

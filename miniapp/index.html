@@ -1257,6 +1257,16 @@
     background-color:transparent;border:none;border-radius:0;
   }
   .anon-bot-label{color:#bae6fd;border-color:rgba(56,189,248,.8);background:rgba(56,189,248,.20)}
+  /* Edit 63 — go-to-latest arrow + new-message badge */
+  .anon-msgs-wrap{position:relative}
+  .anon-down-btn{position:absolute;bottom:22px;inset-inline-end:14px;z-index:5;
+    width:44px;height:44px;border-radius:50%;border:1.5px solid rgba(168,85,247,.75);
+    background:rgba(23,16,48,.92);color:#fff;font-size:20px;font-weight:900;cursor:pointer;
+    box-shadow:0 4px 16px rgba(0,0,0,.5),0 0 14px rgba(168,85,247,.45)}
+  .anon-down-btn:active{transform:scale(.92)}
+  .anon-down-badge{position:absolute;top:-7px;inset-inline-start:-7px;min-width:20px;height:20px;
+    border-radius:99px;background:#22c55e;color:#04150a;font-size:12px;font-weight:900;
+    display:flex;align-items:center;justify-content:center;padding:0 5px}
   .anon-older-btn{
     display:block;width:100%;cursor:pointer;padding:9px;margin-bottom:9px;
     border-radius:12px;font-family:inherit;font-size:13px;font-weight:900;
@@ -1504,6 +1514,7 @@
   var selfActive = false; // Edit 26 — self attacker activated (from me.self_active)
   var selfAllowed = false; // Edit 33 — Ali or an active subscriber (me.self_allowed)
   var anonAccess = false; // Edit 55 — چت ناشناس (me.anon_chat: main owner or granted)
+  var isRootMainOwner = false; // Edit 63: Rudi only (add-main-owner box)
   /* Edit 56 — subscriber detail mirror: when the main owner
      opens a subscriber's کنترل تنظیمات, optTargetUid is that
      subscriber and api() injects target_user_id into the self
@@ -2155,7 +2166,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=62", { // Edit 62 cache-buster
+    return fetch("api.php?v=63", { // Edit 63 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -2362,7 +2373,7 @@
   function refreshRole(cb){
     if (!initData) { if (cb) cb(); return; }
     api("me", {}).then(function(res){
-      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; renderMenu(); renderCommands(); renderRole(); }
+      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; isRootMainOwner = !!res.is_root_main_owner; renderMenu(); renderCommands(); renderRole(); }
       if (cb) cb();
     }).catch(function(){ if (cb) cb(); });
   }
@@ -3256,6 +3267,22 @@
     keyRow.appendChild(keyInput);
     keyRow.appendChild(keySave);
     box.appendChild(mkField("کلید API ریلوی اکانت جدید", keyRow));
+    var ghGuide = document.createElement("div");
+    ghGuide.className = "railway-status";
+    ghGuide.id = "railwayGithubGuide";
+    ghGuide.textContent = "🔗 اگه ساخت سرویس خطای دسترسی گیت‌هاب داد:\n"
+      + "۱) توی اکانت جدید ریلوی برو Account Settings ← Integrations\n"
+      + "۲) گیت‌هاب رو وصل کن (همون اکانتی که به ریپو دسترسی داره)\n"
+      + "۳) Railway GitHub App رو روی ریپو نصب/مجاز کن\n"
+      + "۴) برگرد اینجا و «تلاش دوباره» رو بزن — از همون مرحله ادامه میده، پروژه از اول ساخته نمیشه.";
+    box.appendChild(ghGuide);
+    // Edit 63: switch between the two servers is ALWAYS
+    // offered once a new domain exists (even after a failed
+    // transfer attempt) — current/new toggle + rollback.
+    var switchRow = document.createElement("div");
+    switchRow.className = "railway-status";
+    switchRow.id = "railwaySwitchRow";
+    box.appendChild(switchRow);
     var pollTimer = null, lastRes = null;
     function fmtBytes(n){
       if (n === null || n === undefined) return "نامشخص";
@@ -3276,8 +3303,13 @@
         + fmtBytes(v.limit_bytes)
         + (v.free_bytes !== null && v.free_bytes !== undefined
           ? " — آزاد: " + fmtBytes(v.free_bytes) : "") + "\n";
-      if (a.plan) s += "📦 پلن: " + a.plan
-        + (a.is_trialing ? " (تریال" + (a.trial_days_remaining !== null && a.trial_days_remaining !== undefined ? "، " + a.trial_days_remaining + " روز مانده" : "") + ")" : "") + "\n";
+      // Edit 63: plan is an OBJECT from the API — never
+      // concatenate it ("[object Object]" in Ali's shot).
+      var planName = a.plan_name || ((a.plan && typeof a.plan === "object")
+        ? (a.is_trialing ? "تریال" : "پولی")
+        : (a.plan || ""));
+      if (planName) s += "📦 پلن: " + planName
+        + (a.is_trialing && a.trial_days_remaining !== null && a.trial_days_remaining !== undefined ? " (" + a.trial_days_remaining + " روز مانده)" : "") + "\n";
       if (a.credit_remaining !== null && a.credit_remaining !== undefined)
         s += "💳 اعتبار مانده: $" + a.credit_remaining + "\n";
       if (a.error) s += "⚠️ " + a.error + "\n";
@@ -3315,10 +3347,18 @@
       }
       stepsEl.textContent = lines.length
         ? "مراحل انتقال:\n" + lines.join("\n") : "";
+      switchRow.textContent = "🔀 سوییچ بین دو سرور — فعال: "
+        + (res.active_target === "new" ? "سرور جدید ✅" : "سرور فعلی ✅")
+        + (res.new_domain ? "\nسرور جدید: " + res.new_domain : "\nسرور جدید هنوز ساخته نشده")
+        + (res.old_domain ? "\nسرور فعلی: " + res.old_domain : "");
       startBtn.style.display = res.can_start ? "" : "none";
-      switchBtn.style.display = res.can_switch ? "" : "none";
+      // Edit 63: switch/rollback stay visible whenever the
+      // other server exists, failure or not.
+      switchBtn.style.display = (res.can_switch
+        || (res.new_domain && res.active_target !== "new")) ? "" : "none";
       retryBtn.style.display = res.can_retry ? "" : "none";
-      rollbackBtn.style.display = res.can_rollback ? "" : "none";
+      rollbackBtn.style.display = (res.can_rollback
+        || res.active_target === "new") ? "" : "none";
       resetBtn.style.display = res.can_reset ? "" : "none";
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       if (res.status === "in_progress") {
@@ -3407,9 +3447,71 @@
     railwayCall("railway_status", {}, null, true);
     return box;
   }
+  // Edit 63 — اونر اصلی: list for every main owner; the
+  // add/remove controls render ONLY for the root (Rudi) and
+  // the server enforces the same. An added main owner sees
+  // every other setting exactly like the root.
+  function buildMainOwnerBox(host){
+    if (myRole !== "main_owner") return;
+    var box = manageBox("👑 اونر اصلی");
+    box.id = "mainOwnerBox";
+    var list = document.createElement("div");
+    list.className = "railway-status";
+    list.id = "mainOwnerList";
+    list.textContent = "در حال گرفتن لیست…";
+    box.appendChild(list);
+    function paintList(){
+      api("main_owners_list", {}).then(function(res){
+        if (!(res && res.ok)) { list.textContent = "❌ " + ((res && res.error) || "خطا"); return; }
+        var lines = (res.main_owners || []).map(function(m){
+          return "👑 " + (m.first_name || "") + (m.username ? " @" + m.username : "")
+            + (m.root ? " (اونر اصلی اول)" : m.pending ? " (در انتظار)" : "");
+        });
+        list.textContent = lines.join("\n") || "—";
+      }).catch(function(){ list.textContent = "❌ خطا در اتصال"; });
+    }
+    if (isRootMainOwner) {
+      var input = mkInput("آیدی یا @یوزرنیم اونر اصلی جدید", true);
+      input.id = "mainOwnerInput";
+      box.appendChild(mkField("افزودن اونر اصلی جدید", input));
+      var addBtn = submitBtn("👑 افزودن اونر اصلی", function(btn){
+        var v = (input.value || "").trim();
+        if (!v) { toast("❌ اول آیدی یا یوزرنیم رو بده", true); return; }
+        if (!window.confirm("این شخص اونر اصلی می‌شه و به همه تنظیمات مثل خودت دسترسی داره (فقط نمی‌تونه اونر اصلی جدید اضافه کنه). مطمئنی؟")) return;
+        btn.disabled = true;
+        api("add_main_owner", {target: v}).then(function(res){
+          btn.disabled = false;
+          if (res && res.ok) { toast("✅ " + (res.message || "ثبت شد")); input.value = ""; paintList(); haptic("success"); }
+          else toast("❌ " + ((res && res.error) || "خطا"), true);
+        }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+      });
+      addBtn.id = "mainOwnerAddBtn";
+      box.appendChild(addBtn);
+      var delBtn = submitBtn("حذف اونر اصلی", function(btn){
+        var v = (input.value || "").trim();
+        if (!v) { toast("❌ اول آیدی یا یوزرنیم رو بده", true); return; }
+        btn.disabled = true;
+        api("del_main_owner", {target: v}).then(function(res){
+          btn.disabled = false;
+          if (res && res.ok) { toast("✅ " + (res.message || "حذف شد")); input.value = ""; paintList(); }
+          else toast("❌ " + ((res && res.error) || "خطا"), true);
+        }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+      });
+      delBtn.id = "mainOwnerDelBtn";
+      box.appendChild(delBtn);
+    } else {
+      var note = document.createElement("p");
+      note.className = "list-empty";
+      note.textContent = "تو اونر اصلی هستی و به همه تنظیمات دسترسی داری؛ فقط افزودن اونر اصلی جدید مخصوص اونر اصلی اوله.";
+      box.appendChild(note);
+    }
+    host.appendChild(box);
+    paintList();
+  }
   function buildAdvancedSettings(host){
     buildSpeedBox(host);
     buildAnonAccessBox(host);
+    buildMainOwnerBox(host);
     buildRailwayBox(host);
   }
 
@@ -3574,7 +3676,7 @@
       // Edit 62 pagination: hasMoreOlder until the server
       // says the oldest captured message is loaded.
       hasMoreOlder: false, loadingOlder: false,
-      loadingAllOlder: false, searchTimer: null
+      loadingAllOlder: false, searchTimer: null, unread: 0
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
@@ -3629,7 +3731,23 @@
     olderBtn.textContent = "⬆ پیام‌های قدیمی‌تر";
     olderBtn.style.display = "none";
     body.appendChild(olderBtn);
-    body.appendChild(msgs);
+    var msgsWrap = document.createElement("div");
+    msgsWrap.className = "anon-msgs-wrap";
+    msgsWrap.appendChild(msgs);
+    // Edit 63: down arrow to latest; badge = new messages
+    // that arrived while scrolled up.
+    var downBtn = document.createElement("button");
+    downBtn.className = "anon-down-btn";
+    downBtn.id = "anonDownBtn";
+    downBtn.textContent = "⬇";
+    downBtn.style.display = "none";
+    var downBadge = document.createElement("span");
+    downBadge.className = "anon-down-badge";
+    downBadge.id = "anonDownBadge";
+    downBadge.style.display = "none";
+    downBtn.appendChild(downBadge);
+    msgsWrap.appendChild(downBtn);
+    body.appendChild(msgsWrap);
     var errHost = document.createElement("div");
     errHost.id = "anonErrHost";
     body.appendChild(errHost);
@@ -4009,7 +4127,21 @@
     }
     function scrollBottom(){
       msgs.scrollTop = msgs.scrollHeight;
+      state.unread = 0;
+      syncDownBtn();
     }
+    function syncDownBtn(){
+      var show = !nearBottom();
+      downBtn.style.display = show ? "" : "none";
+      if (!show) state.unread = 0;
+      downBadge.style.display = state.unread > 0 ? "" : "none";
+      downBadge.textContent = state.unread > 0
+        ? faNum(state.unread) : "";
+    }
+    downBtn.addEventListener("click", function(){
+      haptic("light");
+      scrollBottom();
+    });
     function registerMessage(m){
       if (m.id == null) return;
       state.seen[m.id] = true;
@@ -4031,7 +4163,8 @@
       }
       return {
         photo: "🖼 عکس", video: "🎬 ویدیو", animation: "🎞 گیف",
-        document: "📄 فایل", voice: "🎤 ویس",
+        document: m.media_url ? "🎞 گیف" : "📄 فایل",
+        voice: "🎤 ویس",
         audio: "🎵 آهنگ", video_note: "⭕ ویدیو مسیج",
         poll: "📊 نظرسنجی", contact: "👤 مخاطب",
         location: "📍 لوکیشن", dice: "🎲 تاس"
@@ -4092,7 +4225,9 @@
       // thumbnail when Telegram gave one, and as a labelled
       // placeholder (emoji + متحرک/ویدیویی) when it did not
       // or the load fails — never a blank box.
-      if ((m.media_kind === "photo" || m.media_kind === "sticker")
+      if ((m.media_kind === "photo" || m.media_kind === "sticker"
+          || m.media_kind === "animation"
+          || m.media_kind === "document")
           && m.media_url) {
         var thumbEl = document.createElement("div");
         thumbEl.className = "anon-thumb"
@@ -4100,7 +4235,9 @@
         thumbEl.setAttribute("role", "img");
         thumbEl.setAttribute("aria-label", anonMediaLabel(m));
         thumbEl.textContent = m.media_kind === "sticker"
-          ? (m.sticker_emoji || "🎭") : "🖼";
+          ? (m.sticker_emoji || "🎭")
+          : (m.media_kind === "animation"
+            || m.media_kind === "document") ? "🎞" : "🖼";
         var preThumb = new Image();
         preThumb.onload = function(){
           thumbEl.textContent = "";
@@ -4253,9 +4390,15 @@
             if (oldNote) oldNote.remove();
           }
           var stick = nearBottom();
+          var freshCount = list.filter(function(m){
+            return m.id == null || !state.seen[m.id];
+          }).length;
           list.slice().sort(function(x, y){
             return Number(x.id || 0) - Number(y.id || 0);
           }).forEach(function(m){ appendMessage(m, isPoll); });
+          if (isPoll && !stick && freshCount > 0) {
+            state.unread += freshCount;
+          }
           if (data && data.last_id != null &&
               Number(data.last_id) > state.lastId) {
             state.lastId = Number(data.last_id);
@@ -4267,6 +4410,7 @@
           }
           syncOpBar(!!(data && data.op_running));
           if (!isPoll || stick) scrollBottom();
+          else syncDownBtn();
           // Edit 62: a burst bigger than one page keeps
           // coming immediately instead of waiting for polls.
           if (data && data.has_more_after) {
@@ -4330,6 +4474,7 @@
     });
     msgs.addEventListener("scroll", function(){
       if (msgs.scrollTop < 90) loadOlder(null);
+      syncDownBtn();
     });
     loadHistory(0, false);
     // Incremental poll every 5s; stopAnonPoll (leaving the page,
@@ -7237,6 +7382,29 @@
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
+    // Edit 63: tokens backup — same manage-box structure,
+    // main-owner only; file goes to the bot PV, tokens are
+    // never shown in the UI.
+    if (myRole === "main_owner") {
+      var bkBox = manageBox("🔐 بکاپ توکن‌ها");
+      bkBox.id = "tokensBackupBox";
+      var bkNote = document.createElement("p");
+      bkNote.className = "list-empty";
+      bkNote.textContent = "از همه توکن ربات‌ها یه فایل بکاپ ساخته می‌شه و به پیوی ربات فرستاده می‌شه. خیلی حساسه — جایی نفرستش.";
+      bkBox.appendChild(bkNote);
+      var bkBtn = submitBtn("🔐 گرفتن بکاپ توکن‌ها", function(btn){
+        if (!window.confirm("فایل بکاپ همه توکن‌ها به پیوی ربات فرستاده بشه؟")) return;
+        btn.disabled = true;
+        api("tokens_backup", {}).then(function(res){
+          btn.disabled = false;
+          if (res && res.ok) { toast("✅ " + (res.message || "فرستاده شد")); haptic("success"); }
+          else toast("❌ " + ((res && res.error) || "خطا"), true);
+        }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+      });
+      bkBtn.id = "tokensBackupBtn";
+      bkBox.appendChild(bkBtn);
+      host.appendChild(bkBox);
+    }
     var listHost = document.createElement("div");
     host.appendChild(listHost);
     sec._listHost = listHost;
@@ -7893,6 +8061,7 @@
           myRole = res.role || "user";
           selfAllowed = !!res.self_allowed; // Edit 33
           anonAccess = !!res.anon_chat; // Edit 55
+          isRootMainOwner = !!res.is_root_main_owner; // Edit 63
           // Edit 48 — no denial screen anymore: a plain user
           // (no subscription) sees the main page with its locked
           // cards, exactly as before Edit 47.
