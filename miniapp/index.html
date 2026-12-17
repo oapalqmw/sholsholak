@@ -2182,7 +2182,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=64", { // Edit 64 cache-buster
+    return fetch("api.php?v=65", { // Edit 65 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3664,14 +3664,36 @@
     row.className = "anon-accounts";
     row.id = "anonAccountsRow";
     body.appendChild(row);
+    // Edit 65: row visible IMMEDIATELY (attacker chip +
+    // loading) — Edit 64 left it empty until the API
+    // answered, so on Ali's phone it looked like no update.
+    var atkChip = document.createElement("button");
+    atkChip.className = "anon-account-chip sel";
+    atkChip.id = "anonAttackerChip";
+    atkChip.appendChild(avatarEl("اتکر", null));
+    var atkNm = document.createElement("span");
+    atkNm.textContent = "اتکر";
+    atkChip.appendChild(atkNm);
+    row.appendChild(atkChip);
+    var loadChip = document.createElement("span");
+    loadChip.className = "anon-account-chip";
+    loadChip.id = "anonAccountsLoading";
+    loadChip.textContent = "در حال آوردن اکانت‌ها…";
+    row.appendChild(loadChip);
     var content = document.createElement("div");
     content.id = "anonContent";
     body.appendChild(content);
     var gen = anonGen;
     anonApi("anon_accounts", {}, function(err, data){
       if (gen !== anonGen) return;
-      var accounts = (!err && data && data.accounts)
-        || [anonAccount];
+      if (err || !(data && data.accounts)) {
+        loadChip.textContent = "اکانت‌ها نیومدن — دوباره بزن";
+        loadChip.style.cursor = "pointer";
+        loadChip.addEventListener("click", function(){
+          renderAnonHome(body); });
+        return;
+      }
+      var accounts = data.accounts;
       row.innerHTML = "";
       accounts.forEach(function(a){
         var chip = document.createElement("button");
@@ -7587,29 +7609,6 @@
       }).catch(function(){ btn.disabled = false; toast("❌ " + t("err_conn"), true); });
     }));
     host.appendChild(box);
-    // Edit 63: tokens backup — same manage-box structure,
-    // main-owner only; file goes to the bot PV, tokens are
-    // never shown in the UI.
-    if (myRole === "main_owner") {
-      var bkBox = manageBox("🔐 بکاپ توکن‌ها");
-      bkBox.id = "tokensBackupBox";
-      var bkNote = document.createElement("p");
-      bkNote.className = "list-empty";
-      bkNote.textContent = "از همه توکن ربات‌ها یه فایل بکاپ ساخته می‌شه و به پیوی ربات فرستاده می‌شه. خیلی حساسه — جایی نفرستش.";
-      bkBox.appendChild(bkNote);
-      var bkBtn = submitBtn("🔐 گرفتن بکاپ توکن‌ها", function(btn){
-        if (!window.confirm("فایل بکاپ همه توکن‌ها به پیوی ربات فرستاده بشه؟")) return;
-        btn.disabled = true;
-        api("tokens_backup", {}).then(function(res){
-          btn.disabled = false;
-          if (res && res.ok) { toast("✅ " + (res.message || "فرستاده شد")); haptic("success"); }
-          else toast("❌ " + ((res && res.error) || "خطا"), true);
-        }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
-      });
-      bkBtn.id = "tokensBackupBtn";
-      bkBox.appendChild(bkBtn);
-      host.appendChild(bkBox);
-    }
     var listHost = document.createElement("div");
     host.appendChild(listHost);
     sec._listHost = listHost;
@@ -7780,6 +7779,31 @@
     tokenBox.style.display = "none";
     box.appendChild(tokenBox);
     host.appendChild(box);
+    // Edit 65: tokens backup (moved into buildToken —
+    // Edit 63 put it in buildPerson, so it never showed
+    // in توکن‌ها which renders via buildToken) — same manage-box structure,
+    // main-owner only; file goes to the bot PV, tokens are
+    // never shown in the UI.
+    if (myRole === "main_owner") {
+      var bkBox = manageBox("🔐 بکاپ توکن‌ها");
+      bkBox.id = "tokensBackupBox";
+      var bkNote = document.createElement("p");
+      bkNote.className = "list-empty";
+      bkNote.textContent = "از همه توکن ربات‌ها یه فایل بکاپ ساخته می‌شه و به پیوی ربات فرستاده می‌شه. خیلی حساسه — جایی نفرستش.";
+      bkBox.appendChild(bkNote);
+      var bkBtn = submitBtn("🔐 گرفتن بکاپ توکن‌ها", function(btn){
+        if (!window.confirm("فایل بکاپ همه توکن‌ها به پیوی ربات فرستاده بشه؟")) return;
+        btn.disabled = true;
+        api("tokens_backup", {}).then(function(res){
+          btn.disabled = false;
+          if (res && res.ok) { toast("✅ " + (res.message || "فرستاده شد")); haptic("success"); }
+          else toast("❌ " + ((res && res.error) || "خطا"), true);
+        }).catch(function(){ btn.disabled = false; toast("❌ خطا در اتصال", true); });
+      });
+      bkBtn.id = "tokensBackupBtn";
+      bkBox.appendChild(bkBtn);
+      host.appendChild(bkBox);
+    }
     var listHost = document.createElement("div");
     host.appendChild(listHost);
     sec._listHost = listHost;
