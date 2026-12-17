@@ -390,6 +390,25 @@ isOwner(), so all owner-only commands open for them.
 ====================
 */
 
+// Edit 63: added main owners (identical to root except
+// adding main owners). pending_main_owners = by @username.
+$db->exec("
+CREATE TABLE IF NOT EXISTS main_owners(
+    user_id INTEGER UNIQUE,
+    username TEXT,
+    first_name TEXT,
+    added_by INTEGER,
+    created_at INTEGER
+)
+");
+$db->exec("
+CREATE TABLE IF NOT EXISTS pending_main_owners(
+    username TEXT PRIMARY KEY,
+    added_by INTEGER,
+    created_at INTEGER
+)
+");
+
 $db->exec("
 CREATE TABLE IF NOT EXISTS owners(
     user_id INTEGER UNIQUE,

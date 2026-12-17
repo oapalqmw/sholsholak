@@ -1,15 +1,41 @@
 <?php
 
-function isMainOwner($user_id)
+// Edit 63: root main owner = OWNER_ID (Rudi). Added main
+// owners (main_owners table) are IDENTICAL everywhere —
+// every isMainOwner gate, mini-app section and setting —
+// except they can never add another main owner; that one
+// action checks isRootMainOwner server-side.
+function isRootMainOwner($user_id)
 {
     return (int)$user_id === (int)OWNER_ID;
+}
+
+function isMainOwner($user_id)
+{
+    $user_id = (int)$user_id;
+    if ($user_id === (int)OWNER_ID) {
+        return true;
+    }
+    global $db;
+    if (isset($db)) {
+        try {
+            $stmt = $db->prepare("SELECT 1 FROM main_owners WHERE user_id = ? LIMIT 1");
+            $stmt->execute([$user_id]);
+            if ($stmt->fetchColumn()) {
+                return true;
+            }
+        } catch (Exception $e) {
+        }
+    }
+    return false;
 }
 
 function isOwner($user_id)
 {
     $user_id = (int)$user_id;
 
-    if ($user_id === (int)OWNER_ID) {
+    // Edit 63: added main owners pass every owner gate too.
+    if (isMainOwner($user_id)) {
         return true;
     }
 

@@ -412,6 +412,11 @@ function rm_account_card($snap, $fallback, $volume)
         'service_name' => $fallback['service_name'] ?? null,
         'domain' => $fallback['domain'] ?? null,
         'plan' => $plan,
+        // Edit 63: display-safe plan name (UI concatenated
+        // the plan OBJECT -> "[object Object]" in Ali's shot).
+        'plan_name' => is_array($plan)
+            ? (!empty($plan['is_trialing']) ? 'تریال' : 'پولی')
+            : (is_string($plan) && $plan !== '' ? $plan : null),
         'is_trialing' => is_array($plan) ? !empty($plan['is_trialing']) : null,
         'trial_days_remaining' => is_array($plan) ? ($plan['trial_days_remaining'] ?? null) : null,
         'credit_remaining' => is_array($plan) ? ($plan['credit_remaining'] ?? null) : null,
@@ -554,8 +559,12 @@ function rm_status_view($state, $cfg = [])
         'last_error' => $state['last_error'],
         'error_message' => $state['last_error']['message'] ?? null,
         'can_start' => in_array($status, ['idle', 'failed', 'rolled_back'], true),
-        'can_switch' => in_array($status, ['ready_to_switch', 'rolled_back'], true)
-                        && !empty($state['domain']),
+        // Edit 63: switching between the two servers exists
+        // REGARDLESS — any time the new server has a domain
+        // and is not already active, even after a failed
+        // attempt. rm_switch health-checks before flipping.
+        'can_switch' => !empty($state['domain'])
+                        && $state['active'] !== 'new',
         'can_rollback' => $state['active'] === 'new',
         'can_retry' => $status === 'failed',
         'can_reset' => $state['active'] !== 'new' && $status !== 'idle',
@@ -1292,8 +1301,16 @@ function rm_step_create_service($state, $cfg)
     if (!$r['ok']) {
         // Most likely cause: the new account's GitHub connection
         // cannot read the (private) repo — limit 1 in the header.
+        // Edit 63: exact failure Ali hit — project created,
+        // service refused: new account's GitHub connection
+        // cannot read the private repo. Precise steps; retry
+        // resumes from this step (project_id already saved).
         return rm_fail($state, $cfg, 'create_service',
-            $r['error'] . ' — احتمالاً اکانت جدید به ریپوی گیت‌هاب دسترسی نداره',
+            $r['error'] . "\nپروژه ساخته شد، فقط ساخت سرویس مونده. قدم‌ها:\n"
+            . "۱) با اکانت جدید ریلوی برو Account Settings ← Integrations\n"
+            . "۲) گیت‌هاب رو وصل کن (همون اکانتی که به ریپو دسترسی داره)\n"
+            . "۳) Railway GitHub App رو روی ریپو نصب/مجاز کن (Configure ← انتخاب ریپو)\n"
+            . "۴) برگرد اینجا و «تلاش دوباره» رو بزن — از همین مرحله ادامه میده و پروژه از اول ساخته نمی‌شه.",
             $r['retryable']);
     }
     $state['service_id'] = $r['data']['serviceCreate']['id'] ?? null;
@@ -1971,8 +1988,10 @@ function rm_switch($state, $cfg)
     if ($state['status'] === 'switched' && $state['active'] === 'new') {
         return $state;   // already there: idempotent no-op
     }
-    if (!in_array($state['status'], ['ready_to_switch', 'rolled_back'], true)
-        || empty($state['domain'])) {
+    // Edit 63: switch exists regardless of provisioning
+    // status — a domain + a passing health probe is the
+    // gate, not the state machine's happy path.
+    if (empty($state['domain']) || $state['active'] === 'new') {
         $state['last_error'] = [
             'step' => 'switch', 'retryable' => false, 'at' => rm_now($cfg),
             'message' => 'سرویس جدید هنوز آماده‌ی انتقال نیست',

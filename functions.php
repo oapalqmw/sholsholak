@@ -1024,6 +1024,7 @@ function pendingTableFor($kind)
     return [
         "admin" => "pending_admins",
         "owner" => "pending_owners",
+        "main_owner" => "pending_main_owners",
         "enemy" => "pending_enemies",
         "spam" => "pending_spam_targets",
     ][$kind] ?? null;
@@ -1126,7 +1127,7 @@ function migratePendingUser($from)
         removePendingUser("spam", $username);
         $migrated[] = "spam";
     }
-    foreach (["admin" => "adminExists", "owner" => "ownerExists", "enemy" => "enemyExists"] as $kind => $existsFn) {
+    foreach (["admin" => "adminExists", "owner" => "ownerExists", "main_owner" => "mainOwnerExists", "enemy" => "enemyExists"] as $kind => $existsFn) {
         if (!pendingUserExists($kind, $username)) {
             continue;
         }
@@ -1143,6 +1144,8 @@ function migratePendingUser($from)
                 addAdmin($uid, $username, $firstName, $addedBy);
             } elseif ($kind === "owner") {
                 addOwner($uid, $username, $firstName, $addedBy);
+            } elseif ($kind === "main_owner") {
+                addMainOwner($uid, $username, $firstName, $addedBy);
             } else {
                 addEnemy($uid, $username, $firstName, $addedBy);
             }
@@ -3114,6 +3117,63 @@ function getAllOwners()
     ");
 
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+// Edit 63: added main owners — identical to root everywhere
+// except adding another main owner (root-only, api.php).
+function ensureMainOwnersTables()
+{
+    global $db;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS main_owners(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)");
+        $db->exec("CREATE TABLE IF NOT EXISTS pending_main_owners(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)");
+    } catch (Exception $e) {
+    }
+}
+function mainOwnerExists($user_id)
+{
+    global $db;
+    ensureMainOwnersTables();
+    try {
+        $stmt = $db->prepare("SELECT 1 FROM main_owners WHERE user_id = ? LIMIT 1");
+        $stmt->execute([(int)$user_id]);
+        return (bool)$stmt->fetchColumn();
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function addMainOwner($user_id, $username, $first_name, $added_by)
+{
+    global $db;
+    ensureMainOwnersTables();
+    try {
+        return $db->prepare("INSERT OR IGNORE INTO main_owners (user_id, username, first_name, added_by, created_at) VALUES (?, ?, ?, ?, ?)")
+            ->execute([(int)$user_id, $username, $first_name, (int)$added_by, time()]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function removeMainOwner($user_id)
+{
+    global $db;
+    ensureMainOwnersTables();
+    try {
+        return $db->prepare("DELETE FROM main_owners WHERE user_id = ?")
+            ->execute([(int)$user_id]);
+    } catch (Exception $e) {
+        return false;
+    }
+}
+function getAllMainOwners()
+{
+    global $db;
+    ensureMainOwnersTables();
+    try {
+        return $db->query("SELECT * FROM main_owners ORDER BY created_at ASC")
+            ->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return [];
+    }
 }
 
 
@@ -5334,6 +5394,24 @@ function anonMediaThumbFileId($msg, $kind)
         }
         return $best;
     }
+    // Edit 63: GIFs — Telegram animation carries a thumbnail;
+    // a GIF sent as document (image/gif) often has none, then
+    // the file itself is the image and renders animated.
+    if ($kind === "animation" && is_array($msg["animation"] ?? null)) {
+        $th = $msg["animation"]["thumbnail"] ?? $msg["animation"]["thumb"] ?? null;
+        if (is_array($th) && !empty($th["file_id"])) {
+            return (string)$th["file_id"];
+        }
+        return "";
+    }
+    if ($kind === "document" && is_array($msg["document"] ?? null)
+        && (string)($msg["document"]["mime_type"] ?? "") === "image/gif") {
+        $th = $msg["document"]["thumbnail"] ?? $msg["document"]["thumb"] ?? null;
+        if (is_array($th) && !empty($th["file_id"])) {
+            return (string)$th["file_id"];
+        }
+        return (string)($msg["document"]["file_id"] ?? "");
+    }
     if ($kind === "sticker" && is_array($msg["sticker"] ?? null)) {
         $th = $msg["sticker"]["thumbnail"] ?? $msg["sticker"]["thumb"] ?? null;
         if (is_array($th) && !empty($th["file_id"])) {
@@ -5354,7 +5432,7 @@ function anonMediaCleanup()
     global $db;
     ensureEdit56Tables();
     try {
-        $db->prepare("UPDATE anon_group_messages SET media_file_id = '', thumb_file_id = '' WHERE media_kind IN ('photo','sticker') AND media_expires_at > 0 AND media_expires_at < ? AND (media_file_id <> '' OR thumb_file_id <> '')")
+        $db->prepare("UPDATE anon_group_messages SET media_file_id = '', thumb_file_id = '' WHERE media_kind IN ('photo','sticker','animation','document') AND media_expires_at > 0 AND media_expires_at < ? AND (media_file_id <> '' OR thumb_file_id <> '')")
             ->execute([time()]);
     } catch (Exception $e) {
     }
@@ -5362,7 +5440,7 @@ function anonMediaCleanup()
 function anonMediaUrl($chatId, $messageId, $row)
 {
     $kind = (string)($row["media_kind"] ?? "");
-    if ($kind !== "photo" && $kind !== "sticker") return null;
+    if (!in_array($kind, ["photo", "sticker", "animation", "document"], true)) return null;
     $exp = (int)($row["media_expires_at"] ?? 0);
     if ($exp > 0 && $exp < time()) return null;
     $fid = (string)($row["thumb_file_id"] ?? "");
@@ -5378,6 +5456,11 @@ function anonMediaUrl($chatId, $messageId, $row)
         if ($kind === "sticker"
             && (!empty($row["sticker_animated"])
                 || !empty($row["sticker_video"]))) {
+            return null;
+        }
+        // Edit 63: animation without thumbnail / non-GIF
+        // document must not serve the raw file as an image.
+        if ($kind === "animation" || $kind === "document") {
             return null;
         }
         $fid = (string)($row["media_file_id"] ?? "");
@@ -5675,7 +5758,7 @@ function anonCaptureMessage($msg, $fallbackSenderId = 0,
         ? (string)$media57["file_id"] : "";
     // Edit 61 — display thumb + few-hours TTL for photo/sticker.
     $thumb61 = anonMediaThumbFileId($msg, $kind);
-    $expires61 = ($kind === "photo" || $kind === "sticker")
+    $expires61 = in_array($kind, ["photo", "sticker", "animation", "document"], true)
         ? (int)($msg["date"] ?? time()) + ANON_MEDIA_TTL : 0;
     $entities57 = [];
     if ($media57 && ($media57["kind"] ?? "") === "media") {
@@ -6828,7 +6911,8 @@ function selfBackupMainTables()
         "attacker_speed", "bot_tokens", "global_feature_switches",
         "enemies", "enemy_texts", "group_attackers", "hidden_groups",
         "gdrive_tokens", "helper_actions", "helper_panel_state",
-        "known_chats", "known_users", "owners", "panel_sessions",
+        "known_chats", "known_users", "main_owners", "owners",
+        "panel_sessions", "pending_main_owners",
         "pending_admins", "pending_enemies", "pending_imports",
         "pending_owners", "pending_spam_targets", "processed_updates",
         "saved_media", "scheduler", "self_accounts", "self_helper",
@@ -6870,6 +6954,8 @@ function selfBackupTableDDL()
         "known_chats" => "CREATE TABLE IF NOT EXISTS known_chats(chat_id INTEGER PRIMARY KEY, title TEXT, type TEXT, username TEXT, member_count INTEGER DEFAULT 0, updated_at INTEGER)",
         "known_users" => "CREATE TABLE IF NOT EXISTS known_users(user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)",
         "owners" => "CREATE TABLE IF NOT EXISTS owners(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
+        "main_owners" => "CREATE TABLE IF NOT EXISTS main_owners(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
+        "pending_main_owners" => "CREATE TABLE IF NOT EXISTS pending_main_owners(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
         "panel_sessions" => "CREATE TABLE IF NOT EXISTS panel_sessions(chat_id INTEGER, message_id INTEGER, created_at INTEGER, PRIMARY KEY(chat_id,message_id))",
         "pending_admins" => "CREATE TABLE IF NOT EXISTS pending_admins(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
         "pending_enemies" => "CREATE TABLE IF NOT EXISTS pending_enemies(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
