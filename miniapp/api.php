@@ -25,6 +25,28 @@ so it stays valid either way.
 */
 
 header("Content-Type: application/json; charset=utf-8");
+// Edit 81: ALWAYS JSON (mirror server_sync.php). A PHP fatal /
+// missing table on the webhook server used to return HTML/500,
+// r.json() threw in the mini app and Ali saw only
+// «خطا در اتصال به سرور» with nothing in the logs naming it.
+ini_set("display_errors", "0");
+ini_set("log_errors", "1");
+$GLOBALS["api_sent81"] = false;
+register_shutdown_function(function () {
+    if (!empty($GLOBALS["api_sent81"])) return;
+    $err = error_get_last();
+    if ($err && in_array($err["type"],
+            [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+        error_log("miniapp api fatal type=" . (int)$err["type"]
+            . " action=" . (string)($GLOBALS["api_action81"] ?? "?"));
+        if (!headers_sent()) {
+            header("Content-Type: application/json; charset=utf-8");
+            http_response_code(500);
+        }
+        echo json_encode(["ok" => false,
+            "error" => "خطای داخلی سرور — دوباره تلاش کن."]);
+    }
+});
 
 require_once __DIR__ . "/../config.php";
 require_once __DIR__ . "/../database.php";
@@ -42,6 +64,7 @@ function apiOut($data, $code = 200)
             $data["message"] = trApi($data["message"]);
         }
     }
+    $GLOBALS["api_sent81"] = true;
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
@@ -241,6 +264,7 @@ if (!is_array($input)) {
 }
 
 $action = $input["action"] ?? "";
+$GLOBALS["api_action81"] = $action;
 $initData = $input["initData"] ?? "";
 // The mini app sends its current language with every call so the
 // server can answer in the same language (Edit 17).
@@ -334,7 +358,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 80, "legacy_route" => true,
+        "ok" => true, "sync_v" => 81, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
