@@ -416,13 +416,18 @@ def _gate_assigned_helpers(out, main_db):
             # delayed one rescan beats a double-polled token. With
             # no supervisor there is no self to consume actions
             # anyway.
-            stood = frozenset(out)
+            # Edit 75: never stand the OWNER helper down on a
+            # missing cache (panel must answer); subs wait.
+            kept = {u: r for u, r in out.items()
+                    if M.account_assigned_here(u, ident,
+                                               path=main_db)}
+            stood = frozenset(set(out) - set(kept))
             if stood != _STOOD_DOWN70[0]:
                 log("split: no assignment cached yet on %s; "
-                    "helpers standing down (%d)"
+                    "owner helper kept, %d sub helper(s) waiting"
                     % (ident["this_server"], len(stood)))
                 _STOOD_DOWN70[0] = stood
-            return {}
+            return kept
         kept = {}
         stood = []
         for uid, row in out.items():

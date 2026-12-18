@@ -1082,6 +1082,23 @@ def railway_server_info_lines(path=None):
 # railway_migrate.php — keep the hash/ranking identical.
 SPLIT_FAILOVER_AFTER_SEC = 300
 SPLIT_HEARTBEAT_FRESH_SEC = 120
+# Edit 75 — SAFE HANDOVER. Root cause of «تقسیم ۵۰٪ گذاشتم باز
+# خاموش شد» (ALL selves dead, not just owner): enabling split
+# instantly rewrote the assignment cache, so the source server
+# terminated every moved account BEFORE the target had proved
+# it could connect (session/api-creds/helper/lease on the peer
+# volume), and the owner was pinned to webhook-active=new while
+# his live session/home is old. Now desired != effective: an
+# account moves only through a bounded trial; target must report
+# connected in its heartbeat, otherwise effective assignment
+# automatically FAILS BACK to the source for EVERY account.
+# Owner NEVER moves with split: home is the original (old)
+# server; only confirmed failover (old unreachable) runs him
+# elsewhere.
+OWNER_HOME_SERVER = "old"
+SPLIT_TRIAL_SEC = 120
+SPLIT_FAILBACK_COOLDOWN_SEC = 300
+SPLIT_CONNECTED_GRACE_SEC = 180
 
 
 def _clean_domain(d):
@@ -1212,11 +1229,13 @@ def compute_assignment(uids, mode, ratio_new, active_id,
     uids = sorted({int(u) for u in uids})
     assignment, stranded = {}, []
     if mode != "split":
-        return {u: active_id for u in uids}, stranded
+        return {u: (OWNER_HOME_SERVER if owner_id
+                    and u == int(owner_id) else active_id)
+                for u in uids}, stranded
     subs = []
     for u in uids:
         if owner_id and u == int(owner_id):
-            assignment[u] = active_id
+            assignment[u] = OWNER_HOME_SERVER  # Edit75: never moves
         else:
             subs.append(u)
     subs.sort(key=lambda u: hashlib.sha256(
@@ -1262,6 +1281,200 @@ def assignment_cache_load(path=None):
         return {}
 
 
+def _handover_load(path=None):
+    try:
+        raw = _main_state_get("split_handover_json", "{}", path)
+        data = json.loads(raw or "{}")
+        return {int(k): v for k, v in data.items()
+                if isinstance(v, dict)}
+    except Exception:
+        return {}
+
+
+def _handover_save(handover):
+    _main_state_set("split_handover_json", json.dumps(
+        {str(k): v for k, v in handover.items()},
+        ensure_ascii=False))
+
+
+def connected_uids_local(uids):
+    """Accounts PROVED connected on THIS volume: fresh heartbeat
+    with connected=1 (owner: main DB, subs: own DB)."""
+    out = []
+    now = time.time()
+    for uid in uids:
+        uid = int(uid)
+        path = MAIN_DB_PATH if uid == OWNER_ID else user_db_path(uid)
+        try:
+            with db(path) as c:
+                r = c.execute(
+                    "SELECT last_beat, connected FROM "
+                    "selfbot_status WHERE id=1").fetchone()
+            if r and int(r[1] or 0) == 1 \
+                    and now - int(r[0] or 0) <= 45:
+                out.append(uid)
+        except Exception:
+            continue
+    return out
+
+
+def account_prereqs(uid):
+    """Boolean-only diagnostics for a trial target (never values):
+    session present, API creds resolvable, helper token present."""
+    uid = int(uid)
+    path = MAIN_DB_PATH if uid == OWNER_ID else user_db_path(uid)
+    sess = api = helper = False
+    try:
+        with db(path) as c:
+            r = c.execute("SELECT session_string FROM self_accounts "
+                          "WHERE session_string != '' LIMIT 1").fetchone()
+            sess = bool(r and r[0])
+    except Exception:
+        pass
+    try:
+        # get_api_creds reads SELFBOT_OWNER_ID for sub fallback;
+        # in supervisor (owner process) check own row + main row.
+        row = get_login_row(path) or {}
+        main_row = get_login_row(MAIN_DB_PATH) or {}
+        api = bool((row.get("api_id") and row.get("api_hash"))
+                   or (main_row.get("api_id")
+                       and main_row.get("api_hash"))
+                   or (os.environ.get("TELETHON_API_ID")
+                       and os.environ.get("TELETHON_API_HASH")))
+    except Exception:
+        pass
+    try:
+        with db(MAIN_DB_PATH) as c:
+            r = c.execute("SELECT bot_token FROM self_helper "
+                          "WHERE user_id=?", (uid,)).fetchone()
+            helper = bool(r and r[0])
+    except Exception:
+        pass
+    return {"session": sess, "api_creds": api, "helper": helper}
+
+
+def effective_assignment(desired, prev, connected_by, handover,
+                         now=None, epoch=0, prereq_ok=None,
+                         target_fresh=None):
+    """Edit 75 pure handover state machine (all accounts).
+    desired: split partition. prev: effective cache. connected_by:
+    {server:[uids proved connected]}. Returns (effective,
+    handover, events). Trial authorizes target for SPLIT_TRIAL_SEC;
+    connected proof commits; expiry/missing prereqs fail back to
+    source + cooldown. Committed-but-disconnected > grace also
+    fails back. Owner always OWNER_HOME_SERVER."""
+    now = int(time.time()) if now is None else int(now)
+    connected_by = connected_by or {}
+    handover = {int(k): dict(v) for k, v in (handover or {}).items()}
+    effective, events = {}, []
+    for uid, want in desired.items():
+        uid = int(uid)
+        if uid == OWNER_ID:
+            effective[uid] = OWNER_HOME_SERVER
+            handover.pop(uid, None)
+            continue
+        rec = handover.get(uid) or {}
+        # Trial authorization writes effective=target, so prev
+        # alone would look "committed". The handover record's
+        # `from` is the true source until connected proof.
+        if rec.get("status") == "trial" and rec.get("from"):
+            was = rec["from"]
+        elif rec.get("status") == "failback" and rec.get("to"):
+            was = rec["to"]
+        else:
+            was = prev.get(uid) or (
+                "old" if want == "new" else "new")
+        connected_want = uid in (connected_by.get(want) or [])
+        connected_was = uid in (connected_by.get(was) or [])
+        if want == was:
+            # Committed here; if this side is fresh-heartbeating
+            # yet account never connects past grace, fail back.
+            since = int(rec.get("since") or 0)
+            if rec.get("status") == "committed" and since \
+                    and now - since > SPLIT_CONNECTED_GRACE_SEC \
+                    and not connected_want \
+                    and (target_fresh is None
+                         or target_fresh.get(want, True)):
+                other = "old" if want == "new" else "new"
+                effective[uid] = other
+                handover[uid] = {
+                    "status": "failback", "from": want,
+                    "to": other, "epoch": epoch,
+                    "cooldown_until": now
+                    + SPLIT_FAILBACK_COOLDOWN_SEC, "since": now}
+                events.append(
+                    "split failback uid=%d %s->%s (committed but "
+                    "not connected >%ds)" % (
+                        uid, want, other,
+                        SPLIT_CONNECTED_GRACE_SEC))
+            else:
+                effective[uid] = want
+                if connected_want and rec.get("status") != "committed":
+                    handover[uid] = {"status": "committed",
+                                     "since": now, "epoch": epoch}
+                    events.append(
+                        "split handover committed uid=%d on %s "
+                        "(connected proof)" % (uid, want))
+                elif not rec:
+                    handover[uid] = {"status": "committed",
+                                     "since": now, "epoch": epoch}
+            continue
+        # want != was: a move is requested.
+        if int(rec.get("cooldown_until") or 0) > now:
+            effective[uid] = was
+            continue
+        if connected_want:
+            effective[uid] = want
+            handover[uid] = {"status": "committed", "since": now,
+                             "epoch": epoch}
+            events.append(
+                "split handover committed uid=%d %s->%s "
+                "(connected proof)" % (uid, was, want))
+            continue
+        trial = rec.get("status") == "trial" \
+            and rec.get("to") == want and rec.get("from") == was
+        if trial and now <= int(rec.get("deadline") or 0):
+            if prereq_ok is not None and not prereq_ok.get(uid, True):
+                effective[uid] = was
+                handover[uid] = {
+                    "status": "failback", "from": want, "to": was,
+                    "epoch": epoch, "since": now,
+                    "cooldown_until": now
+                    + SPLIT_FAILBACK_COOLDOWN_SEC}
+                events.append(
+                    "split failback uid=%d %s->%s (target missing "
+                    "session/api/helper)" % (uid, want, was))
+            else:
+                effective[uid] = want  # trial authorization
+            continue
+        if trial:  # expired without connected proof
+            effective[uid] = was
+            handover[uid] = {
+                "status": "failback", "from": want, "to": was,
+                "epoch": epoch, "since": now,
+                "cooldown_until": now + SPLIT_FAILBACK_COOLDOWN_SEC}
+            events.append(
+                "split failback uid=%d %s->%s (no connected proof "
+                "in %ds; source resumes)" % (
+                    uid, want, was, SPLIT_TRIAL_SEC))
+            continue
+        if target_fresh is not None \
+                and not target_fresh.get(want, False):
+            effective[uid] = was  # target not even heartbeating
+            continue
+        # Start bounded trial. Source stops only now, and only
+        # until proof or deadline — never permanently.
+        effective[uid] = want
+        handover[uid] = {"status": "trial", "from": was,
+                         "to": want, "epoch": epoch,
+                         "started": now,
+                         "deadline": now + SPLIT_TRIAL_SEC}
+        events.append(
+            "split handover trial uid=%d %s->%s (proof within "
+            "%ds or failback)" % (uid, was, want, SPLIT_TRIAL_SEC))
+    return effective, handover, events
+
+
 def account_assigned_here(uid, identity=None, path=None):
     """May THIS instance run account uid? No peer / no cached
     assignment yet = yes (single-server behaviour unchanged).
@@ -1271,6 +1484,9 @@ def account_assigned_here(uid, identity=None, path=None):
         return True
     if _main_state_get("split_failover", "0", path) == "1":
         return True
+    if int(uid) == OWNER_ID:
+        # Edit 75: owner home is old regardless of split/active.
+        return identity["this_server"] == OWNER_HOME_SERVER
     if _main_state_get("split_mode", "off", path) != "split" \
             or _main_state_get("split_explicit", "0", path) != "1":
         # Edit 72 ROOT CAUSE (پنل still dead after 71): webhook
@@ -1677,7 +1893,12 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
         "domain": identity["this_domain"],
         "region": identity["region"],
         "running_uids": [int(u) for u in running_uids],
+        "connected_uids": connected_uids_local(live_uids),
         "known_uids": known,
+        "handover": {str(k): v for k, v in
+                     _handover_load().items()},
+        "effective_assignment": {str(k): v for k, v in
+                                 assignment_cache_load().items()},
         "failover": bool(state.get("failover")),
         "epoch_seen": cfg["epoch"],
         "split": cfg,
@@ -1760,56 +1981,24 @@ def refresh_split(running_uids, live_uids, state):
                                for u in live_uids},
                 "failover": False, "peer_ok": True}
     known = known_session_uids(live_uids)
-    if identity["is_active_server"]:
-        # Peer heartbeat (written by server_sync) tells us which
-        # accounts the peer can actually run.
-        known_on = {}
-        try:
-            hb = json.loads(_main_state_get(
-                "server_hb_" + identity["peer_server"], "") or "null")
-        except Exception:
-            hb = None
-        if isinstance(hb, dict):
-            if isinstance(hb.get("known_uids"), list):
-                known_on[identity["peer_server"]] = [
-                    int(u) for u in hb["known_uids"]]
-            peer_ok = (now - float(hb.get("at") or 0)
-                       <= SPLIT_HEARTBEAT_FRESH_SEC)
-        else:
-            peer_ok = False
-        assignment, _stranded = compute_assignment(
-            live_uids, cfg["mode"], cfg["ratio_new"],
-            identity["active_server"], known_on=None)  # Edit73 bundles replicate sessions
-        assignment_cache_save(assignment, cfg["epoch"])
-        _main_state_set("server_hb_" + identity["this_server"],
-                        json.dumps({
-                            "server_id": identity["this_server"],
-                            "at": int(now),
-                            "domain": identity["this_domain"],
-                            "region": identity["region"],
-                            "running_uids": [int(u) for u in running_uids],
-                            "known_uids": known,
-                            "failover": bool(state.get("failover")),
-                            "epoch_seen": cfg["epoch"],
-                        }, ensure_ascii=False))
-    else:
-        peer_ok = False
-    # Edit 73: BOTH sides exchange bundles/heartbeat with the
-    # peer every tick (active side included). Peer adopts the
-    # active side's split config/assignment from the response;
-    # active side keeps its own config authoritative.
+    prev_effective = assignment_cache_load()
+    # Exchange first (bundles + heartbeat + handover), then decide.
     data73 = _peer_sync_exchange(identity, running_uids,
                                  live_uids, cfg, known, state)
+    peer_ok = bool(data73)
+    heartbeats = {}
     if data73:
-        peer_ok = True
         for sid, hb in (data73.get("heartbeats") or {}).items():
             if isinstance(hb, dict):
+                heartbeats[sid] = hb
                 _main_state_set("server_hb_" + sid,
                                 json.dumps(hb, ensure_ascii=False))
+        # Edit 75: config adoption ONLY strictly newer, both
+        # directions — the old "non-active always adopts" let a
+        # stale peer response flip epoch/ratio back and forth.
         _r_at = int(data73.get("split_updated_at") or 0)
         _r_epoch = int(data73.get("epoch") or 0)
-        if (not identity["is_active_server"]
-                or _r_at > cfg.get("updated_at", 0)
+        if (_r_at > cfg.get("updated_at", 0)
                 or (_r_at == cfg.get("updated_at", 0)
                     and _r_epoch > cfg.get("epoch", 0))):
             cfg = {"mode": data73.get("mode") or "off",
@@ -1823,15 +2012,95 @@ def refresh_split(running_uids, live_uids, state):
             _main_state_set("split_epoch", str(cfg["epoch"]))
             _main_state_set("split_updated_at",
                             str(cfg.get("updated_at", 0)))
-            assignment = {int(u): sid for u, sid in
-                          (data73.get("assignment") or {}).items()}
-            if assignment:
-                assignment_cache_save(assignment, cfg["epoch"])
+            log("split: adopted newer config epoch=%d mode=%s "
+                "ratio=%d" % (cfg["epoch"], cfg["mode"],
+                              cfg["ratio_new"]))
+        # Merge peer handover records (newer since/started wins).
+        remote_ho = data73.get("handover") or {}
+        if isinstance(remote_ho, dict) and remote_ho:
+            local_ho = _handover_load()
+            changed = False
+            for k, v in remote_ho.items():
+                if not isinstance(v, dict):
+                    continue
+                uid = int(k)
+                cur = local_ho.get(uid) or {}
+                if int(v.get("since") or v.get("started") or 0) >= \
+                        int(cur.get("since")
+                            or cur.get("started") or 0):
+                    local_ho[uid] = v
+                    changed = True
+            if changed:
+                _handover_save(local_ho)
+    # Heartbeats from state (peer written by server_sync too).
+    for sid in ("old", "new"):
+        if sid not in heartbeats:
+            try:
+                hb = json.loads(_main_state_get(
+                    "server_hb_" + sid, "") or "null")
+            except Exception:
+                hb = None
+            if isinstance(hb, dict):
+                heartbeats[sid] = hb
+    this = identity["this_server"]
+    peer = identity["peer_server"]
+    connected_by = {this: connected_uids_local(live_uids)}
+    target_fresh = {this: True, peer: False}
+    hb_peer = heartbeats.get(peer) or {}
+    if hb_peer:
+        target_fresh[peer] = (
+            now - float(hb_peer.get("at") or 0)
+            <= SPLIT_HEARTBEAT_FRESH_SEC)
+        if isinstance(hb_peer.get("connected_uids"), list):
+            connected_by[peer] = [int(u) for u in
+                                  hb_peer["connected_uids"]]
+        if not peer_ok and target_fresh[peer]:
+            peer_ok = True
+    desired, _stranded = compute_assignment(
+        live_uids, cfg["mode"], cfg["ratio_new"],
+        identity["active_server"], known_on=None)
+    if cfg["mode"] != "split":
+        # Split off: effective = desired (owner old, subs active);
+        # gate is off anyway except owner-home protection.
+        assignment = desired
+        _handover_save({})
+    else:
+        # Prereq diagnostics only where trial target is THIS
+        # server (we can inspect our own volume truthfully).
+        prereq_ok = {}
+        for uid, want in desired.items():
+            if want == this and uid != OWNER_ID:
+                pr = account_prereqs(uid)
+                prereq_ok[uid] = all(pr.values())
+                if not prereq_ok[uid]:
+                    log("split trial prereqs uid=%d session=%s "
+                        "api_creds=%s helper=%s" % (
+                            uid, pr["session"], pr["api_creds"],
+                            pr["helper"]))
+        assignment, handover, events = effective_assignment(
+            desired, prev_effective, connected_by,
+            _handover_load(), now=int(now), epoch=cfg["epoch"],
+            prereq_ok=prereq_ok, target_fresh=target_fresh)
+        for ev in events:
+            log(ev)
+        _handover_save(handover)
+    assignment_cache_save(assignment, cfg["epoch"])
+    _main_state_set("split_desired_json", json.dumps(
+        {str(k): v for k, v in desired.items()}))
+    _main_state_set("server_hb_" + this, json.dumps({
+        "server_id": this, "at": int(now),
+        "domain": identity["this_domain"],
+        "region": identity["region"],
+        "running_uids": [int(u) for u in running_uids],
+        "connected_uids": connected_by[this],
+        "known_uids": known,
+        "failover": bool(state.get("failover")),
+        "epoch_seen": cfg["epoch"],
+    }, ensure_ascii=False))
     if peer_ok:
         state["last_peer_ok"] = now
         if state.get("failover"):
-            log("split: peer is back — leaving failover, "
-                "returning to the assignment partition")
+            log("split: peer is back — leaving failover")
         state["failover"] = False
     elif cfg["mode"] == "split" and not state.get("failover") \
             and now - state.get("last_peer_ok", now) \
@@ -1844,7 +2113,7 @@ def refresh_split(running_uids, live_uids, state):
     _main_state_set("split_failover",
                     "1" if state.get("failover") else "0")
     return {"identity": identity, "mode": cfg["mode"],
-            "assignment": assignment,
+            "assignment": assignment, "desired": desired,
             "failover": bool(state.get("failover")),
             "peer_ok": peer_ok}
 
