@@ -2365,7 +2365,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=84", {
+      return fetch("api.php?v=85", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3736,7 +3736,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=84 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=85 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -7060,6 +7060,11 @@
         failSelfLogin(res.error || t("err_generic"));
         return;
       }
+      if (st === "code_requested" && !selfLoginBusy
+          && Date.now() - selfLoginBusySince > 90000) {
+        failSelfLogin("کد فرستاده نشد — دوباره ارسال کد رو بزن.");
+        return;
+      }
       if (st === "code_sent" && !selfLoginBusy) {
         hideSelfLoading();
         renderSelfCodeStep();
@@ -7239,6 +7244,7 @@
     selfLoginArmed = true;
     selfLoginBusy = false;
     selfLoginDone = false;
+    selfLoginBusySince = Date.now(); /* Edit 85 code wait cap */
     startSelfLoginPoll(false);
     api("self_send_code", {phone: selfLoginPhone, prefix: selfLoginPrefix}).then(function(res){
       if (btn) btn.disabled = false;
