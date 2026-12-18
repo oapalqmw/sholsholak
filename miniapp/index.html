@@ -1368,13 +1368,91 @@
     font-weight:900;font-size:14px}
   .anon-save-btn:active{transform:scale(.95)}
   .anon-save-btn:disabled{opacity:.5}
-  .anon-save-one{display:block;margin-top:6px;border:none;cursor:pointer;
-    padding:3px 12px;border-radius:10px;background:rgba(168,85,247,.25);
-    color:#e9d5ff;font-weight:900;font-size:12.5px}
   .anon-fwd{font-size:12px;font-weight:800;color:#c4b5fd;margin-bottom:3px}
   .anon-section-count{font-size:12px;font-weight:900;color:#e9d5ff;
     border:1px solid rgba(168,85,247,.8);background:rgba(168,85,247,.22);
     border-radius:999px;padding:1px 9px}
+  /* Edit 69 — long-press selection: tick circles hidden until
+     selection mode, then shown behind/beside every message. */
+  .anon-tick{display:none}
+  .anon-msgs.selecting .anon-tick{display:flex;align-items:center;justify-content:center}
+  .anon-msgs.selecting .anon-msg-row{cursor:pointer}
+  .anon-msg-row.selected .anon-bubble{outline:2px solid #a855f7;outline-offset:1px}
+  .anon-del-bar-btn{border:none;cursor:pointer;padding:8px 16px;border-radius:12px;
+    background:#dc2626;color:#fff;font-weight:900;font-size:14px;font-family:inherit}
+  .anon-del-bar-btn:disabled{opacity:.5}
+  .anon-sel-cancel{border:1px solid rgba(255,255,255,.35);cursor:pointer;
+    width:34px;height:34px;border-radius:50%;background:transparent;color:#fff;
+    font-weight:900;font-size:15px;font-family:inherit;flex:0 0 auto}
+  /* Edit 69 — floating date pill + resize handle */
+  .anon-date-pill{position:absolute;top:8px;left:50%;transform:translateX(-50%);
+    z-index:6;pointer-events:none;font-size:12px;font-weight:900;color:#e9d5ff;
+    background:rgba(88,28,135,.78);border:1px solid rgba(168,85,247,.55);
+    border-radius:99px;padding:4px 14px;box-shadow:0 2px 10px rgba(0,0,0,.4);
+    opacity:0;transition:opacity .35s ease;white-space:nowrap}
+  .anon-date-pill.show{opacity:1}
+  .anon-resize-handle{position:absolute;left:6px;bottom:16px;z-index:6;
+    width:30px;height:30px;border-radius:10px;cursor:ns-resize;touch-action:none;
+    display:flex;align-items:center;justify-content:center;font-size:15px;
+    color:#e9d5ff;background:rgba(23,16,48,.85);
+    border:1.5px solid rgba(168,85,247,.65);user-select:none;-webkit-user-select:none}
+  /* Edit 69 — media label chip + fullscreen viewer */
+  .anon-thumb{position:relative;pointer-events:auto;cursor:zoom-in}
+  .anon-thumb-chip{position:absolute;bottom:5px;inset-inline-start:5px;z-index:2;
+    font-size:10.5px;font-weight:900;color:#fff;line-height:1.5;
+    background:rgba(10,6,24,.72);border:1px solid rgba(168,85,247,.65);
+    border-radius:99px;padding:1px 8px;pointer-events:none}
+  .anon-viewer{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.94);
+    display:flex;align-items:center;justify-content:center;overflow:hidden;
+    touch-action:none}
+  .anon-viewer img{max-width:100%;max-height:100%;object-fit:contain;
+    transform-origin:center center;user-select:none;-webkit-user-drag:none;
+    -webkit-touch-callout:none;pointer-events:none}
+  .anon-viewer-close{position:absolute;top:14px;inset-inline-end:14px;z-index:2;
+    width:42px;height:42px;border-radius:50%;border:1.5px solid rgba(255,255,255,.5);
+    background:rgba(0,0,0,.55);color:#fff;font-size:19px;font-weight:900;cursor:pointer}
+  .anon-viewer-label{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);
+    color:#e9d5ff;font-weight:900;font-size:13px;background:rgba(88,28,135,.7);
+    border-radius:99px;padding:4px 14px;pointer-events:none;white-space:nowrap}
+  /* Edit 69 — دسترسی‌ها section under dialog tabs */
+  .anon-access{margin:2px 0 12px}
+  .anon-access-head{font-size:14.5px;font-weight:900;margin:6px 2px 8px;color:var(--text)}
+  .anon-access-search{width:100%;box-sizing:border-box;padding:11px 14px;
+    border-radius:14px;font-size:14px;font-family:inherit;color:#fff;
+    background:#17212b;border:1px solid rgba(168,85,247,.45);margin-bottom:9px}
+  .anon-access-search:focus{border-color:rgba(168,85,247,.85);
+    box-shadow:0 0 12px rgba(168,85,247,.35);outline:none}
+  .anon-contacts-btn{display:block;width:100%;cursor:pointer;padding:12px;
+    border-radius:14px;font-family:inherit;font-size:14.5px;font-weight:900;
+    color:#fff;border:1.5px solid rgba(168,85,247,.8);
+    background:linear-gradient(135deg,rgba(168,85,247,.35),rgba(168,85,247,.12));
+    box-shadow:0 0 14px rgba(168,85,247,.35)}
+  .anon-contacts-btn:disabled{opacity:.55}
+  .anon-contacts-btn:active{transform:scale(.98)}
+  .anon-ava-click{cursor:pointer}
+  /* Edit 69 — specs sheet (group / self profile) */
+  .anon-specs-overlay{position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,.62);
+    display:flex;align-items:flex-end;justify-content:center}
+  .anon-specs-sheet{width:100%;max-width:520px;max-height:86vh;overflow-y:auto;
+    background:#17112b;border:1.5px solid rgba(168,85,247,.6);border-bottom:none;
+    border-radius:22px 22px 0 0;padding:20px 18px 26px;box-sizing:border-box;
+    box-shadow:0 -8px 34px rgba(0,0,0,.55)}
+  .anon-specs-photo{width:86px;height:86px;border-radius:50%;margin:2px auto 10px;
+    display:flex;align-items:center;justify-content:center;overflow:hidden;
+    font-size:34px;font-weight:900;color:#fff;
+    background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    background-size:cover;background-position:center;
+    border:2.5px solid rgba(168,85,247,.8);box-shadow:0 0 20px rgba(168,85,247,.45)}
+  .anon-specs-title{text-align:center;font-size:18px;font-weight:900;color:#fff;
+    margin-bottom:14px;word-break:break-word}
+  .anon-specs-row{display:flex;gap:10px;padding:9px 2px;
+    border-bottom:1px solid rgba(255,255,255,.09);font-size:14px;line-height:1.8}
+  .anon-specs-row .k{flex:0 0 118px;color:#c4b5fd;font-weight:900}
+  .anon-specs-row .v{flex:1;min-width:0;color:#fff;font-weight:700;
+    word-break:break-word;white-space:pre-wrap}
+  .anon-specs-close{display:block;width:100%;margin-top:16px;cursor:pointer;
+    padding:12px;border-radius:14px;border:none;font-family:inherit;
+    font-size:14.5px;font-weight:900;color:#fff;background:#a855f7}
   /* Edit 61 — دستیار سلف + تنظیمات ریلوی masked key rows. */
   .key-row{display:flex;gap:8px;margin-bottom:10px}
   .key-row .opt-input{flex:1;min-width:0;margin-bottom:0}
@@ -2215,7 +2293,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=68", { // Edit 66 cache-buster
+    return fetch("api.php?v=69", { // Edit 69 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3682,6 +3760,252 @@
       })();
     }).catch(function(){ cb(t("err_conn"), null, ""); });
   }
+
+  /* Edit 69 — fullscreen zoomable media viewer: pinch
+     (two-touch), double-tap / double-click zoom, drag to
+     pan while zoomed, ✕ / backdrop / Esc to close. */
+  function openAnonViewer(src, label){
+    if (!src) return;
+    var ov = document.createElement("div");
+    ov.className = "anon-viewer";
+    ov.id = "anonViewer";
+    var img = document.createElement("img");
+    img.alt = label || "";
+    img.src = src;
+    var closeBtn = document.createElement("button");
+    closeBtn.className = "anon-viewer-close";
+    closeBtn.id = "anonViewerClose";
+    closeBtn.textContent = "✕";
+    closeBtn.setAttribute("aria-label", "بستن");
+    ov.appendChild(img);
+    ov.appendChild(closeBtn);
+    if (label) {
+      var lb = document.createElement("div");
+      lb.className = "anon-viewer-label";
+      lb.textContent = label;
+      ov.appendChild(lb);
+    }
+    document.body.appendChild(ov);
+    var scale = 1, tx = 0, ty = 0;
+    function apply(){
+      img.style.transform = "translate(" + tx + "px," + ty
+        + "px) scale(" + scale + ")";
+    }
+    function reset(){ scale = 1; tx = 0; ty = 0; apply(); }
+    function close(){
+      document.removeEventListener("keydown", onKey);
+      ov.remove();
+    }
+    function onKey(e){ if (e.key === "Escape") close(); }
+    document.addEventListener("keydown", onKey);
+    closeBtn.addEventListener("click", function(e){
+      e.stopPropagation(); close(); });
+    var pinchD = 0, pinchScale = 1, panX = 0, panY = 0,
+      panTx = 0, panTy = 0, moved = false, lastTap = 0,
+      suppressClickUntil = 0;
+    function dist(t){
+      var dx = t[0].clientX - t[1].clientX;
+      var dy = t[0].clientY - t[1].clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+    ov.addEventListener("touchstart", function(e){
+      moved = false;
+      if (e.touches.length === 2) {
+        pinchD = dist(e.touches); pinchScale = scale;
+      } else if (e.touches.length === 1) {
+        panX = e.touches[0].clientX;
+        panY = e.touches[0].clientY;
+        panTx = tx; panTy = ty;
+      }
+    }, {passive: true});
+    ov.addEventListener("touchmove", function(e){
+      e.preventDefault();
+      if (e.touches.length === 2 && pinchD > 0) {
+        moved = true;
+        scale = Math.max(1, Math.min(5,
+          pinchScale * dist(e.touches) / pinchD));
+        if (scale === 1) { tx = 0; ty = 0; }
+        apply();
+      } else if (e.touches.length === 1 && scale > 1) {
+        var dx = e.touches[0].clientX - panX;
+        var dy = e.touches[0].clientY - panY;
+        if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+        tx = panTx + dx; ty = panTy + dy;
+        apply();
+      }
+    }, {passive: false});
+    ov.addEventListener("touchend", function(e){
+      if (e.touches.length) return;
+      if (moved) return;
+      var now = Date.now();
+      if (now - lastTap < 320) {
+        lastTap = 0;
+        suppressClickUntil = now + 500;
+        if (scale > 1) reset();
+        else { scale = 2.4; apply(); }
+      } else lastTap = now;
+    });
+    ov.addEventListener("dblclick", function(){
+      if (scale > 1) reset();
+      else { scale = 2.4; apply(); }
+    });
+    ov.addEventListener("wheel", function(e){
+      e.preventDefault();
+      scale = Math.max(1, Math.min(5,
+        scale * (e.deltaY < 0 ? 1.12 : 0.89)));
+      if (scale === 1) { tx = 0; ty = 0; }
+      apply();
+    }, {passive: false});
+    var mouseDown = false;
+    ov.addEventListener("mousedown", function(e){
+      mouseDown = true; moved = false;
+      panX = e.clientX; panY = e.clientY; panTx = tx; panTy = ty;
+    });
+    ov.addEventListener("mousemove", function(e){
+      if (!mouseDown || scale <= 1) return;
+      var dx = e.clientX - panX, dy = e.clientY - panY;
+      if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+      tx = panTx + dx; ty = panTy + dy; apply();
+    });
+    ov.addEventListener("mouseup", function(){ mouseDown = false; });
+    ov.addEventListener("click", function(e){
+      if (Date.now() < suppressClickUntil) return;
+      if (e.target === ov && !moved && scale === 1) close();
+    });
+    haptic("light");
+  }
+  /* Edit 69 — specs sheet (attacker group / self profile):
+     small circle photo top-center, title, then every scalar
+     field the API returns, labelled in Persian where known.
+     Graceful error text inside the sheet when the API fails. */
+  function openAnonSpecs(fallback, fetchFn){
+    var ov = document.createElement("div");
+    ov.className = "anon-specs-overlay";
+    ov.id = "anonSpecsOverlay";
+    var sheet = document.createElement("div");
+    sheet.className = "anon-specs-sheet";
+    sheet.id = "anonSpecsSheet";
+    ov.appendChild(sheet);
+    document.body.appendChild(ov);
+    ov.addEventListener("click", function(e){
+      if (e.target === ov) ov.remove(); });
+    function render(info, errMsg){
+      sheet.innerHTML = "";
+      info = info || {};
+      var photo = info.photo || info.photo_url || info.avatar
+        || info.avatar_url || info.profile_photo
+        || fallback.photo || null;
+      var title = info.title || info.name
+        || ((info.first_name || "")
+          + (info.last_name ? " " + info.last_name : ""))
+        || fallback.title || "مشخصات";
+      var ph = document.createElement("div");
+      ph.className = "anon-specs-photo";
+      ph.textContent = String(title).trim().charAt(0) || "?";
+      if (photo) {
+        var im = new Image();
+        im.onload = function(){
+          ph.textContent = "";
+          ph.style.backgroundImage = 'url("' + photo + '")';
+        };
+        im.src = photo;
+      }
+      sheet.appendChild(ph);
+      var tt = document.createElement("div");
+      tt.className = "anon-specs-title";
+      tt.textContent = title;
+      sheet.appendChild(tt);
+      function row(k, v){
+        if (v == null || v === "" || typeof v === "object") return;
+        var r = document.createElement("div");
+        r.className = "anon-specs-row";
+        var kk = document.createElement("span");
+        kk.className = "k"; kk.textContent = k;
+        var vv = document.createElement("span");
+        vv.className = "v"; vv.textContent = String(v);
+        r.appendChild(kk); r.appendChild(vv);
+        sheet.appendChild(r);
+      }
+      if (errMsg) {
+        var e = document.createElement("div");
+        e.className = "anon-err";
+        e.textContent = "❌ مشخصات گرفته نشد — " + errMsg;
+        sheet.appendChild(e);
+      }
+      var LABELS = {
+        title: "عنوان", name: "نام", first_name: "نام",
+        last_name: "نام خانوادگی", username: "یوزرنیم",
+        id: "آیدی عددی", chat_id: "آیدی عددی",
+        user_id: "آیدی عددی", account_id: "آیدی عددی",
+        members: "اعضا", member_count: "اعضا",
+        members_count: "اعضا", participants: "اعضا",
+        description: "توضیحات", bio: "بیو", about: "درباره",
+        phone: "شماره", type: "نوع", online: "آنلاین",
+        admins: "مدیرها", admin_count: "مدیرها",
+        is_admin: "ربات ادمینه", is_owner: "مالک",
+        created_at: "ساخته‌شده", status: "وضعیت"
+      };
+      var shown = {};
+      function showField(key){
+        if (shown[key] || !(key in info)) return;
+        shown[key] = true;
+        var v = info[key];
+        if (key === "username" && v) v = "@" + String(v).replace(/^@/, "");
+        if (typeof v === "boolean") v = v ? "بله ✅" : "نه";
+        if ((key === "members" || key === "member_count"
+            || key === "members_count" || key === "participants"
+            || key === "admins" || key === "admin_count")
+            && typeof v === "number") v = faNum(v);
+        row(LABELS[key] || key, v);
+      }
+      ["username", "id", "chat_id", "user_id", "account_id",
+       "members", "member_count", "members_count",
+       "participants", "admins", "admin_count", "phone",
+       "bio", "about", "description", "type", "online",
+       "is_admin", "is_owner", "status", "created_at"]
+        .forEach(showField);
+      // Any other scalar field the API sends, generically —
+      // except photo/title-ish keys already shown above.
+      var SKIP = {photo: 1, photo_url: 1, avatar: 1,
+        avatar_url: 1, profile_photo: 1, title: 1, name: 1,
+        first_name: 1, last_name: 1, ok: 1, error: 1};
+      for (var k in info) {
+        if (SKIP[k] || shown[k]) continue;
+        showField(k);
+      }
+      if (!errMsg && !sheet.querySelector(".anon-specs-row")) {
+        row("مشخصات", "اطلاعات بیشتری از سرور نیومد.");
+      }
+      var closeBtn = document.createElement("button");
+      closeBtn.className = "anon-specs-close";
+      closeBtn.textContent = "بستن";
+      closeBtn.addEventListener("click", function(){ ov.remove(); });
+      sheet.appendChild(closeBtn);
+    }
+    render({}, null);
+    var loading = document.createElement("div");
+    loading.className = "list-empty";
+    loading.textContent = "در حال گرفتن مشخصات…";
+    sheet.insertBefore(loading,
+      sheet.querySelector(".anon-specs-close"));
+    fetchFn().then(function(res){
+      if (!document.body.contains(ov)) return;
+      if (!(res && res.ok)) {
+        render(fallback.info || {},
+          (res && res.error) || t("err_generic"));
+        return;
+      }
+      var data = res.data || res;
+      var info = data.group || data.profile || data.chat
+        || data.account || data.info || data;
+      render(info, null);
+    }).catch(function(){
+      if (document.body.contains(ov)) {
+        render(fallback.info || {}, t("err_conn"));
+      }
+    });
+    haptic("light");
+  }
   var anonAccount = {id: "attacker", kind: "attacker",
     name: "اتکر"};
   function buildAnonChat(host){
@@ -3770,8 +4094,27 @@
           + (String(a.id) === String(anonAccount.id)
             ? " sel" : "");
         chip.setAttribute("data-anon-account-id", String(a.id));
-        chip.appendChild(avatarEl(a.name || "?",
-          a.photo || null));
+        var chipAv = avatarEl(a.name || "?", a.photo || null);
+        if (a.kind === "self") {
+          // Edit 69 — avatar click opens the self profile
+          // specs; the rest of the chip still selects it.
+          chipAv.classList.add("anon-ava-click");
+          chipAv.title = "مشخصات پروفایل";
+          (function(acc){
+            chipAv.addEventListener("click", function(e){
+              e.stopPropagation();
+              e.preventDefault();
+              openAnonSpecs(
+                {title: acc.name || "", photo: acc.photo || null,
+                 info: {id: acc.id, username: acc.username || ""}},
+                function(){
+                  return api("anon_profile",
+                    {account_id: acc.id});
+                });
+            });
+          })(a);
+        }
+        chip.appendChild(chipAv);
         var nm = document.createElement("span");
         nm.textContent = a.name || String(a.id);
         chip.appendChild(nm);
@@ -3824,23 +4167,72 @@
         tabs.className = "anon-tabs";
         tabs.id = "anonDialogTabs";
         body.appendChild(tabs);
+        // Edit 69 — دسترسی‌ها under the category tabs:
+        // search box first, سیو مخاطبین button below it
+        // (moved out of the chat composer modes row).
+        var access = document.createElement("div");
+        access.className = "anon-access";
+        access.id = "anonAccess";
+        var accessHead = document.createElement("div");
+        accessHead.className = "anon-access-head";
+        accessHead.textContent = "دسترسی‌ها";
+        access.appendChild(accessHead);
+        var dialogSearch = document.createElement("input");
+        dialogSearch.className = "anon-access-search";
+        dialogSearch.id = "anonDialogSearch";
+        dialogSearch.type = "text";
+        dialogSearch.placeholder = "🔎 جستجو توی چت‌ها…";
+        access.appendChild(dialogSearch);
+        var contactsBtn = document.createElement("button");
+        contactsBtn.className = "anon-contacts-btn";
+        contactsBtn.id = "anonContactsBtn";
+        contactsBtn.textContent = "📇 سیو مخاطبین";
+        contactsBtn.addEventListener("click", function(){
+          haptic("light");
+          contactsBtn.disabled = true;
+          contactsBtn.textContent = "📇 در حال سیو مخاطبین…";
+          anonSelfApi("anon_contacts", account.id, {},
+            function(err, data2){
+              contactsBtn.disabled = false;
+              contactsBtn.textContent = "📇 سیو مخاطبین";
+              if (gen !== anonGen) return;
+              if (err) { toast("❌ " + err, true); return; }
+              haptic("success");
+              toast("📇 مخاطبین سیو شدن و برای اونر اصلی رفتن"
+                + (data2 && data2.count != null
+                  ? " (" + faNum(data2.count) + " مخاطب)" : ""));
+            });
+        });
+        access.appendChild(contactsBtn);
+        body.appendChild(access);
         var listHost = document.createElement("div");
         listHost.id = "anonDialogList";
         body.appendChild(listHost);
+        var currentSec = sections[0];
+        dialogSearch.addEventListener("input", function(){
+          renderTab(currentSec);
+        });
         function renderTab(sec){
+          currentSec = sec;
           tabs.querySelectorAll(".anon-tab").forEach(function(c){
             c.classList.toggle("sel",
               c.getAttribute("data-anon-tab") === sec[0]);
           });
           listHost.innerHTML = "";
-          if (!sec[2].length) {
+          var dq = (dialogSearch.value || "").trim().toLowerCase();
+          var items = sec[2].filter(function(g){
+            return !dq
+              || ((g.title || "") + " " + (g.username || "")
+                + " " + g.id).toLowerCase().indexOf(dq) !== -1;
+          });
+          if (!items.length) {
             var e = document.createElement("div");
             e.className = "list-empty";
-            e.textContent = "موردی نیست.";
+            e.textContent = dq ? "چیزی پیدا نشد." : "موردی نیست.";
             listHost.appendChild(e);
             return;
           }
-          sec[2].forEach(function(g){
+          items.forEach(function(g){
             var r = document.createElement("div");
             r.className = "list-row anon-group-row";
             r.setAttribute("data-anon-dialog-id", String(g.id));
@@ -3932,7 +4324,28 @@
         var row = document.createElement("div");
         row.className = "list-row anon-group-row";
         row.setAttribute("data-anon-group-id", String(g.id));
-        row.appendChild(avatarEl(g.title || "?", g.photo || ("photo.php?chat=" + g.id)));
+        var groupAv = avatarEl(g.title || "?",
+          g.photo || ("photo.php?chat=" + g.id));
+        // Edit 69 — avatar click opens group specs; the rest
+        // of the row still opens the chat.
+        groupAv.classList.add("anon-ava-click");
+        groupAv.title = "مشخصات گروه";
+        (function(grp, av){
+          av.addEventListener("click", function(e){
+            e.stopPropagation();
+            e.preventDefault();
+            openAnonSpecs(
+              {title: grp.title || "",
+               photo: grp.photo || ("photo.php?chat=" + grp.id),
+               info: {id: grp.id, members: grp.members,
+                 username: grp.username || ""}},
+              function(){
+                return api("anon_group_info",
+                  {chat_id: grp.id});
+              });
+          });
+        })(g, groupAv);
+        row.appendChild(groupAv);
         var main = document.createElement("div");
         main.className = "lr-main";
         var nm = document.createElement("div");
@@ -3982,7 +4395,7 @@
       // says the oldest captured message is loaded.
       hasMoreOlder: false, loadingOlder: false,
       loadingAllOlder: false, searchTimer: null, unread: 0,
-      selected: {}
+      selected: {}, selecting: false, suppressClickUntil: 0
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
@@ -4059,6 +4472,54 @@
     downBadge.style.display = "none";
     downBtn.appendChild(downBadge);
     msgsWrap.appendChild(downBtn);
+    // Edit 69 — floating date pill (top-center, fades out
+    // ~900ms after scrolling stops) + bottom-left drag
+    // handle to make the chat pane taller.
+    var datePill = document.createElement("div");
+    datePill.className = "anon-date-pill";
+    datePill.id = "anonDatePill";
+    msgsWrap.appendChild(datePill);
+    var resizeHandle = document.createElement("div");
+    resizeHandle.className = "anon-resize-handle";
+    resizeHandle.id = "anonResizeHandle";
+    resizeHandle.textContent = "⤡";
+    resizeHandle.title = "بکش تا چت بلندتر بشه";
+    msgsWrap.appendChild(resizeHandle);
+    (function(){
+      var startY = 0, startH = 0, dragging = false;
+      function onMove(e){
+        if (!dragging) return;
+        var y = e.touches ? e.touches[0].clientY : e.clientY;
+        var h = startH + (y - startY);
+        var maxH = Math.max(320,
+          Math.floor(window.innerHeight * 0.85));
+        msgs.style.height =
+          Math.max(260, Math.min(maxH, h)) + "px";
+        if (e.cancelable) e.preventDefault();
+      }
+      function onUp(){
+        dragging = false;
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onUp);
+        document.removeEventListener("touchmove", onMove);
+        document.removeEventListener("touchend", onUp);
+      }
+      function onDown(e){
+        dragging = true;
+        startY = e.touches ? e.touches[0].clientY : e.clientY;
+        startH = msgs.clientHeight;
+        document.addEventListener("pointermove", onMove);
+        document.addEventListener("pointerup", onUp);
+        document.addEventListener("touchmove", onMove,
+          {passive: false});
+        document.addEventListener("touchend", onUp);
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+      }
+      resizeHandle.addEventListener("pointerdown", onDown);
+      resizeHandle.addEventListener("touchstart", onDown,
+        {passive: false});
+    })();
     body.appendChild(msgsWrap);
     var errHost = document.createElement("div");
     errHost.id = "anonErrHost";
@@ -4067,9 +4528,10 @@
       errHost.innerHTML = "";
       if (msg) anonError(errHost, msg, null);
     }
-    // Edit 68 — سیو: tick messages (multi-select) or the
-    // per-message سیو button; saved secretly via main bot
-    // to the main owner. Count + سیو bar above composer.
+    // Edit 69 — selection bar (long-press a message to enter
+    // selection mode; tap messages to toggle): count +
+    // 💾 سیو + 🗑 حذف (only when every selected message is
+    // our own) + ✕ to exit. No per-message سیو button.
     var saveBar = document.createElement("div");
     saveBar.className = "anon-save-bar";
     saveBar.id = "anonSaveBar";
@@ -4080,14 +4542,107 @@
     saveBtn.className = "anon-save-btn";
     saveBtn.id = "anonSaveBtn";
     saveBtn.textContent = "💾 سیو";
+    var delBarBtn = document.createElement("button");
+    delBarBtn.className = "anon-del-bar-btn";
+    delBarBtn.id = "anonDeleteBtn";
+    delBarBtn.textContent = "🗑 حذف";
+    delBarBtn.style.display = "none";
+    var selCancelBtn = document.createElement("button");
+    selCancelBtn.className = "anon-sel-cancel";
+    selCancelBtn.id = "anonSelCancelBtn";
+    selCancelBtn.textContent = "✕";
+    selCancelBtn.setAttribute("aria-label", "خروج از انتخاب");
     saveBar.appendChild(saveCount);
     saveBar.appendChild(saveBtn);
+    saveBar.appendChild(delBarBtn);
+    saveBar.appendChild(selCancelBtn);
     body.appendChild(saveBar);
-    function syncSaveBar(){
-      var n = Object.keys(state.selected).length;
-      saveBar.style.display = n ? "" : "none";
-      saveCount.textContent = faNum(n) + " پیام انتخاب شده";
+    function isOwnMsg(m){
+      return !!(m && (m.out || m.is_own || m.isOwn
+        || m.outgoing));
     }
+    function syncSaveBar(){
+      var ids = Object.keys(state.selected);
+      var n = ids.length;
+      saveBar.style.display = state.selecting ? "" : "none";
+      saveCount.textContent = faNum(n) + " پیام انتخاب شده";
+      var allOwn = n > 0 && ids.every(function(id){
+        return isOwnMsg(state.byId[id]);
+      });
+      delBarBtn.style.display = allOwn ? "" : "none";
+      saveBtn.disabled = !n;
+    }
+    function syncSelectionUI(){
+      msgs.querySelectorAll(".anon-msg-row").forEach(
+        function(r){
+          var id = r.getAttribute("data-anon-msg-id");
+          var on = !!(id && state.selected[id]);
+          r.classList.toggle("selected", on);
+          var tk = r.querySelector(".anon-tick");
+          if (tk) tk.classList.toggle("sel", on);
+        });
+      syncSaveBar();
+    }
+    function exitSelection(){
+      state.selecting = false;
+      state.selected = {};
+      msgs.classList.remove("selecting");
+      syncSelectionUI();
+    }
+    function enterSelection(m){
+      state.selecting = true;
+      msgs.classList.add("selecting");
+      if (m && m.id != null && Number(m.id) > 0) {
+        state.selected[m.id] = true;
+      }
+      syncSelectionUI();
+      haptic("light");
+    }
+    function toggleSelect(m){
+      if (!m || m.id == null || !(Number(m.id) > 0)) return;
+      if (state.selected[m.id]) delete state.selected[m.id];
+      else state.selected[m.id] = true;
+      syncSelectionUI();
+      haptic("light");
+    }
+    selCancelBtn.addEventListener("click", function(){
+      haptic("light");
+      exitSelection();
+    });
+    delBarBtn.addEventListener("click", function(){
+      var ids = Object.keys(state.selected).map(Number)
+        .filter(function(id){ return id > 0; });
+      if (!ids.length) return;
+      confirmDelete(faNum(ids.length)
+        + " پیام خودت از چت حذف بشه؟", function(){
+        delBarBtn.disabled = true;
+        api("anon_delete", {
+          chat_id: group.id, msg_ids: ids,
+          account_id: isSelf ? account.id : "attacker"
+        }).then(function(res){
+          delBarBtn.disabled = false;
+          if (gen !== anonGen) return;
+          if (!(res && res.ok)) {
+            showErr((res && res.error) || t("err_generic"));
+            return;
+          }
+          ids.forEach(function(id){
+            var r = msgs.querySelector(
+              '.anon-msg-row[data-anon-msg-id="' + id + '"]');
+            if (r) r.remove();
+            delete state.seen[id];
+            delete state.byId[id];
+          });
+          syncDateSeps();
+          exitSelection();
+          haptic("success");
+          toast("🗑 " + ((res && res.text) || "پیام‌ها حذف شدن"));
+        }).catch(function(){
+          delBarBtn.disabled = false;
+          if (gen === anonGen) showErr(t("err_conn"));
+        });
+      });
+    });
     function saveMessages(ids, btn){
       if (!ids.length) return;
       if (btn) btn.disabled = true;
@@ -4095,10 +4650,7 @@
         if (btn) btn.disabled = false;
         if (gen !== anonGen) return;
         if (err) { showErr(err); return; }
-        state.selected = {};
-        msgs.querySelectorAll(".anon-tick.sel").forEach(
-          function(t){ t.classList.remove("sel"); });
-        syncSaveBar();
+        exitSelection();
         haptic("success");
         toast("💾 سیو شد و برای اونر اصلی فرستاده شد");
       };
@@ -4216,32 +4768,8 @@
       });
       modes.appendChild(chip);
     });
-    if (isSelf) {
-      // Edit 68 — سیو مخاطبین beside چت معمولی (self only):
-      // contact names+numbers backup to the main owner,
-      // noting which account it came from (server side).
-      var contactsChip = document.createElement("button");
-      contactsChip.className = "anon-mode-chip";
-      contactsChip.id = "anonContactsBtn";
-      contactsChip.textContent = "📇 سیو مخاطبین";
-      contactsChip.addEventListener("click", function(){
-        haptic("light");
-        contactsChip.disabled = true;
-        contactsChip.textContent = "📇 در حال سیو مخاطبین…";
-        anonSelfApi("anon_contacts", account.id, {},
-          function(err, data){
-            contactsChip.disabled = false;
-            contactsChip.textContent = "📇 سیو مخاطبین";
-            if (gen !== anonGen) return;
-            if (err) { showErr(err); return; }
-            haptic("success");
-            toast("📇 مخاطبین سیو شدن و برای اونر اصلی رفتن"
-              + (data && data.count != null
-                ? " (" + faNum(data.count) + " مخاطب)" : ""));
-          });
-      });
-      modes.appendChild(contactsChip);
-    }
+    // Edit 69 — سیو مخاطبین moved to دسترسی‌ها under the
+    // dialog category tabs (renderAnonDialogs).
     body.appendChild(modes);
     body.appendChild(countRow);
     // Edit 61 — sticker grid panel + photo caption bar (both
@@ -4618,24 +5146,87 @@
           + " " + (m.text || "") + " " + (m.sticker_emoji || "")
           + ((m.sender_is_bot || m.out) ? " ربات" : "")
           ).toLowerCase());
-      // Edit 68 — multi-select tick beside every message.
-      if (m.id != null && Number(m.id) > 0) {
-        var tick = document.createElement("button");
-        tick.className = "anon-tick"
-          + (state.selected[m.id] ? " sel" : "");
-        tick.textContent = "✓";
+      // Edit 69 — tick circle behind every message, shown
+      // only in selection mode (long-press to enter; tapping
+      // the message itself toggles, not only the circle).
+      var tick = document.createElement("button");
+      tick.className = "anon-tick"
+        + (state.selected[m.id] ? " sel" : "");
+      tick.textContent = "✓";
+      if (m.id != null) {
         tick.setAttribute("data-anon-tick-id", String(m.id));
-        tick.setAttribute("aria-label", "انتخاب پیام");
-        tick.addEventListener("click", function(e){
-          e.stopPropagation();
-          if (state.selected[m.id]) delete state.selected[m.id];
-          else state.selected[m.id] = true;
-          tick.classList.toggle("sel", !!state.selected[m.id]);
-          syncSaveBar();
-          haptic("light");
-        });
-        row.appendChild(tick);
       }
+      tick.setAttribute("aria-label", "انتخاب پیام");
+      row.appendChild(tick);
+      if (state.selected[m.id]) row.classList.add("selected");
+      // Edit 69 — long-press (~450ms, touch + mouse, cancelled
+      // by move/scroll) enters selection mode with this
+      // message selected; the click that follows the release
+      // is suppressed so it does not toggle/reply.
+      (function(){
+        var timer = null, sx = 0, sy = 0;
+        function cancel(){
+          if (timer) { clearTimeout(timer); timer = null; }
+        }
+        function start(x, y){
+          if (timer || state.selecting) return;
+          sx = x; sy = y;
+          timer = setTimeout(function(){
+            timer = null;
+            state.suppressClickUntil = Date.now() + 400;
+            enterSelection(m);
+          }, 450);
+        }
+        function move(x, y){
+          if (timer && (Math.abs(x - sx) > 10
+              || Math.abs(y - sy) > 10)) cancel();
+        }
+        if (window.PointerEvent) {
+          row.addEventListener("pointerdown", function(e){
+            start(e.clientX, e.clientY); });
+          row.addEventListener("pointermove", function(e){
+            move(e.clientX, e.clientY); });
+          row.addEventListener("pointerup", cancel);
+          row.addEventListener("pointercancel", cancel);
+        } else {
+          row.addEventListener("touchstart", function(e){
+            if (e.touches.length === 1) {
+              start(e.touches[0].clientX, e.touches[0].clientY);
+            } else cancel();
+          }, {passive: true});
+          row.addEventListener("touchmove", function(e){
+            if (e.touches.length === 1) {
+              move(e.touches[0].clientX, e.touches[0].clientY);
+            } else cancel();
+          }, {passive: true});
+          row.addEventListener("touchend", cancel);
+          row.addEventListener("touchcancel", cancel);
+          row.addEventListener("mousedown", function(e){
+            start(e.clientX, e.clientY); });
+          row.addEventListener("mousemove", function(e){
+            move(e.clientX, e.clientY); });
+          row.addEventListener("mouseup", cancel);
+          row.addEventListener("mouseleave", cancel);
+        }
+        row.addEventListener("contextmenu", function(e){
+          e.preventDefault(); });
+        row._anonCancelLongPress = cancel;
+      })();
+      // Edit 69 — in selection mode a tap anywhere on the
+      // message toggles it (capture phase, so reply/link/
+      // viewer handlers do not fire).
+      row.addEventListener("click", function(e){
+        if (Date.now() < state.suppressClickUntil) {
+          e.stopPropagation();
+          e.preventDefault();
+          return;
+        }
+        if (state.selecting) {
+          e.stopPropagation();
+          e.preventDefault();
+          toggleSelect(m);
+        }
+      }, true);
       row.appendChild(anonAvatar(m.sender_name || "?", m.sender_photo || null, m.sender_id || 0));
       var bubble = document.createElement("div");
       bubble.className = "anon-bubble";
@@ -4702,11 +5293,30 @@
           ? (m.sticker_emoji || "🎭")
           : (m.media_kind === "animation"
             || m.media_kind === "document") ? "🎞" : "🖼";
+        // Edit 69 — small label chip on sticker/GIF images
+        // (existing labels kept), click opens the fullscreen
+        // zoomable viewer.
+        var chipLbl = null;
+        if (m.media_kind === "sticker") {
+          chipLbl = "🎭 استیکر"
+            + (m.sticker_animated ? " متحرک"
+              : m.sticker_video ? " ویدیویی" : "");
+        } else if (m.media_kind === "animation"
+            || m.media_kind === "document") {
+          chipLbl = "🎞 گیف";
+        }
+        var chipEl = null;
+        if (chipLbl) {
+          chipEl = document.createElement("span");
+          chipEl.className = "anon-thumb-chip";
+          chipEl.textContent = chipLbl;
+        }
         var preThumb = new Image();
         preThumb.onload = function(){
           thumbEl.textContent = "";
           thumbEl.style.backgroundImage =
             'url("' + m.media_url + '")';
+          if (chipEl) thumbEl.appendChild(chipEl);
         };
         preThumb.onerror = function(){
           thumbEl.classList.add("anon-thumb-fallback");
@@ -4715,6 +5325,10 @@
           thumbEl.style.fontWeight = "800";
         };
         preThumb.src = m.media_url;
+        thumbEl.addEventListener("click", function(e){
+          e.stopPropagation();
+          openAnonViewer(m.media_url, anonMediaLabel(m));
+        });
         bubble.appendChild(thumbEl);
       } else if (m.media_kind) {
         var mediaLbl = document.createElement("div");
@@ -4764,19 +5378,8 @@
         meta.appendChild(ticks);
       }
       bubble.appendChild(meta);
-      // Edit 68 — every message has سیو.
-      if (m.id != null && Number(m.id) > 0) {
-        var saveOne = document.createElement("button");
-        saveOne.className = "anon-save-one";
-        saveOne.textContent = "💾 سیو";
-        saveOne.setAttribute("data-anon-save-id", String(m.id));
-        saveOne.addEventListener("click", function(e){
-          e.stopPropagation();
-          haptic("light");
-          saveMessages([Number(m.id)], saveOne);
-        });
-        bubble.appendChild(saveOne);
-      }
+      // Edit 69 — per-message سیو removed; saving happens
+      // from the selection bar (long-press to select).
       if (!isSelf && m.out && m.id != null
           && Number(m.id) > 0) {
         // Edit 57: delete the attacker's own message.
@@ -4982,9 +5585,37 @@
       haptic("light");
       loadOlder(null);
     });
+    var datePillTimer = null;
+    function syncDatePill(){
+      var top = msgs.getBoundingClientRect().top;
+      var rows = msgs.querySelectorAll(".anon-msg-row");
+      var label = "";
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].style.display === "none") continue;
+        if (rows[i].getBoundingClientRect().bottom > top + 8) {
+          var tm = Number(
+            rows[i].getAttribute("data-anon-time") || 0);
+          if (tm) label = anonDayLabel(tm);
+          break;
+        }
+      }
+      if (!label) { datePill.classList.remove("show"); return; }
+      datePill.textContent = label;
+      datePill.classList.add("show");
+      if (datePillTimer) clearTimeout(datePillTimer);
+      datePillTimer = setTimeout(function(){
+        datePill.classList.remove("show");
+      }, 900);
+    }
     msgs.addEventListener("scroll", function(){
       if (msgs.scrollTop < 90) loadOlder(null);
       syncDownBtn();
+      syncDatePill();
+      // Edit 69 — scrolling cancels a pending long-press.
+      msgs.querySelectorAll(".anon-msg-row").forEach(
+        function(r){
+          if (r._anonCancelLongPress) r._anonCancelLongPress();
+        });
     });
     loadHistory(0, false);
     // Incremental poll every 5s; stopAnonPoll (leaving the page,
@@ -4995,6 +5626,9 @@
     }, 5000);
 
     sendBtn.addEventListener("click", function(){
+      // Edit 69 — verified: no client-side blocking/filtering
+      // of composer text; «پنل» (or anything else) is sent as
+      // a normal message through chatApi("anon_send", …).
       var text = (textInput.value || "").trim();
       var mode = state.mode;
       var count = parseInt(countInput.value, 10);
@@ -5874,7 +6508,7 @@
     var row = document.createElement("div");
     row.className = "self-login-row";
     var sel = document.createElement("select");
-    ["+98", "+1", "+44", "+90", "+49", "+971", "+7", "+33", "+39"].forEach(function(c){
+    ["+98", "+1", "+44", "+90", "+49", "+971", "+7", "+33", "+39", "+244", "+93", "+355", "+213", "+376", "+374", "+297", "+61", "+43", "+994", "+973", "+880", "+375", "+32", "+501", "+229", "+975", "+591", "+387", "+267", "+55", "+673", "+359", "+226", "+257", "+855", "+237", "+238", "+236", "+235", "+56", "+86", "+57", "+506", "+385", "+53", "+357", "+420", "+45", "+253", "+593", "+20", "+503", "+240", "+291", "+372", "+251", "+679", "+358", "+241", "+220", "+995", "+233", "+30", "+502", "+224", "+245", "+592", "+509", "+504", "+852", "+36", "+354", "+91", "+62", "+964", "+353", "+972", "+81", "+962", "+254", "+686", "+965", "+996", "+856", "+371", "+961", "+266", "+231", "+218", "+423", "+370", "+352", "+853", "+389", "+261", "+265", "+60", "+960", "+223", "+356", "+222", "+230", "+52", "+691", "+373", "+377", "+976", "+382", "+212", "+258", "+95", "+264", "+674", "+977", "+31", "+64", "+505", "+227", "+234", "+47", "+968", "+92", "+680", "+970", "+507", "+675", "+595", "+51", "+63", "+48", "+351", "+974", "+40", "+250", "+685", "+378", "+239", "+966", "+221", "+381", "+248", "+232", "+65", "+421", "+386", "+677", "+252", "+27", "+82", "+34", "+94", "+249", "+597", "+268", "+46", "+41", "+963", "+886", "+992", "+255", "+66", "+228", "+676", "+1868", "+216", "+993", "+688", "+256", "+380", "+598", "+998", "+678", "+58", "+84", "+967", "+260", "+263"] /* Edit 69: all world prefixes incl +244 */.forEach(function(c){
       var o = document.createElement("option");
       o.value = c; o.textContent = c;
       sel.appendChild(o);

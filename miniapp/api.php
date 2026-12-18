@@ -1329,6 +1329,58 @@ switch ($action) {
             "text" => $anonDirect["text"] ?? "",
             "data" => $anonDirect["data"] ?? []]);
 
+    case "anon_delete":
+        // Edit 69 — selection-mode delete. Self account ->
+        // queued to that self; attacker -> main bot deletes
+        // its own captured messages only.
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        if (!isMainOwner($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "حذف فقط برای اونر اصلیه."], 403);
+        }
+        $acct69 = (int)($input["account_id"] ?? 0);
+        if ($acct69 > 0) {
+            if (!anonSelfAccountAllowed($callerUid, $acct69)) {
+                apiOut(["ok" => false,
+                    "error" => "این اکانت سلف در دسترس نیست."], 403);
+            }
+            $nonce69 = anonQueueSelfAction($acct69, "anon_delete", [
+                "chat_id" => (int)($input["chat_id"]
+                    ?? $input["group_id"] ?? 0),
+                "message_ids" => array_values(array_filter(
+                    array_map("intval", (array)($input["msg_ids"]
+                        ?? $input["message_ids"] ?? [])))),
+            ]);
+            if (!$nonce69) {
+                apiOut(["ok" => false,
+                    "error" => "سلف این اکانت در دسترس نیست."], 400);
+            }
+            apiOut(["ok" => true, "queued" => true,
+                "done" => false, "nonce" => $nonce69,
+                "text" => "", "data" => []]);
+        }
+        $del69 = anonDeleteMessages($callerUid, $input);
+        if (empty($del69["ok"])) {
+            apiOut(["ok" => false,
+                "error" => $del69["error"] ?? "خطا."], 400);
+        }
+        apiOut(["ok" => true, "done" => true, "text" => "",
+            "data" => $del69["data"] ?? []]);
+
+    case "anon_group_info":
+        // Edit 69 — attacker group specs sheet.
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        $gi69 = anonGroupInfo((int)($input["chat_id"]
+            ?? $input["group_id"] ?? 0));
+        apiOut(["ok" => true, "done" => true, "text" => "",
+            "data" => $gi69["data"] ?? []]);
+
     case "anon_accounts":
         // Edit 64 — accounts row: attacker (default) + self
         // accounts (main owner only; granted users: attacker).
@@ -1345,6 +1397,8 @@ switch ($action) {
     case "anon_self_send":
     case "anon_save_self":
     case "anon_contacts":
+    case "anon_delete_self":
+    case "anon_profile":
         // Edit 64 — self-account chat: queued to that account's
         // own self process. Normal chat ONLY: any attacker
         // mode (spam/for/enemy/repeat/cancel/delete/…) is
@@ -1380,7 +1434,8 @@ switch ($action) {
             "limit" => (int)($input["limit"] ?? 0),
             "message_ids" => array_values(array_filter(
                 array_map("intval",
-                    (array)($input["message_ids"] ?? [])))),
+                    (array)($input["message_ids"]
+                        ?? $input["msg_ids"] ?? [])))),
             "chat_title" => mb_substr((string)($input["chat_title"]
                 ?? ""), 0, 200),
         ];
@@ -1390,7 +1445,9 @@ switch ($action) {
                 "error" => "اول پیام رو بنویس."], 400);
         }
         $nonce64 = anonQueueSelfAction($acct64,
-            $action === "anon_save_self" ? "anon_save" : $action,
+            $action === "anon_save_self" ? "anon_save"
+                : ($action === "anon_delete_self"
+                    ? "anon_delete" : $action),
             $payload64);
         if (!$nonce64) {
             apiOut(["ok" => false,
@@ -1414,12 +1471,15 @@ switch ($action) {
         if (!in_array($act64, ["anon_dialogs",
                 "anon_self_history", "anon_self_send",
                 "anon_save", "anon_save_self",
-                "anon_contacts"], true)) {
+                "anon_contacts", "anon_delete",
+                "anon_delete_self", "anon_profile"], true)) {
             apiOut(["ok" => false, "error" => "اکشن نامعتبر."],
                 400);
         }
         $r64 = anonSelfResult($acct64,
-            $act64 === "anon_save_self" ? "anon_save" : $act64,
+            $act64 === "anon_save_self" ? "anon_save"
+                : ($act64 === "anon_delete_self"
+                    ? "anon_delete" : $act64),
             (string)($input["nonce"] ?? ""));
         apiOut(["ok" => true, "done" => $r64["done"],
             "text" => $r64["text"], "data" => $r64["data"]]);
