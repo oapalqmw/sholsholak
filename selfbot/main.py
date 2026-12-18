@@ -2373,7 +2373,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 97,
+        "action": "server_sync", "v": 2, "sync_v": 98,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -4919,7 +4919,9 @@ def _emoji_atlas():
 
 def _emoji_glyph(idx):
     """One 64x64 emoji glyph image, or None.  Loads only its
-    atlas row strip; at most 4 strips cached (~4 MB)."""
+    atlas row strip; Edit 98: at most ONE strip cached (~1 MB)
+    per process — 7 selves x 4 strips was ~28 MB of permanent
+    RSS for glyphs used seconds per summon."""
     data = _emoji_atlas()
     if not data:
         return None
@@ -4945,8 +4947,12 @@ def _emoji_glyph(idx):
         except Exception as e:
             log("panel photo: emoji row load failed:", e)
             return None
-        if len(rows) >= 4:
-            rows.pop(next(iter(rows)))
+        while len(rows) >= 1:  # Edit 98: single-strip cache
+            _old = rows.pop(next(iter(rows)))
+            try:
+                _old.close()
+            except Exception:
+                pass
         rows[row] = img
     x = (idx % cols) * cell
     return img.crop((x, 0, x + cell, cell))
@@ -5022,8 +5028,11 @@ def _profile_circle(photo_path, diameter):
     file returns None (placeholder) instead of breaking compose.
     Cache lives beside the profile file; old circles pruned."""
     try:
+        _h = hashlib.sha256()  # Edit 98: stream, never whole file
         with open(photo_path, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()[:16]
+            for _chunk in iter(lambda: f.read(65536), b""):
+                _h.update(_chunk)
+        digest = _h.hexdigest()[:16]
     except Exception:
         return None
     cache = os.path.join(
@@ -5040,8 +5049,20 @@ def _profile_circle(photo_path, diameter):
         pass
     try:
         from PIL import Image, ImageDraw
-        photo = Image.open(photo_path).convert("RGB")
+        photo = Image.open(photo_path)
+        # Edit 98: profile photos can be 1600px+ (~10 MB decoded);
+        # draft() makes libjpeg decode at reduced scale, then
+        # thumbnail caps it before any full-size copy exists.
+        try:
+            photo.draft("RGB", (diameter * 2, diameter * 2))
+        except Exception:
+            pass
         photo.load()
+        if max(photo.size) > diameter * 2:
+            photo.thumbnail((diameter * 2, diameter * 2),
+                            Image.LANCZOS)
+        if photo.mode != "RGB":
+            photo = photo.convert("RGB")
         side = min(photo.size)
         photo = photo.crop(
             ((photo.width - side) // 2, (photo.height - side) // 2,
@@ -5071,7 +5092,88 @@ def _profile_circle(photo_path, diameter):
     except Exception:
         return None
 
+_panel_compose_local_lock98 = threading.Lock()
+
+
+def _panel_compose_global_lock98(timeout=6.0):
+    """Edit 98 (OOM 137 at پنل, main owners): ONE panel compose
+    in the whole container at a time. 7 self processes each
+    composing on summon/warmup stacked several full-canvas
+    buffers per process and the kernel killed the owner at
+    23:52:39/23:53:31 exactly on panel receipt. Cross-process
+    flock on /tmp (shared by every self in the container);
+    bounded wait — on timeout return None and the caller
+    summons the cached photo instead of piling up memory.
+    Returns an open fd to close, or None if not acquired.
+    Falls back to the in-process lock where flock is absent."""
+    import fcntl
+    deadline = time.time() + timeout
+    while True:
+        fd = None
+        try:
+            fd = os.open("/tmp/teror-panel-compose.lock",
+                         os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if time.time() >= deadline:
+                return None
+            time.sleep(0.05)
+
+
 def compose_panel_image(photo_path, name, out_path, ts=None,
+                        **_kw98):
+    """Edit 98 wrapper: global compose semaphore = 1 (see
+    _panel_compose_global_lock98), buffers freed + gc/malloc_trim
+    after every compose, emoji row cache dropped so no self
+    process sits on atlas strips between summons."""
+    if not _panel_compose_local_lock98.acquire(timeout=6.0):
+        log("panel photo: compose busy (local), cached fallback")
+        return None
+    fd = None
+    try:
+        try:
+            fd = _panel_compose_global_lock98(timeout=6.0)
+        except Exception:
+            fd = -1  # no flock: local lock still serializes us
+        if fd is None:
+            log("panel photo: compose busy (global), "
+                "cached fallback")
+            return None
+        return _compose_panel_image_inner98(
+            photo_path, name, out_path, ts=ts, **_kw98)
+    finally:
+        if fd is not None and fd >= 0:
+            try:
+                os.close(fd)  # closing releases the flock
+            except OSError:
+                pass
+        _panel_compose_local_lock98.release()
+        try:
+            _rows = _emoji_atlas_cache.get("rows") or {}
+            for _img in list(_rows.values()):
+                try:
+                    _img.close()
+                except Exception:
+                    pass
+            _rows.clear()
+        except Exception:
+            pass
+        try:
+            import gc as _gc98
+            _gc98.collect()
+            import ctypes as _ct98
+            _ct98.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                         sub_value=None, user_id=None, self_on=True,
                         bio=None, currencies=None, specs=None,
                         panel_color="purple"):
@@ -5108,7 +5210,11 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         if not name_tokens:
             name_tokens = [("سلف اتکر", "main")]
         name = "".join(t for t, _k in name_tokens)
-        img = bg.convert("RGBA")
+        # Edit 98: keep the canvas RGB (4.7 MB, not 6.3) and draw
+        # with ImageDraw "RGBA" blending on it — no full-canvas
+        # RGBA copy and no convert("RGB") copy at save time.
+        img = bg if bg.mode == "RGB" else bg.convert("RGB")
+        del bg
         cx = width // 2
         # Profile circle over the eclipse (the glow becomes its
         # halo). Edit 47 — a touch smaller (300 -> 272) and a bit
@@ -5116,18 +5222,24 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         diameter = 272
         cy = 492
         # Edit 48 — vivid neon halo (Ali: prettier + more saturated).
-        glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        # Edit 98: halo glow on a small region only — the old
+        # full-canvas glow + blur + alpha_composite held ~4
+        # full-frame RGBA buffers (~25 MB) for a 380px circle.
+        _gr = diameter // 2 + 26 + 66  # + blur spread
+        _gx0, _gy0 = cx - _gr, cy - _gr
+        glow = Image.new("RGBA", (_gr * 2, _gr * 2), (0, 0, 0, 0))
         gd = ImageDraw.Draw(glow)
         gd.ellipse(
-            [cx - diameter // 2 - 26, cy - diameter // 2 - 26,
-             cx + diameter // 2 + 26, cy + diameter // 2 + 26],
+            [_gr - diameter // 2 - 26, _gr - diameter // 2 - 26,
+             _gr + diameter // 2 + 26, _gr + diameter // 2 + 26],
             fill=theme["glow"])
         gd.ellipse(
-            [cx - diameter // 2 - 12, cy - diameter // 2 - 12,
-             cx + diameter // 2 + 12, cy + diameter // 2 + 12],
+            [_gr - diameter // 2 - 12, _gr - diameter // 2 - 12,
+             _gr + diameter // 2 + 12, _gr + diameter // 2 + 12],
             fill=theme["glow2"])
-        img = Image.alpha_composite(
-            img, glow.filter(ImageFilter.GaussianBlur(22)))
+        glow = glow.filter(ImageFilter.GaussianBlur(22))
+        img.paste(glow, (_gx0, _gy0), glow)
+        del glow, gd
         draw = ImageDraw.Draw(img, "RGBA")
         draw.ellipse(
             [cx - diameter // 2 - 7, cy - diameter // 2 - 7,
@@ -5191,13 +5303,19 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         gx = cx + (diameter // 2) * math.cos(math.radians(45))
         gy = cy + (diameter // 2) * math.sin(math.radians(45))
         r = 28
-        dot_glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        # Edit 98: dot glow region-only too (was full-canvas).
+        _dr = r + 16 + 42
+        dot_glow = Image.new("RGBA", (_dr * 2, _dr * 2),
+                             (0, 0, 0, 0))
         ImageDraw.Draw(dot_glow).ellipse(
-            [gx - r - 16, gy - r - 16, gx + r + 16, gy + r + 16],
+            [_dr - r - 16, _dr - r - 16,
+             _dr + r + 16, _dr + r + 16],
             fill=((0, 255, 120, 200) if self_on
                   else (150, 155, 165, 190)))
-        img = Image.alpha_composite(
-            img, dot_glow.filter(ImageFilter.GaussianBlur(14)))
+        dot_glow = dot_glow.filter(ImageFilter.GaussianBlur(14))
+        img.paste(dot_glow, (int(gx) - _dr, int(gy) - _dr),
+                  dot_glow)
+        del dot_glow
         draw = ImageDraw.Draw(img, "RGBA")
         draw.ellipse([gx - r - 6, gy - r - 6, gx + r + 6, gy + r + 6],
                      fill=(8, 10, 14, 255))
@@ -5695,7 +5813,8 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                     font=ImageFont.truetype(PANEL_FONT_900, 25),
                     fill=(255, 255, 255), anchor="lm",
                     direction="rtl", language="fa")
-        img.convert("RGB").save(out_path, "JPEG", quality=90)
+        img.save(out_path, "JPEG", quality=90)  # Edit 98: RGB
+        img.close()
         return out_path
     except Exception as e:
         log("panel photo compose failed:", e)
