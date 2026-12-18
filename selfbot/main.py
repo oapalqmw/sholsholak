@@ -171,6 +171,7 @@ from telethon.errors import (  # noqa: E402
     FloodWaitError,
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
+    SendCodeUnavailableError,
     SessionPasswordNeededError,
     UserNotParticipantError,
 )
@@ -205,9 +206,18 @@ from telethon.tl.functions.messages import (  # noqa: E402
     UpdatePinnedMessageRequest,
 )
 from telethon.tl.functions.users import GetFullUserRequest  # noqa: E402
+# Edit 86: raw SendCodeRequest — Telethon's send_code_request()
+# auto-issues ResendCodeRequest when the code lands in the app,
+# and Telegram answers SEND_CODE_UNAVAILABLE («all options used»)
+# AFTER a valid code was already sent, failing the whole login.
+# One explicit user tap = exactly one SendCode, never a resend.
+from telethon.tl.functions.auth import (  # noqa: E402
+    SendCodeRequest as AuthSendCodeRequest,
+)
 from telethon.tl.types import (  # noqa: E402
     ChatAdminRights,
     ChatBannedRights,
+    CodeSettings,
     DocumentAttributeAnimated,
     DocumentAttributeSticker,
     InputPrivacyKeyStatusTimestamp,
@@ -571,6 +581,48 @@ def clear_session(path=None):
             c.execute("DELETE FROM self_accounts")
     except Exception as e:
         log("session clear failed:", e)
+
+
+# Edit 86: AUTH_KEY_DUPLICATED / AUTH_KEY_UNREGISTERED is
+# DEFINITIVE — the stored session is dead and every reconnect
+# retry just logs «connect failed» forever (subs after the
+# two-server overlap). It can surface at connect(), get_me() or
+# sign_in(), not only around is_user_authorized() (which swallows
+# RPC errors into False). Detect by type AND by name/message so
+# wrapped/duplicated errors from any layer count.
+_REVOKED_SESSION_MARKERS = (
+    "AUTH_KEY_DUPLICATED", "AUTH_KEY_UNREGISTERED",
+    "AuthKeyDuplicated", "AuthKeyUnregistered",
+    "SESSION_REVOKED", "SessionRevoked",
+)
+
+
+def is_revoked_session_error(e):
+    if isinstance(e, (AuthKeyDuplicatedError,
+                      AuthKeyUnregisteredError)):
+        return True
+    text = type(e).__name__ + " " + str(e)
+    return any(m in text for m in _REVOKED_SESSION_MARKERS)
+
+
+def login_error_fa(e):
+    """Edit 86: every login failure gets a clear Persian reason —
+    never a silent loop or a generic dead end."""
+    if isinstance(e, SendCodeUnavailableError) or \
+            "SEND_CODE_UNAVAILABLE" in str(e) or \
+            "all options" in str(e):
+        return ("کد قبلاً فرستاده شده و ارسال دوباره ممکن نیست — "
+                "همون کد رو وارد کن یا چند دقیقه صبر کن")
+    if isinstance(e, PhoneCodeExpiredError):
+        return "کد منقضی شده — دوباره ارسال کد رو بزن"
+    if isinstance(e, PhoneCodeInvalidError):
+        return "کد اشتباهه — دوباره چک کن"
+    if isinstance(e, FloodWaitError):
+        return ("تلگرام موقتاً محدود کرده — %d ثانیه دیگه "
+                "دوباره تلاش کن" % int(getattr(e, "seconds", 60)))
+    if is_revoked_session_error(e):
+        return "سشن باطل شده — دوباره لاگین کن"
+    return "ورود نشد — دوباره تلاش کن"
 
 
 # Edit 49 — the single-instance lease (the 02:02 logout). During a
@@ -2161,7 +2213,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 85,
+        "action": "server_sync", "v": 2, "sync_v": 86,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8620,6 +8672,21 @@ class SelfBot:
         except (TypeError, ValueError):
             return False
 
+    async def _session_revoked(self, e):
+        """Edit 86: dead auth key — clear it NOW and stop the
+        reconnect loop (no session left = loop has nothing to
+        retry), leaving a clean re-login path in the mini app."""
+        log("session revoked (%s); clearing dead session "
+            "for clean re-login" % type(e).__name__)
+        try:
+            clear_session()
+        except Exception:
+            pass
+        set_login("failed", code="", password="",
+                  error="سشن باطل شده — دوباره لاگین کن")
+        self._auth_retry_after = time.time() + 3600
+        return await self._auth_failed()
+
     async def connect_with_session(self):
         # Edit 70: never connect an account assigned to the OTHER
         # server (the partition is what stops double-running the
@@ -8673,47 +8740,31 @@ class SelfBot:
             # Edit 51 — a connect failure also backs off (the old
             # path returned with the client still set and no retry
             # schedule, so the loop hammered / wedged on it).
+            # Edit 86: AUTH_KEY_DUPLICATED surfaces HERE, at
+            # connect() — the Edit 82 clear only wrapped
+            # is_user_authorized(), so revoked subs retried
+            # «connect failed» forever and never cleared.
+            if is_revoked_session_error(e):
+                return await self._session_revoked(e)
             log("connect failed:", e)
             return await self._auth_failed()
-        # Edit 49 — NEVER clear the stored session here. The old
-        # code deleted it on "not authorized" / AuthKeyUnregistered,
-        # and Telethon's is_user_authorized() returns False on ANY
-        # RPC error (a transient network/DC error included) — one
-        # bad moment during a deploy overlap (old+new container on
-        # the same session -> AUTH_KEY_DUPLICATED) permanently
-        # logged the user out («همون باگ تکرار شد», 02:02). Now:
-        # keep the session, disconnect, back off, retry. Only the
-        # explicit mini-app logout (poll_login) clears a session.
-        try:
-            if not await asyncio.wait_for(
-                    self.client.is_user_authorized(), timeout=30):
-                log("stored session not authorized right now; "
-                    "keeping it and retrying later")
-                return await self._auth_failed()
-        except (AuthKeyUnregisteredError, AuthKeyDuplicatedError) as e:
-            # Edit 82: revoked/duplicated auth key is DEFINITIVE
-            # — retrying forever looked like logged-out with no
-            # path back. Clear dead session, clean re-login.
-            log("session revoked (%s); clearing dead session "
-                "for clean re-login" % type(e).__name__)
-            try:
-                clear_session()
-            except Exception:
-                pass
-            set_login("failed", error="سشن باطل شده — دوباره لاگین کن")
-            return await self._auth_failed()
-        except Exception as e:
-            log("authorization check failed:", e)
-            return await self._auth_failed()
-        # Edit 39 — get_me() used to be UNWRAPPED: any network/auth
-        # error here killed the child before its first heartbeat,
-        # and the supervisor respawned it into the same crash every
-        # 30s. A failure now returns False like the connect failure.
+        # Edit 49/86 — a TRANSIENT failure keeps the session and
+        # retries; a REVOKED/DUPLICATED auth key is definitive
+        # and clears immediately. get_me() directly, NOT
+        # is_user_authorized(): Telethon swallows every RPC error
+        # (revoked included) into False there, which hid dead
+        # sessions behind an endless retry loop.
         try:
             self.me = await asyncio.wait_for(
                 self.client.get_me(), timeout=30)
         except Exception as e:
+            if is_revoked_session_error(e):
+                return await self._session_revoked(e)
             log("get_me failed:", e)
+            return await self._auth_failed()
+        if not self.me:
+            log("stored session not authorized right now; "
+                "keeping it and retrying later")
             return await self._auth_failed()
         self._auth_backoff = 60.0
         self._auth_retry_after = 0.0
@@ -18989,27 +19040,47 @@ class SelfBot:
             if not phone:
                 set_login("failed", error="شماره نامعتبره")
                 return
+            api_id, api_hash = get_api_creds()
+            if not api_id or not api_hash:
+                set_login("failed", error="API تنظیم نشده — API ID و API Hash رو وارد کن")
+                return
             if not self.client:
-                api_id, api_hash = get_api_creds()
-                if not api_id or not api_hash:
-                    set_login("failed", error="API تنظیم نشده — API ID و API Hash رو وارد کن")
-                    return
                 self.client = TelegramClient(StringSession(), api_id, api_hash)
                 await asyncio.wait_for(self.client.connect(), timeout=60)
             try:
-                sent = await self.client.send_code_request(phone)
+                # Edit 86: exactly ONE raw SendCode per explicit
+                # user tap. send_code_request() auto-resends
+                # (ResendCodeRequest) when the code arrives in
+                # the app and Telegram then fails the login with
+                # SEND_CODE_UNAVAILABLE even though a valid code
+                # was sent («login code sent» then «send_code
+                # failed ... all options used»). Never resend
+                # automatically; only the user's own tap on
+                # ارسال کد queues a fresh code_requested.
+                sent = await asyncio.wait_for(
+                    self.client(AuthSendCodeRequest(
+                        phone, api_id, api_hash, CodeSettings())),
+                    timeout=60)
+                if not getattr(sent, "phone_code_hash", ""):
+                    raise RuntimeError("no phone_code_hash")
                 self.pending_phone = phone
                 self.pending_hash = sent.phone_code_hash
                 set_login("code_sent", phone_code_hash=sent.phone_code_hash)
                 log("login code sent")
             except Exception as e:
-                log("send_code failed:", e)
-                set_login("failed", error="ارسال کد نشد — دوباره تلاش کن")
+                log("send_code failed:", type(e).__name__, e)
+                # Edit 86: SendCodeUnavailable / FloodWait get a
+                # clear Persian reason, not a silent retry loop.
+                set_login("failed", error=login_error_fa(e)
+                          if not isinstance(e, RuntimeError)
+                          else "ارسال کد نشد — دوباره تلاش کن")
                 try:
                     await self.client.disconnect()
                 except Exception:
                     pass
                 self.client = None
+                self.pending_phone = None
+                self.pending_hash = None
         elif state == "verifying":
             code = (row.get("code") or "").strip()
             phone = self.pending_phone or normalize_phone(row.get("phone") or "")
@@ -19041,11 +19112,15 @@ class SelfBot:
             except SessionPasswordNeededError:
                 set_login("needs_password")
                 log("account needs its 2FA password")
-            except (PhoneCodeInvalidError, PhoneCodeExpiredError):
-                set_login("failed", error="کد اشتباهه یا منقضی شده — دوباره بفرست")
+            except (PhoneCodeInvalidError, PhoneCodeExpiredError) as e:
+                # Edit 86: expired != invalid; say which, in
+                # Persian, and never auto-request a new code.
+                set_login("failed", code="", error=login_error_fa(e))
             except Exception as e:
-                log("sign_in failed:", e)
-                set_login("failed", error="ورود نشد — دوباره تلاش کن")
+                log("sign_in failed:", type(e).__name__, e)
+                if is_revoked_session_error(e):
+                    clear_session()
+                set_login("failed", code="", error=login_error_fa(e))
         elif state == "session_requested":
             # Edit 53 — ورود با سشن: validate the pasted Telethon
             # session string by CONNECTING with it. The string is
@@ -19083,7 +19158,9 @@ class SelfBot:
                 log("session login failed:",
                     e.__class__.__name__)
                 set_login("failed",
-                          error="سشن کار نکرد — منقضی یا اشتباهه")
+                          error=("سشن باطل شده — با کد لاگین کن"
+                                 if is_revoked_session_error(e)
+                                 else "سشن کار نکرد — منقضی یا اشتباهه"))
                 try:
                     await self.client.disconnect()
                 except Exception:
@@ -19106,8 +19183,11 @@ class SelfBot:
                 self._login_method = "password"
                 await self.finish_login()
             except Exception as e:
-                log("password sign_in failed:", e)
-                set_login("failed", error="رمز اشتباهه — دوباره تلاش کن")
+                log("password sign_in failed:", type(e).__name__, e)
+                set_login("failed", password="",
+                          error=("رمز اشتباهه — دوباره تلاش کن"
+                                 if not is_revoked_session_error(e)
+                                 else login_error_fa(e)))
 
     async def finish_login(self):
         self.me = await self.client.get_me()
