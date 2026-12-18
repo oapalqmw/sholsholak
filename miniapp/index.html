@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=91", {
+      return fetch("api.php?v=92", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3539,7 +3539,7 @@
     // stay on the active server.
     var splitHead = document.createElement("div");
     splitHead.className = "list-head";
-    splitHead.textContent = "⚖️ تقسیم بار بین دو سرور";
+    splitHead.textContent = "⚖️ تقسیم بار بین دو سرور — غیرفعال (تک‌سرور)"; // Edit 92 single_server92
     box.appendChild(splitHead);
     var splitStatus = document.createElement("div");
     splitStatus.className = "railway-status";
@@ -3556,7 +3556,7 @@
     var splitOnBtn = document.createElement("button");
     splitOnBtn.className = "split-chip";
     splitOnBtn.id = "railwaySplitOn";
-    splitOnBtn.textContent = "تقسیم بار روشن";
+    splitOnBtn.textContent = "تقسیم بار روشن"; splitOnBtn.disabled = true; splitOnBtn.style.opacity = "0.4";
     splitModeRow.appendChild(splitOffBtn);
     splitModeRow.appendChild(splitOnBtn);
     box.appendChild(splitModeRow);
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=91 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=92 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";

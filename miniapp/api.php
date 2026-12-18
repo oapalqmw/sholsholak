@@ -53,7 +53,7 @@ require_once __DIR__ . "/../database.php";
 require_once __DIR__ . "/../security.php";
 require_once __DIR__ . "/../functions.php";
 // Edit 87: state writes/login only on old (proxy from new).
-terorProxyToOld87("/miniapp/api.php");
+// Edit 92: no proxy, single server.
 
 function apiOut($data, $code = 200)
 {
@@ -282,6 +282,10 @@ $reqLang = ($input["lang"] ?? "fa") === "en" ? "en" : "fa";
    partition disjoint — a local DB flag alone could not. No
    Telegram initData here: the caller is our own other server. */
 if ($action === "server_sync") {
+    // Edit 92: sync disabled (single server); never apply/heartbeat.
+    apiOut(["ok" => false, "sync_v" => 92,
+        "error" => "disabled_single_server",
+        "single_server92" => true], 410);
     header("Cache-Control: no-store, no-cache, must-revalidate");
     require_once __DIR__ . "/../railway_migrate.php";
     global $db;
@@ -360,7 +364,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 91, "legacy_route" => true,
+        "ok" => true, "sync_v" => 92, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
@@ -1939,6 +1943,19 @@ switch ($action) {
         // ---- start / retry / switch / rollback / reset / status
         list($state62, $cfg62) = $rwLoad62();
         $hasKey62 = $rwGetKey62() !== "";
+        if (in_array($action, ["railway_split_set",
+                "railway_start", "railway_retry",
+                "railway_switch"], true)) {
+            // Edit 92 FULL ROLLBACK: single old server only.
+            // Split/transfer/switch are disabled server-side,
+            // not just hidden in the UI.
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                "ok" => false,
+                "error_message" => "حالت تک‌سرور فعاله؛ سرور دوم و تقسیم بار غیرفعال شدن و همه‌چیز روی سرور اصلی (قبلی) اجرا می‌شه.",
+                "message" => "حالت تک‌سرور فعاله؛ سرور دوم و تقسیم بار غیرفعال شدن و همه‌چیز روی سرور اصلی (قبلی) اجرا می‌شه.",
+                "single_server92" => true,
+            ]));
+        }
         if ($action === "railway_split_set") {
             // Edit 70 load split (main owner only — the whole
             // railway case is). Only meaningful once a peer
