@@ -2295,6 +2295,7 @@ function rm_split_config($pdo)
     $ratio = max(0, min(100, $ratio));
     return [
         'mode' => $mode,
+        'explicit' => $mode === 'split',
         'ratio_new' => $ratio,
         'epoch' => (int)rm_state_kv_get($pdo, 'split_epoch', '0'),
         'updated_at' => (int)rm_state_kv_get($pdo, 'split_updated_at', '0'),
@@ -2327,6 +2328,34 @@ function rm_split_config_set($pdo, $mode, $ratioNew, $now = null)
  * actually holds a session for, an account that would land on a
  * server without its session stays on the active server instead
  * (reported in 'stranded'). The owner is pinned to $activeId. */
+/* Edit 74: adopt a peer split config when strictly newer
+ * (updated_at, then epoch) so تنظیمات ریلوی works from either
+ * server. Returns true when adopted. */
+function rm_split_config_adopt($pdo, $remote)
+{
+    if (!is_array($remote)) {
+        return false;
+    }
+    $cur = rm_split_config($pdo);
+    $rAt = (int)($remote['updated_at'] ?? 0);
+    $rEpoch = (int)($remote['epoch'] ?? 0);
+    if ($rAt < $cur['updated_at']
+        || ($rAt === $cur['updated_at']
+            && $rEpoch <= $cur['epoch'])) {
+        return false;
+    }
+    $mode = (($remote['mode'] ?? '') === 'split'
+        && !empty($remote['explicit'])) ? 'split' : 'off';
+    rm_state_kv_set($pdo, 'split_mode', $mode);
+    rm_state_kv_set($pdo, 'split_explicit',
+        $mode === 'split' ? '1' : '0');
+    rm_state_kv_set($pdo, 'split_ratio_new',
+        (string)max(0, min(100, (int)($remote['ratio_new'] ?? 50))));
+    rm_state_kv_set($pdo, 'split_epoch', (string)$rEpoch);
+    rm_state_kv_set($pdo, 'split_updated_at', (string)$rAt);
+    return true;
+}
+
 function rm_compute_assignment($uids, $mode, $ratioNew, $activeId,
                                $ownerId = 0, $knownOn = null)
 {

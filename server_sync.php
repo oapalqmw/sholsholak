@@ -119,6 +119,8 @@ try {
     }
     $identity = rm_server_identity($state, $cfg);
     $now = time();
+    // Edit 74: newest split config wins, either direction.
+    try { rm_split_config_adopt($db, $input['split'] ?? null); } catch (Throwable $e) {}
 
     // Record the caller's heartbeat (running/known accounts).
     if ($caller !== $identity['this_server']) {
@@ -311,6 +313,7 @@ try {
         'explicit' => $view['mode'] === 'split',
         'ratio_new' => $view['ratio_new'],
         'epoch' => $view['epoch'],
+        'split_updated_at' => $view['updated_at'] ?? 0,
         'assignment' => $map,
         'stranded' => $stranded,
         'heartbeats' => $view['heartbeats'],
