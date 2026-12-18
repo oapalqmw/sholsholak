@@ -782,11 +782,20 @@ def get_group_and_relays(path=None):
     with db(path or MAIN_DB_PATH) as c:
         g = c.execute("SELECT chat_id FROM scheduler WHERE id = 1").fetchone()
         group = int(g[0]) if g and g[0] else 0
+        # Edit 93: enabled NULL counts (Edit 92 fixed PHP only;
+        # install list still excluded those relays, so other
+        # attackers never connected). Dedupe, skip main bot.
         rows = c.execute(
-            "SELECT bot_id FROM bot_tokens WHERE enabled = 1 "
+            "SELECT bot_id FROM bot_tokens "
+            "WHERE enabled = 1 OR enabled IS NULL "
             "ORDER BY sort_order ASC, id ASC"
         ).fetchall()
-        return group, [int(r[0]) for r in rows if r[0]]
+        seen93, relays93 = set(), []
+        for r in rows:
+            bid93 = int(r[0] or 0)
+            if bid93 and bid93 not in seen93:
+                seen93.add(bid93); relays93.append(bid93)
+        return group, relays93
 
 
 def heartbeat(path=None, connected=None):
@@ -2294,7 +2303,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 92,
+        "action": "server_sync", "v": 2, "sync_v": 93,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -9168,18 +9177,16 @@ class SelfBot:
                 str(get_panel_state(self.owner_id).get(
                     "panel_photo_file_id") or ""))
             if last:
-                task = asyncio.create_task(
-                    self._panel_photo_handoff_slow(username))
-                self._panel_refresh_task = task
-                try:
-                    return await asyncio.wait_for(
-                        asyncio.shield(task), timeout=1.2)  # Edit 90: was 4s — پنل felt dead
-                except asyncio.TimeoutError:
-                    return self._panel_photo_fallback(
-                        last, "fresh handoff over budget")
-                except Exception:
-                    return self._panel_photo_fallback(
-                        last, "fresh handoff failed")
+                # Edit 93: summon cached photo IMMEDIATELY (0 wait);
+                # fresh compose/handoff runs in background for the
+                # next پنل. Waiting up to 1.2s every summon (hash
+                # changes each minute) made panel open late.
+                if getattr(self, "_panel_refresh_task", None) is None \
+                        or self._panel_refresh_task.done():
+                    self._panel_refresh_task = asyncio.create_task(
+                        self._panel_photo_handoff_slow(username))
+                return self._panel_photo_fallback(
+                    last, "cached instant, refresh in background")
         return await self._panel_photo_handoff_slow(username)
 
     async def _panel_photo_handoff_slow(self, username):
@@ -14297,7 +14304,8 @@ class SelfBot:
             names = {
                 int(r[0]): (r[1] or "")
                 for r in c.execute(
-                    "SELECT bot_id, bot_username FROM bot_tokens WHERE enabled = 1"
+                    "SELECT bot_id, bot_username FROM bot_tokens "
+                    "WHERE enabled = 1 OR enabled IS NULL"
                 ).fetchall()
             }
         for bot_id in chosen:
@@ -14428,12 +14436,10 @@ class SelfBot:
                 # BEFORE the tick writes. The tick itself then
                 # writes from local state at the boundary with no
                 # network round-trip in front of it (the lag fix).
-                if delay > 3.0 and self.client and self_is_on() \
-                        and (clock_is_on() or bio_clock_is_on()):
-                    await asyncio.sleep(delay - 2.0)
-                    await self._adopt_manual_profile_edits(
-                        clock_is_on(), bio_clock_is_on())
-                    delay = seconds_until_next_minute(epsilon=0.15)
+                # Edit 93: no pre-boundary get_me/GetFullUser —
+                # two extra profile calls every minute slowed
+                # name+bio clocks (flood pressure). Adoption is
+                # post-flip, throttled in profile_clock_tick.
                 await asyncio.sleep(delay)
                 # Early-wake guard: still in the last half-second of
                 # the minute -> wait out the remainder + epsilon
@@ -14570,7 +14576,12 @@ class SelfBot:
         # rename/bio edit and adopt it as the new base for the
         # next minute (the fetch no longer delays the flip).
         if name_on or bio_on:
-            await self._adopt_manual_profile_edits(name_on, bio_on)
+            # Edit 93: adoption fetch every 10 minutes, not every
+            # tick; manual rename adopted within 10 min.
+            _now93 = time.time()
+            if _now93 - getattr(self, "_clock_adopt93", 0) >= 600:
+                self._clock_adopt93 = _now93
+                await self._adopt_manual_profile_edits(name_on, bio_on)
 
     async def _profile_write(self, kwargs, name_on, bio_on):
         try:
