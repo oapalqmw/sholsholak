@@ -680,9 +680,45 @@ function rm_touch(&$state, $cfg, $step, $event, $detail = null)
     }
 }
 
+/* Edit 69 — restricted Railway workspace (Ali's transfer test:
+ * project/service/volume created, then تنظیم متغیرها failed with
+ * "This workspace is restricted, so API tokens, OAuth apps and
+ * agents can't access it"). This is an ACCOUNT verification
+ * block, not a code/key failure: progress is kept (done steps
+ * stay done), retry resumes from the SAME step, and the switch
+ * never happens until provisioning completes. Explain in
+ * Persian with exact dashboard steps. */
+function rm_is_restricted_workspace($message)
+{
+    return stripos((string)$message, 'workspace is restricted') !== false
+        || stripos((string)$message, 'restricted, so API tokens') !== false;
+}
+function rm_restricted_guidance()
+{
+    return 'اکانت جدید ریلوی محدود (Restricted) شده و ریلوی اجازه '
+        . 'دسترسی با کلید API رو نمیده — برای همین انتقال وسط کار '
+        . 'وایساده. پیشرفتت پاک نشده؛ پروژه/سرویس ساخته‌شده سر جاشه '
+        . 'و سرور فعلی هم دست نخورده.\n'
+        . 'برای رفع محدودیت:\n'
+        . '۱) با مرورگر وارد railway.app شو (همون اکانت جدید).\n'
+        . '۲) اگه بنر تایید ایمیل/احراز هویت دیدی، کاملش کن '
+        . '(ایمیل رو تایید کن).\n'
+        . '۳) از Account Settings بخش Billing یک کارت اضافه کن '
+        . 'یا پلن Hobby رو فعال کن — اکانت‌های تریال تاییدنشده '
+        . 'معمولا همین‌جا محدود میشن.\n'
+        . '۴) اگه باز محدود بود، از داشبورد یک پروژه دستی بساز '
+        . 'تا اکانت فعال بشه، بعد برگرد اینجا.\n'
+        . '۵) بعد از رفع محدودیت، «تلاش دوباره» رو بزن — ادامه '
+        . 'از همون مرحله‌ایه که وایساده، از اول شروع نمیشه.';
+}
+
 function rm_fail(&$state, $cfg, $step, $message, $retryable = true)
 {
     $message = rm_scrub($message, $cfg);
+    if (rm_is_restricted_workspace($message)) {
+        $message = rm_restricted_guidance();
+        $retryable = true; // resume same step after unrestrict
+    }
     $state['status'] = 'failed';
     $state['next_poll_at'] = null;
     $state['steps'][$step] = array_merge(

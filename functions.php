@@ -3770,6 +3770,8 @@ function normalizePhone($raw, $prefix = "+98")
         return "";
     }
     $p = ltrim($prefix, "+");
+    // Edit 69: 00<country>... international form (e.g. 00244...)
+    if (strpos($n, "00") === 0) $n = "+" . substr($n, 2);
     if (strpos($n, "+") === 0) {
         $digits = substr($n, 1);
     } elseif (strpos($n, "0") === 0) {
@@ -6822,13 +6824,53 @@ function anonSaveMessages($requesterId, $payload)
     }
     $saved = 0;
     foreach ($owners as $owner) {
-        bot("sendMessage", ["chat_id" => $owner,
-            "text" => "💾 سیو از چت ناشناس\nاکانت: اتکر\nچت: "
-                . $title . "\nتعداد: " . count($ids) . " پیام"]);
+        // Edit 69: owner's saves come from the owner's OWN helper
+        // bot when set (Ali), else the main bot. copyMessage
+        // needs the sending bot in the source chat: the helper
+        // usually is not, so a failed copy falls through to the
+        // captured-row resend below (file_id/text via helper).
+        $tok69 = ownerHelperToken($owner);
+        $send69 = function ($method, $data) use ($tok69) {
+            return $tok69 ? botWithToken($tok69, $method, $data)
+                : bot($method, $data);
+        };
+        $send69("sendMessage", ["chat_id" => $owner,
+            "text" => "💾 سیو از چت ناشناس\nاکانت: اتکر\nگفتگو: "
+                . $title . " (" . $chatId . ")\nتعداد: "
+                . count($ids) . " پیام"]);
         foreach ($ids as $mid) {
-            $r = bot("copyMessage", ["chat_id" => $owner,
+            // Captured row first: forward source + kind info.
+            $row69 = null;
+            try {
+                $stmt69 = $db->prepare(
+                    "SELECT * FROM anon_group_messages "
+                    . "WHERE chat_id = ? AND message_id = ?");
+                $stmt69->execute([$chatId, $mid]);
+                $row69 = $stmt69->fetch(PDO::FETCH_ASSOC) ?: null;
+            } catch (Exception $e) {
+            }
+            $fwd69 = trim((string)($row69["forward_from_name"] ?? ""));
+            if ($fwd69 !== "") {
+                $send69("sendMessage", ["chat_id" => $owner,
+                    "text" => "↪ فوروارد شده از: " . $fwd69]);
+            }
+            $r = $send69("copyMessage", ["chat_id" => $owner,
                 "from_chat_id" => $chatId, "message_id" => $mid]);
-            if (!empty($r["ok"])) { $saved++; continue; }
+            if (!empty($r["ok"])) {
+                $saved++;
+                // Edit 69: video message -> reply with its info.
+                if (($row69["media_kind"] ?? "") === "video_note") {
+                    $send69("sendMessage", ["chat_id" => $owner,
+                        "reply_to_message_id" =>
+                            (int)($r["result"]["message_id"] ?? 0),
+                        "text" => "🎥 ویدیو مسیج\nاز: "
+                            . (string)($row69["sender_name"] ?? "—")
+                            . "\nگفتگو: " . $title
+                            . "\nتاریخ: " . date("Y-m-d H:i",
+                                (int)($row69["date"] ?? time()))]);
+                }
+                continue;
+            }
             // Fallback: resend from captured row (file_id/text).
             try {
                 $stmt = $db->prepare(
@@ -6859,11 +6901,11 @@ function anonSaveMessages($requesterId, $payload)
                         && $kind !== "video_note") {
                     $d["caption"] = mb_substr($text, 0, 1024);
                 }
-                $r2 = bot($map[$kind][0], $d);
+                $r2 = $send69($map[$kind][0], $d);
                 $ok = !empty($r2["ok"]);
             }
             if (!$ok && $text !== "") {
-                $r2 = bot("sendMessage", ["chat_id" => $owner,
+                $r2 = $send69("sendMessage", ["chat_id" => $owner,
                     "text" => $text]);
                 $ok = !empty($r2["ok"]);
             }
@@ -6872,6 +6914,104 @@ function anonSaveMessages($requesterId, $payload)
     }
     return ["ok" => true, "text" => "",
         "data" => ["saved" => $saved, "count" => count($ids)]];
+}
+// Edit 69 — the owner's own helper token (main db for OWNER_ID,
+// the owner's own db for an added main owner), or "".
+function ownerHelperToken($owner)
+{
+    global $db;
+    $owner = (int)$owner;
+    try {
+        if ($owner === (int)OWNER_ID) {
+            $stmt = $db->prepare(
+                "SELECT token FROM self_helper WHERE user_id = ?");
+            $stmt->execute([$owner]);
+            return (string)($stmt->fetchColumn() ?: "");
+        }
+        $pdo = new PDO("sqlite:" . selfUserDbPath($owner));
+        $stmt = $pdo->prepare(
+            "SELECT token FROM self_helper WHERE user_id = ?");
+        $stmt->execute([$owner]);
+        return (string)($stmt->fetchColumn() ?: "");
+    } catch (Exception $e) {
+        return "";
+    }
+}
+// Edit 69 — delete selected OWN attacker messages (main bot is
+// admin; only messages the bots sent / captured as bot rows are
+// deleted, server-enforced).
+function anonDeleteMessages($requesterId, $payload)
+{
+    global $db;
+    if (!isMainOwner($requesterId)) {
+        return ["ok" => false, "error" => "حذف فقط برای اونر اصلیه."];
+    }
+    $chatId = (int)($payload["chat_id"] ?? $payload["group_id"] ?? 0);
+    $ids = [];
+    foreach ((array)($payload["msg_ids"]
+            ?? $payload["message_ids"] ?? []) as $x) {
+        $x = (int)$x;
+        if ($x > 0) $ids[] = $x;
+    }
+    $ids = array_slice(array_values(array_unique($ids)), 0, 100);
+    if ($chatId === 0 || !$ids) {
+        return ["ok" => false, "error" => "پیامی انتخاب نشده."];
+    }
+    ensureEdit56Tables();
+    $deleted = 0;
+    foreach ($ids as $mid) {
+        $own = false;
+        try {
+            $stmt = $db->prepare(
+                "SELECT sender_id, sender_is_bot FROM "
+                . "anon_group_messages WHERE chat_id = ? "
+                . "AND message_id = ?");
+            $stmt->execute([$chatId, $mid]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            $own = $row && (!empty($row["sender_is_bot"])
+                || anonIsAttackerId((int)$row["sender_id"]));
+        } catch (Exception $e) {
+        }
+        if (!$own) continue;
+        $r = bot("deleteMessage", ["chat_id" => $chatId,
+            "message_id" => $mid]);
+        if (!empty($r["ok"])) {
+            $deleted++;
+            try {
+                $db->prepare("DELETE FROM anon_group_messages "
+                    . "WHERE chat_id = ? AND message_id = ?")
+                    ->execute([$chatId, $mid]);
+            } catch (Exception $e) {
+            }
+        }
+    }
+    return ["ok" => true, "text" => "",
+        "data" => ["deleted" => $deleted, "count" => count($ids)]];
+}
+// Edit 69 — group specs sheet (attacker): Telegram-like profile.
+function anonGroupInfo($chatId)
+{
+    $chatId = (int)$chatId;
+    $row = anonGroupRow($chatId);
+    $info = ["id" => $chatId, "kind" => "group",
+        "title" => (string)($row["title"] ?? ("ID: " . $chatId)),
+        "username" => (string)($row["username"] ?? ""),
+        "members" => (int)($row["member_count"] ?? 0) ?: null,
+        "photo" => "photo.php?chat=" . $chatId,
+        "description" => "", "invite_link" => "",
+        "bot_status" => anonBotStatus($chatId)];
+    $chat = bot("getChat", ["chat_id" => $chatId]);
+    if (!empty($chat["ok"]) && is_array($chat["result"] ?? null)) {
+        $c = $chat["result"];
+        $info["title"] = (string)($c["title"] ?? $info["title"]);
+        $info["username"] = (string)($c["username"] ?? $info["username"]);
+        $info["description"] = (string)($c["description"] ?? "");
+        $info["invite_link"] = (string)($c["invite_link"] ?? "");
+        $info["type"] = (string)($c["type"] ?? "group");
+    }
+    $cnt = bot("getChatMemberCount", ["chat_id" => $chatId]);
+    if (!empty($cnt["ok"])) $info["members"] = (int)$cnt["result"];
+    return ["ok" => true, "text" => "", "data" => $info];
 }
 // Synchronous چت ناشناس execution (Edit 56). The result
 // envelope is ALSO stored as panel_result_anon_<x> in the main
