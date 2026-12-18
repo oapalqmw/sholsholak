@@ -52,6 +52,8 @@ require_once __DIR__ . "/../config.php";
 require_once __DIR__ . "/../database.php";
 require_once __DIR__ . "/../security.php";
 require_once __DIR__ . "/../functions.php";
+// Edit 87: state writes/login only on old (proxy from new).
+terorProxyToOld87("/miniapp/api.php");
 
 function apiOut($data, $code = 200)
 {
@@ -358,7 +360,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 86, "legacy_route" => true,
+        "ok" => true, "sync_v" => 87, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
