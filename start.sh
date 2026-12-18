@@ -17,12 +17,12 @@ php setup_database.php
 # Self attacker in the background: it stays idle until
 # TELETHON_API_ID / TELETHON_API_HASH are set, and restarts itself
 # if it ever crashes (10s between restarts).
-echo "starting selfbot supervisor+self (Edit 89, unbuffered)..." 
+echo "starting selfbot supervisor+self (Edit 90, unbuffered)..." 
 (while true; do python3 -u selfbot/main.py; echo "selfbot exited ($?), restarting in 10s"; sleep 10; done) &
 # Python helper bot (Edit 45): long-polls every set helper token
 # (self_helper rows) and answers the panel inline queries +
 # callbacks — same restart loop as the self-bot, no public port.
-echo "starting helper (Edit 89, unbuffered)..." 
+echo "starting helper (Edit 90, unbuffered)..." 
 (while true; do python3 -u selfbot/helper.py; echo "helper exited ($?), restarting in 10s"; sleep 10; done) &
 # Edit 81 ROOT (miniapp «خطا در اتصال به سرور»): php -S is
 # single-threaded by default; webhook + 30s bundle sync +
