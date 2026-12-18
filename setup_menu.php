@@ -22,7 +22,7 @@ require_once __DIR__ . "/functions.php";
 // otherwise the mini app opens the standby server's stale DB.
 $ownDomain81 = getenv("RAILWAY_PUBLIC_DOMAIN")
     ?: "sholsholak-production.up.railway.app";
-$miniUrl81 = "https://" . $ownDomain81 . "/miniapp/?v=87";
+$miniUrl81 = "https://" . $ownDomain81 . "/miniapp/?v=88";
 $result = bot("setChatMenuButton", [
     "menu_button" => json_encode([
         "type" => "web_app",
