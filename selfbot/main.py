@@ -1167,6 +1167,12 @@ def server_identity(state=None, path=None):
 
 def split_config():
     mode = _main_state_get("split_mode", "off")
+    # Edit 72: split only when Ali EXPLICITLY enabled it via
+    # تنظیمات ریلوی (split_explicit=1, set by railway_split_set).
+    # A split_mode left over from tests/sync must never gate the
+    # owner self — that is what kept پنل dead after Edit 71.
+    if _main_state_get("split_explicit", "0") != "1":
+        mode = "off"
     try:
         ratio = int(_main_state_get("split_ratio_new", "50") or 50)
     except (TypeError, ValueError):
@@ -1244,12 +1250,19 @@ def account_assigned_here(uid, identity=None, path=None):
         return True
     if _main_state_get("split_failover", "0", path) == "1":
         return True
-    if _main_state_get("split_mode", "off", path) != "split":
-        # Edit 71: split OFF = everything on the webhook-active
-        # server. A stale assignment cache (written while the
-        # diverging state copies disagreed) must never override
-        # that — it disconnected the owner on BOTH servers.
-        return identity["is_active_server"]
+    if _main_state_get("split_mode", "off", path) != "split" \
+            or _main_state_get("split_explicit", "0", path) != "1":
+        # Edit 72 ROOT CAUSE (پنل still dead after 71): webhook
+        # sits on the NEW server, but the owner's live session /
+        # mini-app are on the OLD one; pinning the owner to the
+        # webhook-active server disconnected him where his
+        # session actually works, and the new copy never
+        # answered. Split OFF (the default, and any non-explicit
+        # state) = NO gate at all: every account, owner first,
+        # runs here exactly like before Edit 70. Only an
+        # explicitly enabled split partitions accounts, and
+        # even then the owner stays on the active server.
+        return True
     assignment = assignment_cache_load(path)
     if int(uid) not in assignment:
         # Unknown account: only the active server adopts it (it
@@ -1469,6 +1482,9 @@ def refresh_split(running_uids, live_uids, state):
                            "ratio_new": int(data.get("ratio_new") or 50),
                            "epoch": int(data.get("epoch") or 0)}
                     _main_state_set("split_mode", cfg["mode"])
+                    _main_state_set(
+                        "split_explicit",
+                        "1" if data.get("explicit") else "0")
                     _main_state_set("split_ratio_new",
                                     str(cfg["ratio_new"]))
                     _main_state_set("split_epoch", str(cfg["epoch"]))
@@ -8612,6 +8628,8 @@ class SelfBot:
         photo/token state); پینگ does not take this lock and
         answers immediately during a compose."""
         chat_id = int(getattr(event, "chat_id", 0) or 0)
+        log("panel: پنل received (chat=%s uid=%s connected=%s)"
+            % (chat_id, self.owner_id, bool(self.me)))
         prev = self._panel_summon_tasks.get(chat_id)
         if prev is not None and not prev.done():
             async def _chained(prev=prev, event=event):
@@ -8635,8 +8653,11 @@ class SelfBot:
             # (پینگ worked — it takes no lock). On timeout the
             # summon task is cancelled (releasing the lock) and
             # False makes dispatch send the text panel.
-            return await asyncio.wait_for(
+            _ok72 = await asyncio.wait_for(
                 task, timeout=PANEL_SUMMON_TIMEOUT)
+            log("panel: پنل answered ok=%s (chat=%s)"
+                % (_ok72, chat_id))
+            return _ok72
         except asyncio.TimeoutError:
             log("helper summon: پنل timed out after %ss, "
                 "text fallback" % PANEL_SUMMON_TIMEOUT)
@@ -17861,7 +17882,8 @@ class SelfBot:
                         % (len(stopped70), ident70["peer_server"],
                            ident70["this_server"]))
                 active = run_here70
-                if not account_assigned_here(OWNER_ID, ident70) \
+                if split70["mode"] == "split" \
+                        and not account_assigned_here(OWNER_ID, ident70) \
                         and self.me and self.client:
                     log("split: owner self belongs to the active "
                         "server; disconnecting here (supervisor "

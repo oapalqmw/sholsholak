@@ -398,22 +398,16 @@ def _gate_assigned_helpers(out, main_db):
             _STOOD_DOWN70[0] = frozenset()
             return out
         if M._main_state_get("split_mode", "off",
-                             main_db) != "split":
-            # Edit 71: split off — only the webhook-active
-            # instance polls helpers; a stale/empty assignment
-            # cache must not stand the ACTIVE side down (that
-            # left پنل with no helper anywhere).
-            if ident["is_active_server"]:
-                _STOOD_DOWN70[0] = frozenset()
-                return out
-            stood = frozenset(out)
-            if stood != _STOOD_DOWN70[0]:
-                log("split off: helpers poll on %s only; "
-                    "standing down here (%s)"
-                    % (ident["active_server"],
-                       ident["this_server"]))
-                _STOOD_DOWN70[0] = stood
-            return {}
+                             main_db) != "split" \
+                or M._main_state_get("split_explicit", "0",
+                                     main_db) != "1":
+            # Edit 72: split off / not explicit = helpers poll
+            # everywhere, like before Edit 70. Standing the
+            # old server's helpers down while the webhook sat
+            # on the new one left پنل with no helper where the
+            # owner's session actually lives.
+            _STOOD_DOWN70[0] = frozenset()
+            return out
         if not M.assignment_cache_load(main_db):
             # Two-server install but the supervisor has not cached
             # an assignment yet (first seconds after deploy, or it
