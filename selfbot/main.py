@@ -2305,7 +2305,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 94,
+        "action": "server_sync", "v": 2, "sync_v": 95,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8375,7 +8375,77 @@ class _AutoclickerTransport:
         await self.bot.client(LeaveChannelRequest(ent))
 
     async def click(self, msg, button_text):
+        """Edit 95: click on the FRESHEST copy of the message.
+        Uploader bots edit their gate message in place («✅ عضو
+        شدم | فعال سازی»); clicking the stored object raised
+        GetBotCallbackAnswerRequest "message ID is invalid"
+        while Ali's manual tap on the edited message worked.
+        Refetch by id from the same peer first; fall back to
+        the stored object when the refetch finds nothing."""
+        fresh = None
+        try:
+            peer = getattr(msg, "peer_id", None) \
+                or getattr(msg, "input_chat", None) \
+                or getattr(msg, "chat_id", None)
+            msg_id = int(getattr(msg, "id", 0) or 0)
+            if peer is not None and msg_id:
+                fresh = await self.bot.client.get_messages(
+                    peer, ids=msg_id)
+        except Exception as e:
+            log("autoclicker click refetch failed:", e)
+            fresh = None
+        if fresh is not None and getattr(fresh, "buttons", None):
+            msg = fresh
         await msg.click(text=button_text)
+
+    async def view_channel(self, target):
+        """Edit 95: actually view a channel's posts for the
+        «مشاهده کانال» gate: resolve the target (t.me URL /
+        +invite / username / id / entity), fetch recent posts,
+        increment their view counters and read-ack the dialog,
+        so the uploader's view registration lands before
+        «مشاهده کردم» is clicked.  Returns True on success."""
+        from telethon.tl.functions.messages import (
+            GetMessagesViewsRequest)
+        client = self.bot.client
+        ent = target if hasattr(target, "id") else None
+        post_id = 0
+        if ent is None:
+            text = str(target or "").strip()
+            chan = text
+            m = re.search(
+                r"(?:t\.me|telegram\.me)/"
+                r"(\+[A-Za-z0-9_\-]+|[A-Za-z][A-Za-z0-9_]{2,})"
+                r"(?:/(\d+))?", text)
+            if m:
+                chan = m.group(1)
+                post_id = int(m.group(2) or 0)
+            ent = self._joined_entities.get(chan) \
+                or self._joined_entities.get(text)
+            if ent is None and (chan.startswith("+")
+                                or "joinchat/" in text):
+                resolved = await self.resolve_channel(chan)
+                ent = resolved.get("entity")
+            if ent is None:
+                ent = await client.get_entity(
+                    int(chan) if chan.lstrip("-").isdigit()
+                    else chan.lstrip("@"))
+        posts = await client.get_messages(ent, limit=10)
+        ids = [int(getattr(m, "id", 0) or 0)
+               for m in (posts or [])]
+        ids = [i for i in ids if i]
+        if post_id and post_id not in ids:
+            ids.insert(0, post_id)
+        if ids:
+            await client(GetMessagesViewsRequest(
+                peer=ent, id=ids, increment=True))
+        try:
+            await client.send_read_acknowledge(
+                ent, max_id=max(ids) if ids else 0)
+        except Exception:
+            pass
+        log("autoclicker viewed channel posts: %d" % len(ids))
+        return True
 
     async def save_media(self, msg):
         """Autoclicker files go to Saved Messages (its spec).
@@ -8483,6 +8553,19 @@ class _AutoclickerTransport:
             return False
 
     async def view_react(self, msg):
+        # Edit 95: a «مشاهده کانال» URL button on the prompt is
+        # viewed for real (posts + view increment), not just
+        # reacted to.
+        try:
+            import autoclicker54
+            for _label, url in \
+                    autoclicker54.find_view_channel_targets(msg):
+                try:
+                    await self.view_channel(url)
+                except Exception as e:
+                    log("autoclicker view_channel failed:", e)
+        except Exception:
+            pass
         react = getattr(msg, "react", None)
         if react is not None:
             try:

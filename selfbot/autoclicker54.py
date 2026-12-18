@@ -88,6 +88,12 @@ Transport protocol (integrator implements, all async)
         Perform the view/reaction the bot asked for, if the
         integrator can; the engine also waits ``view_wait``
         seconds and then clicks the «انجام شد»-style button.
+    async def view_channel(target) -> None     # optional, Edit 95
+        Actually open/view the channel behind a «مشاهده کانال»
+        URL button (or a joined channel ref): fetch its recent
+        posts and increment their views + read-ack, so the
+        uploader's view registration really lands before the
+        engine clicks «مشاهده کردم».
     async def list_joined_channels() -> list   # optional, Edit 55
         For the 500-channel cap remedy: every channel/group the
         account is in, as dicts {channel (username or id),
@@ -251,6 +257,34 @@ jitter, the selectable base is ignored) and never asks at
 the daily cap — but FloodWait/cooldown are still honoured
 exactly as above, never an immediate retry.  ``join_safe``
 defaults True, so existing callers keep Edit 73/74 pacing.
+Edit 95 («مشاهده کانال» view gate + stale confirm click)
+----------------------------------------------------------
+Ali's screenshots (asiiaa_a111_bot): joined 3/3, then clicking
+«✅ عضو شدم | فعال سازی» failed with GetBotCallbackAnswerRequest
+"message ID is invalid"; after a manual re-click the bot sent
+«لطفا ابتدا پست های کانال زیر را مشاهده کنید سپس 5 ثانیه صبر
+کنید» with URL button «مشاهده کانال» + callback «مشاهده کردم ✅»
+— and the engine waited 90s for a file that never came.  Two
+root causes: (1) «مشاهده کردم» was not a reaction/gate word and
+«مشاهده پست/کانال» was not a view prompt (only بازدید/ری‌اکشن/
+ویو were), so the message fell through to the sole-callback
+confirm branch, which clicked «مشاهده کردم» immediately WITHOUT
+viewing the channel or waiting the demanded 5s, and armed no
+re-click schedule; (2) the stale-click retry EXCLUDED the failed
+message id from the history refetch, but the bot edits that same
+message in place — the fresh copy has the SAME id, so the retry
+clicked the same stale object again until Ali was asked.
+Fix: «مشاهده کردم»-style labels are gate buttons, مشاهده پست/
+کانال is a view prompt everywhere (gate burst, collect, deadline
+history sweep), the engine views the «مشاهده کانال» target's
+posts (transport.view_channel: recent posts + view increment +
+read-ack; joined channels when no button), waits max(view_wait,
+the seconds the bot demanded) — 6s in production — then clicks
+«مشاهده کردم» with the 15/25/40/60s re-click schedule (re-viewing
+before each re-click).  Every callback click now refetches the
+freshest copy of the SAME message id from history before
+clicking, and a stale/invalid error retries same-id-fresh first,
+then another message with the same label, before asking Ali.
 Priority re-check: a new bot message carrying a followable
 nested uploader link is followed (text or media, caption or
 URL button); with no such new link the message itself is the
@@ -321,6 +355,9 @@ __all__ = [
     "find_confirm_button",
     "find_reaction_button",
     "find_gate_button",
+    "is_view_prompt",
+    "find_view_channel_targets",
+    "parse_view_wait_seconds",
     "is_delivery_button",
     "is_direct_download_button",
     "rank_delivery_candidates",
@@ -1019,7 +1056,13 @@ _DELIVERY_GATE_WORDS = (
 )
 _REACTION_WORDS = (
     "ری اکشن زدم", "ری‌اکشن زدم", "بازدید کردم", "ویو زدم",
+    # Edit 95: «مشاهده کردم ✅» (asiiaa_a111_bot) is the same
+    # view-gate confirm as «بازدید کردم» — it was missing, so
+    # the gate was clicked instantly with no viewing/wait.
+    "مشاهده کردم", "مشاهده نمودم", "مشاهده شد", "پست ها را دیدم",
+    "پست‌ها را دیدم", "پست ها رو دیدم", "پست‌ها رو دیدم",
     "انجام شد", "انجام دادم", "دیدم", "done", "viewed", "reacted",
+    "i viewed", "viewed posts",
 ) + _DELIVERY_GATE_WORDS
 _NEVER_CONFIRM = ("لغو", "بازگشت", "cancel", "back", "بستن")
 
@@ -1124,6 +1167,66 @@ def find_reaction_button(msg):
 # Edit 69 name for the same finder (gate = reaction/view/
 # delivery confirm button).
 find_gate_button = find_reaction_button
+
+
+# Edit 95 — «مشاهده کانال» view gate (asiiaa_a111_bot):
+# «لطفا ابتدا پست های کانال زیر را مشاهده کنید سپس 5 ثانیه
+# صبر کنید» + URL «مشاهده کانال» ↗ + callback «مشاهده کردم ✅».
+_VIEW_WORDS = ("مشاهده", "بازدید", "ویو", "view")
+_VIEW_TARGET_WORDS = ("مشاهده", "بازدید", "کانال", "چنل",
+                      "channel", "view")
+
+
+def parse_view_wait_seconds(text):
+    """Seconds a view prompt demands («سپس 5 ثانیه صبر کنید»
+    -> 5, Persian digits too), else 0.  The largest N before
+    «ثانیه» wins; capped at 120 so a stray number in a caption
+    cannot stall the run."""
+    found = [int(n) for n in re.findall(
+        r"(\d+)\s*ثانیه", _norm_digits(text or ""))]
+    return min(120, max(found)) if found else 0
+
+
+def find_view_channel_targets(msg):
+    """[(button_text, url)] of «مشاهده کانال»-style URL buttons
+    on a view prompt: view/channel-labelled URL buttons, plus
+    any t.me channel/invite URL button when the text itself is
+    a view prompt.  Bot links are never view targets."""
+    text = _btn_norm(message_text(msg))
+    prompt = any(w in text for w in _VIEW_WORDS)
+    targets = []
+    seen = set()
+    for label, url, _data in message_buttons(msg):
+        if not url or url in seen:
+            continue
+        bot, _param = parse_bot_link(url)
+        if bot:
+            continue
+        labelled = any(w in _btn_norm(label)
+                       for w in _VIEW_TARGET_WORDS)
+        channelish = bool(_INVITE_RE.search(url)
+                          or _CHANNEL_LINK_RE.search(url))
+        if labelled or (prompt and channelish):
+            seen.add(url)
+            targets.append((label, url))
+    return targets
+
+
+def is_view_prompt(msg):
+    """True for a view/react gate message: «مشاهده پست های
+    کانال…» / «از پست‌ها بازدید کن» text, a «مشاهده کانال» URL
+    button, or a view-confirm callback («مشاهده کردم» /
+    «بازدید کردم» / «ری اکشن زدم») — Edit 95."""
+    if msg is None:
+        return False
+    text = message_text(msg)
+    if any(w in text for w in ("مشاهده", "بازدید", "ری اکشن",
+                                "ری‌اکشن", "ویو")):
+        return True
+    if find_view_channel_targets(msg):
+        return True
+    button = find_reaction_button(msg)
+    return bool(button) and _is_pure_reaction_button(button)
 
 
 # ---------------------------------------------------------------------------
@@ -1593,6 +1696,10 @@ class AutoclickerEngine:
         self._gate_seen_ids = set()
         self._text_delivered = False
         self.gate_click_log = []
+        # Edit 95: view-gate message ids already acted on, so
+        # the deadline history sweep never re-runs the same
+        # «مشاهده کانال» prompt in a loop.
+        self._view_handled_ids = set()
 
     def _gate_offsets(self):
         """Absolute click offsets from the gate button
@@ -1661,6 +1768,10 @@ class AutoclickerEngine:
         self._reaction = (msg, text)
         self._reaction_clicks += 1
         self._awaiting_delivery = True
+        if _msg_id(msg) and is_view_prompt(msg):
+            # Clicked via candidate/confirm path: the deadline
+            # sweep must not re-run this prompt as "missed".
+            self._view_handled_ids.add(_msg_id(msg))
         self._log_gate_click(msg, text, True)
 
     # -- join pacing / ledger (Edit 73) ----------------------------------
@@ -3069,15 +3180,17 @@ class AutoclickerEngine:
 
     async def _fresh_button_msg(self, prefer_text="",
                                 prefer_id=0, exclude_id=0):
-        """Edit 69: refetch history and return the freshest
-        (msg, text) carrying the wanted callback button.
-        Preference: same message id with the same label (fresh
-        copy of the exact button), then newest message with
-        the same label, then newest gate/reaction button.
-        ``exclude_id`` drops a known-stale message (its id is
-        invalid — refetching it again was the Edit 63 bug).
+        """Edit 69/95: refetch history and return the freshest
+        (msg, text) carrying the wanted callback button: the
+        NEWEST message with the same label (history is
+        newest-first).  That covers both bot behaviours — edit
+        in place (fresh copy, same id: asiiaa_a111_bot) and
+        re-send as a new message (new id, old id invalid:
+        Edit 63) — preferring the stored id clicked the dead
+        message again in the re-send case.  ``exclude_id``
+        drops a known-dead message on the last retry.
         (None, None) when history has none — caller falls back
-        to its stored message.  History is newest-first."""
+        to its stored message."""
         exact = []
         gate = []
         for msg in await self._history_msgs():
@@ -3091,12 +3204,57 @@ class AutoclickerEngine:
                     exact.append((msg, text))
                 elif is_gate_button(text):
                     gate.append((msg, text))
-        for msg, text in exact:
-            if prefer_id and _msg_id(msg) == prefer_id:
-                return msg, text
         if exact:
             return exact[0]
         return gate[0] if gate else (None, None)
+
+    @staticmethod
+    def _is_stale_click_error(exc):
+        blob = str(exc)
+        return ("message ID is invalid" in blob
+                or "MESSAGE_ID_INVALID" in blob
+                or "GetBotCallbackAnswerRequest" in blob
+                or "message_id_invalid" in blob.lower())
+
+    async def _click_fresh(self, msg, text, source="fresh"):
+        """Edit 95: click a callback button on the FRESHEST copy
+        of its message.  Before clicking, refetch history and
+        prefer the same message id with the same label (the bot
+        edits its gate message in place — «✅ عضو شدم | فعال
+        سازی» — so the stored object goes stale while the fresh
+        copy keeps the SAME id).  On a stale/invalid error:
+        refetch same-id fresh again (the edit may land a moment
+        later), then another message carrying the same label,
+        and only then raise for the caller to ask Ali.  The old
+        retry excluded the failed id, guaranteeing the same
+        stale object was clicked again.  Returns (msg, text)
+        actually clicked; non-stale errors raise at once."""
+        last_exc = None
+        for attempt in range(3):
+            if attempt == 2:
+                fmsg, ftext = await self._fresh_button_msg(
+                    text, exclude_id=_msg_id(msg))
+            else:
+                fmsg, ftext = await self._fresh_button_msg(
+                    text, _msg_id(msg))
+            if fmsg is not None and _btn_norm(ftext) == \
+                    _btn_norm(text):
+                msg, text = fmsg, ftext
+            try:
+                await self.transport.click(msg, text)
+                return msg, text
+            except _Cancelled:
+                raise
+            except Exception as exc:
+                if not self._is_stale_click_error(exc) \
+                        or attempt == 2:
+                    raise
+                last_exc = exc
+                if is_gate_button(text):
+                    self._log_gate_click(
+                        msg, text, False, exc, "stale")
+                await self._sleep(1.5)
+        raise last_exc  # pragma: no cover - loop always raises
 
     async def _click_confirm(self, msgs, joined=False):
         """Find + click the confirm button; ask on click failure.
@@ -3115,44 +3273,21 @@ class AutoclickerEngine:
         if msg is None:
             return False
         await self._gate_wait_once(msg, text)
-        # Prefer the freshest copy of the SAME button (Edit 69:
-        # a generic fresh confirm could be an older «جوین شدم»
-        # sitting in history next to the new «دریافت فایل»).
-        fmsg, ftext = await self._fresh_button_msg(
-            text, _msg_id(msg))
-        if fmsg is not None and _btn_norm(ftext) == _btn_norm(text):
-            msg, text = fmsg, ftext
         self._confirm = (msg, text)
-        stale_retries = 0
         while True:
             await self._step(3, "running",
                              "در حال کلیک «%s»..." % text,
                              phase="confirming")
             try:
-                await self.transport.click(msg, text)
+                # Edit 95: freshest same-id copy before the
+                # click; stale/invalid retries same-id fresh,
+                # then same-label elsewhere, before asking.
+                msg, text = await self._click_fresh(msg, text)
+                self._confirm = (msg, text)
             except _Cancelled:
                 raise
             except Exception as exc:
                 flood = _flood_seconds(exc)
-                # Edit 63: stale message reference — refetch the
-                # latest bot message and click THAT, up to 3
-                # times, before bothering Ali.
-                if ("message ID is invalid" in str(exc)
-                        or "MESSAGE_ID_INVALID" in str(exc)
-                        or "GetBotCallbackAnswerRequest" in str(exc)) \
-                        and stale_retries < 3:
-                    stale_retries += 1
-                    if is_gate_button(text):
-                        self._log_gate_click(
-                            msg, text, False, exc, "stale")
-                    fmsg, ftext = await self._fresh_button_msg(
-                        text, exclude_id=_msg_id(msg))
-                    if fmsg is not None and fmsg is not msg:
-                        msg, text = fmsg, ftext
-                        self._confirm = (msg, text)
-                        continue
-                    await self._sleep(2)
-                    continue
                 choices = [("retry_click", "دوباره کلیک کن",
                             "success"),
                            ("wait_file", "بدون کلیک صبر کن فایل بیاد",
@@ -3301,37 +3436,22 @@ class AutoclickerEngine:
             # path gets the same 6s gate wait + 15/25/40/60s
             # re-clicks, on a FRESH copy of the message.
             await self._gate_wait_once(cand["msg"], text)
-            fmsg, ftext = await self._fresh_button_msg(
-                text, _msg_id(cand["msg"]))
-            if fmsg is not None and _btn_norm(ftext) == \
-                    _btn_norm(text):
-                cand = dict(cand, msg=fmsg)
             while True:
                 await self._step(3, "running",
                                  "در حال کلیک «%s»..." % text,
                                  phase="confirming")
                 try:
-                    await self.transport.click(cand["msg"], text)
+                    # Edit 95: freshest same-id copy + stale
+                    # retries before asking Ali.
+                    clicked_msg, text = await self._click_fresh(
+                        cand["msg"], text, source="delivery")
+                    cand = dict(cand, msg=clicked_msg)
                 except _Cancelled:
                     raise
                 except Exception as exc:
                     self._log_gate_click(
                         cand["msg"], text, False, exc,
                         "delivery")
-                    # Stale reference: refetch + retry by
-                    # ourselves before bothering Ali.
-                    if "message ID is invalid" in str(exc) \
-                            or "MESSAGE_ID_INVALID" in str(exc) \
-                            or "GetBotCallbackAnswerRequest" \
-                            in str(exc):
-                        fmsg, ftext = \
-                            await self._fresh_button_msg(
-                                text,
-                                exclude_id=_msg_id(cand["msg"]))
-                        if fmsg is not None \
-                                and fmsg is not cand["msg"]:
-                            cand = dict(cand, msg=fmsg)
-                            continue
                     flood = _flood_seconds(exc)
                     choices = [("retry_click", "دوباره کلیک کن",
                                 "success"),
@@ -3397,6 +3517,7 @@ class AutoclickerEngine:
         # bot's ids cannot exclude this bot's messages.
         self._awaiting_delivery = True
         self._gate_seen_ids = set()
+        self._view_handled_ids = set()
         self._text_delivered = False
         label = cand["button_text"] or ("@" + bot)
         await self._step(
@@ -3490,6 +3611,38 @@ class AutoclickerEngine:
             # join target, never a nested delivery bot.
             join_bots = find_join_bot_targets(msgs)
             joined_this_gate = False
+            # Edit 95: «مشاهده پست های کانال…» + «مشاهده کانال» /
+            # «مشاهده کردم» in the opening burst is a VIEW gate,
+            # not a join confirm: join its channel if needed,
+            # actually view the posts, wait, click «مشاهده
+            # کردم».  (With a strong «عضو شدم» also present the
+            # join confirm goes first; the view prompt then
+            # arrives in _collect_file.)  The old code read
+            # «مشاهده کردم» as sole-callback confirm and clicked
+            # it instantly with no viewing.
+            view_msg = next(
+                (m for m in msgs if is_view_prompt(m)
+                 and find_reaction_button(m)), None)
+            if view_msg is not None and strong_msg is None:
+                if channels:
+                    await self._step(
+                        1, "done", "%d چنل: %s" % (
+                            len(channels),
+                            " ".join(channel_display(c)
+                                     for c in channels[:5])),
+                        phase="channels_found")
+                    await self._join_channels(channels)
+                    await self._step(
+                        2, "done",
+                        "%d از %d چنل جوین شد" % (
+                            len([c for c in channels
+                                 if c in self.joined]),
+                            len(channels)))
+                else:
+                    await self._step(1, "skipped", "چنلی نبود")
+                    await self._step(2, "skipped", "لازم نبود")
+                await self._view_react_step(view_msg)
+                return "collect"
             # Edit 73: a stale text link (visited/tried bot)
             # does not block saving a plain-text delivery; a
             # NEW nested link, a URL-button signpost or a
@@ -3648,15 +3801,45 @@ class AutoclickerEngine:
             # Still nothing: loop asks again (never silent).
 
 
+    async def _perform_view(self, msg):
+        """Edit 95: actually view what the bot demanded.  The
+        «مشاهده کانال» URL target(s) first (transport.view_channel
+        opens the channel, increments post views, read-acks);
+        with no button target, the channels joined this run;
+        view_react(msg) always runs too (reaction bots).  Never
+        raises — a failed view still gets the wait + click +
+        scheduled re-clicks, each re-viewing first."""
+        targets = [url for _label, url in
+                   find_view_channel_targets(msg)]
+        if not targets:
+            targets = list(self.channels or self.joined)
+        view_channel = getattr(self.transport, "view_channel",
+                               None)
+        if view_channel is not None:
+            for target in targets:
+                try:
+                    await view_channel(target)
+                except _Cancelled:
+                    raise
+                except Exception:
+                    pass
+        view_react = getattr(self.transport, "view_react", None)
+        if view_react is not None:
+            try:
+                await view_react(msg)
+            except _Cancelled:
+                raise
+            except Exception:
+                pass
+        return targets
+
     async def _click_reaction(self):
-        """Edit 62/69: re-click the gate button NOW
-        («انجام دادم»/«ری اکشن زدم»/«دریافت فایل»/...).
-        Every attempt refetches the FRESHEST copy of the
-        button from history first and is logged — the old
-        code re-clicked the stored (possibly stale) message
-        object and swallowed every error, so retries could
-        fail invisibly while Ali's manual tap worked.
-        Returns True when a click was sent."""
+        """Edit 62/69/95: re-click the gate button NOW
+        («انجام دادم»/«مشاهده کردم»/«دریافت فایل»/...).  A view
+        gate re-views the channel posts first (the bot may not
+        have registered the first view), then clicks the
+        FRESHEST copy of the button (same-id refetch, stale
+        retries — Edit 95).  Returns True when a click sent."""
         msg, text = self._reaction
         if msg is None or not text:
             # Re-find it on any seen message.
@@ -3671,57 +3854,56 @@ class AutoclickerEngine:
                                  "gate button not found",
                                  "retry")
             return False
-        failed_id = 0
-        for attempt in range(2):
-            fmsg, ftext = await self._fresh_button_msg(
-                text, _msg_id(msg), exclude_id=failed_id)
-            source = "stored"
-            if fmsg is not None:
-                msg, text = fmsg, ftext
-                source = "fresh"
-            try:
-                await self.transport.click(msg, text)
-            except _Cancelled:
-                raise
-            except Exception as exc:
-                self._log_gate_click(msg, text, False, exc,
-                                     source)
-                # One immediate refetch+retry on a stale
-                # reference; the scheduled retry after that
-                # refetches again anyway.
-                if attempt == 0 and (
-                        "message ID is invalid" in str(exc)
-                        or "MESSAGE_ID_INVALID" in str(exc)
-                        or "GetBotCallbackAnswerRequest"
-                        in str(exc)):
-                    failed_id = _msg_id(msg)
-                    continue
-                return False
-            self._reaction = (msg, text)
-            self._gate_key = (self.bot.lower(), _msg_id(msg),
-                              _btn_norm(text))
-            self._reaction_clicks += 1
-            self._awaiting_delivery = True
-            self._log_gate_click(msg, text, True, source=source)
-            return True
-        return False
+        if is_view_prompt(msg):
+            await self._perform_view(msg)
+        try:
+            msg, text = await self._click_fresh(
+                msg, text, source="retry")
+        except _Cancelled:
+            raise
+        except Exception as exc:
+            self._log_gate_click(msg, text, False, exc, "retry")
+            return False
+        self._reaction = (msg, text)
+        self._gate_key = (self.bot.lower(), _msg_id(msg),
+                          _btn_norm(text))
+        self._reaction_clicks += 1
+        self._awaiting_delivery = True
+        self._log_gate_click(msg, text, True, source="fresh")
+        return True
 
     async def _view_react_step(self, msg):
-        """Steps 5-6: view/react prompt -> wait -> click done.
-        The confirm may be «ری اکشن زدم» or «دریافت فایل» /
-        «دریافت رسانه» / «گرفتن فایل» (Edit 69)."""
-        gate_started_at = self.clock.now()
+        """Steps 5-6: view/react prompt -> actually view the
+        channel posts -> wait -> click done.  The confirm may
+        be «مشاهده کردم» / «بازدید کردم» / «ری اکشن زدم» or
+        «دریافت فایل» (Edits 69/95).  Wait is max(view_wait,
+        seconds the bot demanded) — production view_wait=6s
+        covers the «5 ثانیه صبر کنید» demand, first click at
+        6s, re-clicks 15/25/40/60s via _note_gate_click."""
+        # Anchor the 6/15/25/40/60 schedule at the gate
+        # button APPEARING (message date), not at this step:
+        # joining its channel first must not push the first
+        # click past 6s (Edit 65 timing).
+        gate_started_at = _msg_ts(msg)
+        now = self.clock.now()
+        if not gate_started_at or gate_started_at > now \
+                or now - gate_started_at > 120:
+            gate_started_at = now
+        if _msg_id(msg):
+            self._view_handled_ids.add(_msg_id(msg))
         await self._step(4, "done", "پیام بازدید / ری اکشن اومد",
                          phase="view_react")
-        view_react = getattr(self.transport, "view_react", None)
-        if view_react is not None:
-            try:
-                await view_react(msg)
-            except Exception:
-                pass
-        await self._step(5, "running",
-                         "صبر %d ثانیه‌ای بازدید..." % int(self.view_wait))
-        await self._sleep(self.view_wait)
+        targets = await self._perform_view(msg)
+        demanded = parse_view_wait_seconds(message_text(msg))
+        wait = max(0.0, gate_started_at + max(
+            self.view_wait, self.gate_wait, float(demanded))
+            - self.clock.now())
+        await self._step(
+            5, "running",
+            "مشاهده کانال انجام شد، صبر %d ثانیه‌ای بازدید..."
+            % int(wait) if targets else
+            "صبر %d ثانیه‌ای بازدید..." % int(wait))
+        await self._sleep(wait)
         while True:
             text = find_reaction_button(msg)
             if text is None:
@@ -3746,7 +3928,8 @@ class AutoclickerEngine:
                 continue
             self._reaction = (msg, text)
             try:
-                await self.transport.click(msg, text)
+                msg, text = await self._click_fresh(
+                    msg, text, source="view_react")
             except _Cancelled:
                 raise
             except Exception as exc:
@@ -3773,7 +3956,7 @@ class AutoclickerEngine:
     # after a gate click (Edit 69 any-message success).
     _NON_DELIVERY_TEXT = (
         "عضو نیست", "عضو نشد", "هنوز عضو", "جوین نشد",
-        "not joined", "بازدید", "ری اکشن", "ری‌اکشن",
+        "not joined", "بازدید", "مشاهده", "ری اکشن", "ری‌اکشن",
         "صبر کنید", "صبر کن", "لطفا صبر", "لطفاً صبر",
         "در حال ارسال", "در حال آماده", "چند لحظه",
         "please wait", "wait a moment",
@@ -3880,6 +4063,27 @@ class AutoclickerEngine:
                             nested)
                         if outcome in ("nested", "restart"):
                             return outcome
+                        deadline = self.clock.now() \
+                            + self.file_timeout
+                        timer_deadline = None
+                        await self._step(
+                            6, "running", "منتظر فایل...",
+                            phase="collecting")
+                        continue
+                if not self._round_saved:
+                    # Edit 95: a «مشاهده کانال» view prompt that
+                    # arrived while clicking (missed live) is
+                    # acted on now — view posts, wait, click
+                    # «مشاهده کردم» — instead of asking «فایل
+                    # نیومد» over a gate never handled.
+                    missed_view = next(
+                        (m for m in history
+                         if _msg_id(m)
+                         not in self._view_handled_ids
+                         and is_view_prompt(m)
+                         and find_reaction_button(m)), None)
+                    if missed_view is not None:
+                        await self._view_react_step(missed_view)
                         deadline = self.clock.now() \
                             + self.file_timeout
                         timer_deadline = None
@@ -4149,10 +4353,11 @@ class AutoclickerEngine:
                         "متن ربات سیو شد، منتظر بقیه‌اش...",
                         phase="collecting")
                 continue
-            # View / react prompt.
-            if find_reaction_button(msg) or any(
-                    word in text for word in
-                    ("بازدید", "ری اکشن", "ری‌اکشن", "ویو")):
+            # View / react prompt (Edit 95: «مشاهده پست های
+            # کانال» + «مشاهده کانال»/«مشاهده کردم» included —
+            # it used to fall through to the sole-callback
+            # confirm and get clicked with no viewing/wait).
+            if is_view_prompt(msg):
                 await self._view_react_step(msg)
                 if self._reaction[0] is not None:
                     next_reaction_click = self.clock.now() \
