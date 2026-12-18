@@ -2357,7 +2357,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=75", { // Edit 70 cache-buster
+    return fetch("api.php?v=76", { // Edit 70 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)

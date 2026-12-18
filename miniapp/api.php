@@ -260,7 +260,11 @@ if ($action === "server_sync") {
     require_once __DIR__ . "/../railway_migrate.php";
     global $db;
     $ts70 = (int)($input["ts"] ?? 0);
-    if (!rm_sync_verify(TOKEN, $ts70, (string)($input["sig"] ?? ""))) {
+    // Edit 76: accept v2 body-bound sig too (new client fallback
+    // was always 401 here, so fallback never worked).
+    $ct70 = (string)($input["bundles_enc"]["ct"] ?? "");
+    if (!rm_sync_verify_v2(TOKEN, $ts70,
+            (string)($input["sig"] ?? ""), $ct70)) {
         apiOut(["ok" => false, "error" => "sync auth failed"], 401);
     }
     try {
@@ -319,7 +323,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true,
+        "ok" => true, "sync_v" => 76, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
