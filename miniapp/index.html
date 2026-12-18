@@ -2357,7 +2357,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=77", { // Edit 70 cache-buster
+    return fetch("api.php?v=78", { // Edit 70 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3685,7 +3685,7 @@
           + "\n" + (ident70.runs_fa || "");
       }
       var split70 = res.split || null;
-      // Edit 77: peer old (sync_v < 77) / heartbeat stale
+      // Edit 77: peer old (sync_v < 78) / heartbeat stale
       // (>5 min) warning with the exact fix. Server computes
       // it (split.peer_health); the client fallback covers a
       // cached older payload shape.
@@ -3696,13 +3696,13 @@
         var page = phb ? (phb.age_sec || 0) : null;
         var psync = phb && phb.sync_v !== null
           && phb.sync_v !== undefined ? phb.sync_v : null;
-        if ((psync !== null && psync < 77)
+        if ((psync !== null && psync < 78)
             || page === null || page > 300) {
           peerWarn77 = "⚠️ " + srvLabel77(ident70.peer_server)
             + " (سرور مقابل) به‌روز/زنده نیست"
-            + (psync !== null && psync < 77
+            + (psync !== null && psync < 78
               ? ": نسخه‌ی همگام‌سازیش قدیمیه (sync_v=" + psync
-                + "، باید 77 باشه)" : "")
+                + "، باید 78 باشه)" : "")
             + (page === null
               ? ": تا حالا هیچ ضربانی ازش ثبت نشده"
               : page > 300
@@ -3716,7 +3716,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=77 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=78 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
