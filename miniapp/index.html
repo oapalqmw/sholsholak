@@ -1263,7 +1263,7 @@
   .anon-bot-label{color:#bae6fd;border-color:rgba(56,189,248,.8);background:rgba(56,189,248,.20)}
   /* Edit 63 — go-to-latest arrow + new-message badge */
   .anon-msgs-wrap{position:relative}
-  .anon-down-btn{position:absolute;bottom:22px;inset-inline-end:14px;z-index:5;
+  .anon-down-btn{position:absolute;bottom:22px;inset-inline-start:14px; /* Edit 91: flipped side */z-index:5;
     width:44px;height:44px;border-radius:50%;border:1.5px solid rgba(168,85,247,.75);
     background:rgba(23,16,48,.92);color:#fff;font-size:20px;font-weight:900;cursor:pointer;
     box-shadow:0 4px 16px rgba(0,0,0,.5),0 0 14px rgba(168,85,247,.45)}
@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=90", {
+      return fetch("api.php?v=91", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=90 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=91 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
