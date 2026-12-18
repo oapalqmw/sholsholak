@@ -59,7 +59,7 @@ register_shutdown_function(function () {
         header('Cache-Control: no-store');
         http_response_code(500);
     }
-    echo json_encode(['ok' => false, 'sync_v' => 79,
+    echo json_encode(['ok' => false, 'sync_v' => 80,
         'error' => 'sync fatal',
         'error_type' => $err ? (int)$err['type'] : 0]);
 });
@@ -79,11 +79,11 @@ function sync_out($data, $code = 200)
 
 if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     // Manual health check: proves new code + route are live.
-    sync_out(['ok' => true, 'sync_v' => 79,
+    sync_out(['ok' => true, 'sync_v' => 80,
               'endpoint' => 'server_sync', 'time' => time()]);
 }
 if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
-    sync_out(['ok' => false, 'sync_v' => 79,
+    sync_out(['ok' => false, 'sync_v' => 80,
               'error' => 'POST only'], 405);
 }
 if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 16 * 1024 * 1024) {
@@ -104,11 +104,11 @@ try {
     require_once __DIR__ . '/railway_migrate.php';
 } catch (Throwable $e) {
     error_log('server_sync include failed: ' . get_class($e));
-    sync_out(['ok' => false, 'sync_v' => 79,
+    sync_out(['ok' => false, 'sync_v' => 80,
               'error' => 'sync include failed'], 500);
 }
 
-// Edit 79: prove arrival + apply outcome in deploy logs
+// Edit 80: prove arrival + apply outcome in deploy logs
 // (POSTs returned 200 with no visible bundle log before).
 error_log('server_sync POST received caller='
     . (string)($input['server_id'] ?? '?')
@@ -127,7 +127,7 @@ if ($auth === false) {
         . (string)($input['token_fp'] ?? '?') . ' mine_fp='
         . substr(hash('sha256', (string)$token), 0, 12));
     sync_out(['ok' => false, 'error' => 'token_mismatch',
-              'sync_v' => 79,
+              'sync_v' => 80,
               'token_fp' => substr(hash('sha256', (string)$token), 0, 12)], 401);
 }
 $caller = ($input['server_id'] ?? '') === 'new' ? 'new'
@@ -385,7 +385,7 @@ try {
         JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     sync_out([
         'ok' => true,
-        'sync_v' => 79,
+        'sync_v' => 80,
         'token_fp' => substr(hash('sha256', (string)$token), 0, 12),
         'auth' => $auth,
         'identity' => $identity,

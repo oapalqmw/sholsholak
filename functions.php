@@ -9213,13 +9213,13 @@ function terorServerIdentity()
         'active_label_fa' => $label($active),
         'is_active_server' => $id === $active,
         'peer_server' => $id === 'new' ? 'old' : 'new',
-        'peer_domain' => $id === 'new' ? $oldDomain : $newDomain,
+        'peer_domain' => ($pd80 = $clean(getenv('TEROR_PEER_DOMAIN') ?: '')) !== '' ? $pd80 : ($id === 'new' ? $oldDomain : $newDomain),
         'old_domain' => $oldDomain,
         'new_domain' => $newDomain,
         // TEROR_SERVER_ID=new alone proves a peer (the original)
         // exists, even if this volume's migration-state copy
         // predates the domain being recorded.
-        'has_peer' => $newDomain !== '' || $id === 'new',
+        'has_peer' => $peerEnvDomain !== '' || $newDomain !== '' || $id === 'new',
         'region' => $region !== '' ? $region : null,
         'runs_fa' => $id === $active
             ? 'وبهوک + مینی‌اپ + اتکر روی این سروره'

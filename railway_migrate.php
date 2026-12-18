@@ -2252,8 +2252,9 @@ function rm_server_identity($state, $cfg = [])
 {
     $cfg = rm_cfg($cfg);
     $state = is_array($state) ? $state : [];
-    $oldDomain = rm_clean_domain($state['old_domain'] ?? '');
-    $newDomain = rm_clean_domain($state['domain'] ?? '');
+    $oldDomain = rm_clean_domain(getenv('TEROR_OLD_DOMAIN') ?: ($state['old_domain'] ?? ''));
+    $newDomain = rm_clean_domain(getenv('TEROR_NEW_DOMAIN') ?: ($state['domain'] ?? ''));
+    $peerEnvDomain = rm_clean_domain(getenv('TEROR_PEER_DOMAIN') ?: ''); // Edit80
     $own = rm_clean_domain($cfg['own_domain']
         ?? (getenv('RAILWAY_PUBLIC_DOMAIN') ?: ''));
     $id = strtolower(trim((string)($cfg['server_id']
@@ -2298,13 +2299,13 @@ function rm_server_identity($state, $cfg = [])
         'is_active_server' => $id === $active,
         'peer_server' => $peer,
         'peer_label_fa' => rm_server_label_fa($peer),
-        'peer_domain' => $peer === 'new' ? $newDomain : $oldDomain,
+        'peer_domain' => $peerEnvDomain !== '' ? $peerEnvDomain : ($peer === 'new' ? $newDomain : $oldDomain),
         'old_domain' => $oldDomain,
         'new_domain' => $newDomain,
         // TEROR_SERVER_ID=new alone proves a peer (the original)
         // exists, even if this volume's state copy predates the
         // domain being recorded (mirror of functions.php).
-        'has_peer' => $newDomain !== '' || $id === 'new',
+        'has_peer' => $peerEnvDomain !== '' || $newDomain !== '' || $id === 'new',
         'region' => $region !== '' ? $region : null,
         // What runs where, in one honest line for the UI/مشخصات.
         'runs_fa' => $id === $active
