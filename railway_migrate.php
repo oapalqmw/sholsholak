@@ -354,11 +354,17 @@ function rm_phase_fa($state)
 {
     switch ($state['status'] ?? 'idle') {
         case 'in_progress': return 'در حال انتقال به سرور جدید';
-        case 'ready_to_switch': return 'سرور جدید آماده‌ست؛ هنوز روی سرور فعلی هستی';
-        case 'switched': return 'انتقال انجام شد؛ روی سرور جدید هستی';
-        case 'rolled_back': return 'روی سرور فعلی هستی (بازگشت انجام شده)';
-        case 'failed': return 'انتقال ناموفق بود؛ هنوز روی سرور فعلی هستی';
-        default: return 'هنوز انتقالی شروع نشده؛ روی سرور فعلی هستی';
+        // Edit 77: canonical labels everywhere — old is always
+        // the original server, new is the new server, and
+        // whichever holds the webhook is marked active. The
+        // old wording meant old in one place and active in
+        // another, which is exactly how switching back to old
+        // still showed users on new.
+        case 'ready_to_switch': return 'سرور جدید آماده‌ست؛ هنوز روی سرور اصلی (قبلی) (فعال ✅) هستی';
+        case 'switched': return 'انتقال انجام شد؛ روی سرور جدید (فعال ✅) هستی';
+        case 'rolled_back': return 'روی سرور اصلی (قبلی) (فعال ✅) هستی (بازگشت انجام شده)';
+        case 'failed': return 'انتقال ناموفق بود؛ هنوز روی سرور اصلی (قبلی) (فعال ✅) هستی';
+        default: return 'هنوز انتقالی شروع نشده؛ روی سرور اصلی (قبلی) (فعال ✅) هستی';
     }
 }
 
@@ -464,7 +470,14 @@ function rm_accounts_view($state, $cfg = [])
         'domain' => $state['domain'] ?? null,
         'service_name' => $cfg['service_name'],
     ], $runningNew ? $localVol : $emptyVol);
-    return ['current' => $current, 'new' => $new];
+    // Edit 77: 'current' is the OLD server's account (legacy key
+    // kept for compat) — label it so the UI never calls it the
+    // current one when the new server is the active one.
+    $current['server_id'] = 'old';
+    $current['server_label_fa'] = rm_server_label_fa('old');
+    $new['server_id'] = 'new';
+    $new['server_label_fa'] = rm_server_label_fa('new');
+    return ['current' => $current, 'old' => $current, 'new' => $new];
 }
 
 /* railway_server_info: written to selfbot_state so مشخصات (and the
@@ -553,6 +566,14 @@ function rm_status_view($state, $cfg = [])
         'phase_fa' => rm_phase_fa($state),
         'message' => rm_phase_fa($state),
         'active' => $state['active'],
+        // Edit 77: canonical active id is 'old'|'new' (same as
+        // identity.active_server); active_target 'current' is a
+        // legacy alias the UI must no longer read as a label.
+        'active_server' => $state['active'] === 'new' ? 'new' : 'old',
+        'active_label_fa' => rm_server_label_fa(
+            $state['active'] === 'new' ? 'new' : 'old'),
+        'old_label_fa' => rm_server_label_fa('old'),
+        'new_label_fa' => rm_server_label_fa('new'),
         'active_target' => $state['active'] === 'new' ? 'new' : 'current',
         'percent' => (int)round(100 * $done / max(1, count(rm_steps()))),
         'steps' => $out,
@@ -714,7 +735,7 @@ function rm_restricted_guidance()
     return 'اکانت جدید ریلوی محدود (Restricted) شده و ریلوی اجازه '
         . 'دسترسی با کلید API رو نمیده — برای همین انتقال وسط کار '
         . 'وایساده. پیشرفتت پاک نشده؛ پروژه/سرویس ساخته‌شده سر جاشه '
-        . 'و سرور فعلی هم دست نخورده.\n'
+        . 'و سرور اصلی (قبلی) هم دست نخورده.\n'
         . 'برای رفع محدودیت:\n'
         . '۱) با مرورگر وارد railway.app شو (همون اکانت جدید).\n'
         . '۲) اگه بنر تایید ایمیل/احراز هویت دیدی، کاملش کن '
@@ -1661,7 +1682,7 @@ function rm_step_health_check($state, $cfg)
             || rm_waiting($state, $cfg, 'health_check', $h['error'],
                           $cfg['health_timeout_sec'])) {
             return rm_fail($state, $cfg, 'health_check',
-                $h['error'] . ' — سرور جدید سالم نشد؛ روی سرور فعلی موندی');
+                $h['error'] . ' — سرور جدید سالم نشد؛ روی سرور اصلی (قبلی) (فعال ✅) موندی');
         }
         return $state;
     }
@@ -1796,7 +1817,7 @@ function rm_start($state, $cfg = [])
     if ($state['status'] === 'switched' && $state['active'] === 'new') {
         $state['last_error'] = ['step' => 'start', 'retryable' => false,
             'at' => rm_now($cfg),
-            'message' => 'الان روی سرور جدید هستی؛ اول برگرد به سرور فعلی'];
+            'message' => 'الان روی سرور جدید (فعال ✅) هستی؛ اول برگرد به سرور اصلی (قبلی)'];
         return $state;
     }
     if (array_key_exists('auto_switch', $cfg) && $cfg['auto_switch'] !== null) {
@@ -1840,7 +1861,7 @@ function rm_reset($state, $cfg = [])
     if (($state['active'] ?? 'old') === 'new') {
         $state['last_error'] = ['step' => 'reset', 'retryable' => false,
             'at' => rm_now($cfg),
-            'message' => 'الان روی سرور جدید هستی؛ اول بازگشت به سرور فعلی رو بزن'];
+            'message' => 'الان روی سرور جدید (فعال ✅) هستی؛ اول بازگشت به سرور اصلی (قبلی) رو بزن'];
         return $state;
     }
     $fresh = rm_new_state($state['old_domain'] ?? ($cfg['old_domain'] ?? ''));
@@ -2045,7 +2066,7 @@ function rm_set_webhook($state, $cfg, $domain, $action)
         if ($beforeUrl !== '' && $beforeUrl !== $url) {
             list($backOk, $backErr) = rm_raw_set_webhook($cfg, $beforeUrl, $allowed);
             $err .= $backOk
-                ? ' — وبهوک به سرور فعلی برگردونده شد'
+                ? ' — وبهوک به سرور اصلی (قبلی) برگردونده شد'
                 : ' — برگردوندن وبهوک هم ناموفق بود: ' . $backErr;
             rm_touch($state, $cfg, $action, 'auto_rollback',
                      $backOk ? $beforeUrl : $backErr);
@@ -2194,10 +2215,34 @@ if (!defined('RM_FAILOVER_AFTER_SEC')) {
 if (!defined('RM_HEARTBEAT_FRESH_SEC')) {
     define('RM_HEARTBEAT_FRESH_SEC', 120);
 }
+// Edit 77: peer is stale for the تنظیمات ریلوی warning after
+// 5 minutes without a heartbeat (supervisor syncs ~30s).
+if (!defined('RM_PEER_STALE_SEC')) {
+    define('RM_PEER_STALE_SEC', 300);
+}
+// Edit 77: sync protocol/display version both servers must run.
+// server_sync.php + miniapp/api.php report it as sync_v; the
+// peer's value is probed/stored so the UI can warn when the
+// other service never redeployed (the «users still on new»
+// confusion after switching back to old).
+if (!defined('RM_SYNC_V')) {
+    define('RM_SYNC_V', 77);
+}
 
+/* Edit 77 — ONE canonical label per server, used by every
+ * surface (identity banner, account cards, split list, phase
+ * text, switch/rollback): old = original, new = new, and the
+ * webhook holder gets the active marker. Never «current»:
+ * that word meant old in one row and active in the next. */
 function rm_server_label_fa($id)
 {
     return $id === 'new' ? 'سرور جدید' : 'سرور اصلی (قبلی)';
+}
+
+function rm_server_label_active_fa($id, $activeId)
+{
+    $label = rm_server_label_fa($id);
+    return $id === $activeId ? $label . ' (فعال ✅)' : $label;
 }
 
 /* Which server is THIS process, which one holds webhook/mini-app,
@@ -2240,10 +2285,16 @@ function rm_server_identity($state, $cfg = [])
     return [
         'this_server' => $id,
         'this_label_fa' => rm_server_label_fa($id),
+        'old_label_fa' => rm_server_label_fa('old'),
+        'new_label_fa' => rm_server_label_fa('new'),
+        'this_label_active_fa' => rm_server_label_active_fa($id, $active),
+        'peer_label_active_fa' => rm_server_label_active_fa($peer, $active),
         'this_domain' => $own !== '' ? $own
             : ($id === 'new' ? $newDomain : $oldDomain),
         'active_server' => $active,
         'active_label_fa' => rm_server_label_fa($active),
+        'active_label_active_fa' => rm_server_label_active_fa(
+            $active, $active),
         'is_active_server' => $id === $active,
         'peer_server' => $peer,
         'peer_label_fa' => rm_server_label_fa($peer),
@@ -2515,6 +2566,128 @@ function rm_sync_verify($botToken, $ts, $sig, $now = null)
         strtolower(trim((string)$sig)));
 }
 
+/* ---- Edit 77: peer health (sync_v + heartbeat staleness) ----
+ * The peer's sync_v reaches this volume three ways, newest
+ * first: its heartbeat (when its supervisor sends sync_v), a
+ * kv record written by server_sync.php/api.php when the peer
+ * syncs in, and a direct GET probe of the peer's
+ * /server_sync.php health route (rm_peer_sync_probe, called
+ * only from the main-owner railway payload, throttled).
+ * Unknown (null) is NOT old: only a known value < RM_SYNC_V
+ * warns about the version; a missing/stale heartbeat warns
+ * on its own. */
+function rm_peer_sync_record($pdo, $serverId, $syncV, $now = null)
+{
+    $sid = $serverId === 'new' ? 'new' : 'old';
+    $now = $now === null ? time() : (int)$now;
+    try {
+        rm_state_kv_set($pdo, 'peer_sync_v_' . $sid, (string)(int)$syncV);
+        rm_state_kv_set($pdo, 'peer_sync_v_at_' . $sid, (string)$now);
+    } catch (Throwable $e) {
+    }
+}
+
+function rm_peer_health($pdo, $identity, $heartbeats, $now = null)
+{
+    $now = $now === null ? time() : (int)$now;
+    $peer = ($identity['peer_server'] ?? 'new') === 'new' ? 'new' : 'old';
+    $peerLabel = rm_server_label_fa($peer);
+    $hb = is_array($heartbeats[$peer] ?? null) ? $heartbeats[$peer] : null;
+    $age = $hb ? max(0, $now - (int)($hb['at'] ?? $now)) : null;
+    $stale = !empty($identity['has_peer'])
+        && ($age === null || $age > RM_PEER_STALE_SEC);
+    $syncV = null;
+    if ($hb && isset($hb['sync_v']) && is_numeric($hb['sync_v'])) {
+        $syncV = (int)$hb['sync_v'];
+    } else {
+        $stored = rm_state_kv_get($pdo, 'peer_sync_v_' . $peer, null);
+        if ($stored !== null && $stored !== '' && is_numeric($stored)) {
+            $syncV = (int)$stored;
+        }
+    }
+    $syncOld = !empty($identity['has_peer'])
+        && $syncV !== null && $syncV < RM_SYNC_V;
+    $warning = null;
+    if (!empty($identity['has_peer']) && ($syncOld || $stale)) {
+        $reasons = [];
+        if ($syncOld) {
+            $reasons[] = 'نسخه‌ی همگام‌سازیش قدیمیه (sync_v='
+                . $syncV . '، باید ' . RM_SYNC_V . ' باشه)';
+        }
+        if ($stale) {
+            $reasons[] = $age === null
+                ? 'تا حالا هیچ ضربانی ازش ثبت نشده'
+                : 'آخرین ضربانش ' . (int)round($age / 60)
+                    . ' دقیقه پیش بوده (بیشتر از ۵ دقیقه)';
+        }
+        // Exact fix, in Persian, naming the peer service: the
+        // usual cause is the new Railway service never
+        // redeploying from the latest GitHub commit.
+        $warning = '⚠️ ' . $peerLabel . ' (سرور مقابل) به‌روز/زنده نیست: '
+            . implode(' و ', $reasons) . '. تا درست نشه، نمایش '
+            . 'واگذاری اکانت‌ها و تقسیم بار ممکنه با واقعیت یکی نباشه.'
+            . "\nدرستش کن: توی داشبورد Railway سرویسِ " . $peerLabel
+            . ' رو باز کن ← Settings ← Source: مطمئن شو Auto Deploy '
+            . 'روشنه و سرویس به آخرین کامیت گیت‌هاب وصله؛ بعد برو '
+            . 'Deployments ← آخرین دیپلوی ← Redeploy رو بزن تا سرویس '
+            . $peerLabel . ' از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه. '
+            . '۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت» رو بزن؛ '
+            . 'ضربان و sync_v=' . RM_SYNC_V . ' باید برگرده.';
+    }
+    return [
+        'peer_server' => $peer,
+        'peer_label_fa' => $peerLabel,
+        'has_peer' => !empty($identity['has_peer']),
+        'sync_v' => $syncV,
+        'sync_v_expected' => RM_SYNC_V,
+        'sync_old' => $syncOld,
+        'heartbeat_age_sec' => $age,
+        'heartbeat_stale' => $stale,
+        'stale_after_sec' => RM_PEER_STALE_SEC,
+        'warning_fa' => $warning,
+    ];
+}
+
+/* Probe the peer's /server_sync.php health route for its
+ * sync_v and store it. Throttled to once a minute per peer so
+ * the status poll never hammers it; a network failure stores
+ * nothing (unknown stays unknown, never a fake «old»). A peer
+ * answering without sync_v IS old code: stored as 0.
+ * $cfg['http'] is injectable for tests. Never throws. */
+function rm_peer_sync_probe($pdo, $identity, $cfg = [], $now = null)
+{
+    $cfg = rm_cfg($cfg);
+    $now = $now === null ? rm_now($cfg) : (int)$now;
+    if (empty($identity['has_peer'])
+        || empty($identity['peer_domain'])) {
+        return null;
+    }
+    $peer = $identity['peer_server'] === 'new' ? 'new' : 'old';
+    $lastAt = (int)rm_state_kv_get($pdo, 'peer_sync_probe_at_' . $peer, '0');
+    $stored = rm_state_kv_get($pdo, 'peer_sync_v_' . $peer, null);
+    if ($stored !== null && $now - $lastAt < 60) {
+        return is_numeric($stored) ? (int)$stored : null;
+    }
+    try {
+        rm_state_kv_set($pdo, 'peer_sync_probe_at_' . $peer, (string)$now);
+        $probeCfg = $cfg;
+        $probeCfg['http_timeout_sec'] = 3;
+        $r = rm_http($probeCfg, 'GET',
+            'https://' . $identity['peer_domain'] . '/server_sync.php',
+            ['User-Agent: teror-server-sync'], null);
+        if (($r['status'] ?? 0) === 0) {
+            return null;
+        }
+        $data = json_decode((string)($r['body'] ?? ''), true);
+        $syncV = (is_array($data) && isset($data['sync_v'])
+            && is_numeric($data['sync_v'])) ? (int)$data['sync_v'] : 0;
+        rm_peer_sync_record($pdo, $peer, $syncV, $now);
+        return $syncV;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
 /* Everything the تنظیمات ریلوی page + مشخصات need about the pair.
  * $accounts: [['user_id'=>, 'first_name'=>, 'username'=>], ...]
  * live subscriber rows (caller reads selfbot_accounts). */
@@ -2548,36 +2721,154 @@ function rm_split_view($pdo, $state, $cfg, $accounts, $ownerId = 0)
                 . (!empty($a['username']) ? ' @' . $a['username'] : '');
         }
     }
+    // Edit 77 — DESIRED vs EFFECTIVE, labelled. $computed is
+    // only the desired partition; showing it as where users
+    // ARE was the bug (switch back to old, list still said
+    // new). Effective truth, strongest first:
+    //   1. fresh heartbeat connected_uids (proved connected)
+    //   2. fresh heartbeat running_uids
+    //   3. handover record (trial = still on source until the
+    //      target proves connected; failback = back on source)
+    //   4. local effective cache (server_assignment, written
+    //      by the supervisor's handover machine) — split mode
+    //      only; with split off a contradicting cache is a
+    //      stale pre-switch leftover, desired (active) wins
+    //   5. desired, marked assumed (no fresh proof either way)
+    // Owner home is old unless connected proof says otherwise
+    // (confirmed failover).
     $computed = rm_compute_assignment($uids, $split['mode'],
         $split['ratio_new'], $identity['active_server'], $ownerId,
         $knownOn ?: null);
-    $counts = ['old' => 0, 'new' => 0];
+    $effectiveCache = rm_assignment_load($pdo)['map'];
+    $handover = json_decode((string)rm_state_kv_get(
+        $pdo, 'split_handover_json', '{}'), true);
+    if (!is_array($handover)) {
+        $handover = [];
+    }
+    $proof = ['connected' => ['old' => [], 'new' => []],
+              'running' => ['old' => [], 'new' => []]];
+    foreach (['old', 'new'] as $sid) {
+        if (!is_array($hb[$sid])
+            || ($hb[$sid]['age_sec'] ?? PHP_INT_MAX)
+                > RM_HEARTBEAT_FRESH_SEC) {
+            continue;   // stale heartbeat proves nothing now
+        }
+        foreach (['connected_uids' => 'connected',
+                  'running_uids' => 'running'] as $key => $kind) {
+            if (isset($hb[$sid][$key]) && is_array($hb[$sid][$key])) {
+                $proof[$kind][$sid] = array_map(
+                    'intval', $hb[$sid][$key]);
+            }
+        }
+    }
+    $counts = ['old' => 0, 'new' => 0, 'unknown' => 0, 'both' => 0];
+    $desiredCounts = ['old' => 0, 'new' => 0];
+    $pendingCount = 0;
     $list = [];
-    foreach ($computed['map'] as $uid => $sid) {
-        $counts[$sid]++;
+    foreach ($computed['map'] as $uid => $desired) {
+        $desiredCounts[$desired]++;
+        $isOwner = $ownerId && $uid === (int)$ownerId;
+        $rec = is_array($handover[$uid] ?? $handover[(string)$uid] ?? null)
+            ? ($handover[$uid] ?? $handover[(string)$uid]) : [];
+        $eff = null;
+        $source = 'assumed';
+        $statusFa = 'بر اساس تنظیم فعلی؛ ضربان تازه‌ای برای اثبات نیست';
+        $both = false;
+        foreach (['connected', 'running'] as $kind) {
+            $on = [];
+            foreach (['old', 'new'] as $sid) {
+                if (in_array($uid, $proof[$kind][$sid], true)) {
+                    $on[] = $sid;
+                }
+            }
+            if (count($on) === 1) {
+                $eff = $on[0];
+                $source = $kind;
+                $statusFa = $kind === 'connected'
+                    ? 'متصل و در حال اجرا ✅'
+                    : 'در حال اجرا (اتصالش هنوز ثابت نشده)';
+                break;
+            }
+            if (count($on) === 2) {
+                $both = true;
+                $source = $kind . '_both';
+                $statusFa = '⚠️ روی هر دو سرور '
+                    . ($kind === 'connected' ? 'متصله' : 'در حال اجراست');
+                break;
+            }
+        }
+        if ($eff === null && !$both) {
+            if ($isOwner) {
+                $eff = 'old';
+                $source = 'owner_home';
+                $statusFa = 'سلف خودت — خونه‌اش سرور اصلی (قبلی)ه';
+            } elseif (($rec['status'] ?? '') === 'trial'
+                && in_array($rec['from'] ?? '', ['old', 'new'], true)) {
+                $eff = $rec['from'];
+                $source = 'handover_trial';
+                $statusFa = 'در حال انتقال به '
+                    . rm_server_label_fa($desired)
+                    . ' — هنوز اونجا متصل نشده';
+            } elseif (($rec['status'] ?? '') === 'failback'
+                && in_array($rec['to'] ?? '', ['old', 'new'], true)) {
+                $eff = $rec['to'];
+                $source = 'handover_failback';
+                $statusFa = 'انتقال ناموفق بود؛ برگشته روی '
+                    . rm_server_label_fa($eff);
+            } elseif ($split['mode'] === 'split'
+                && isset($effectiveCache[$uid])) {
+                $eff = $effectiveCache[$uid];
+                $source = 'effective_cache';
+                $statusFa = 'آخرین واگذاری مؤثر ثبت‌شده';
+            } else {
+                $eff = $desired;
+            }
+        }
+        $pending = $both || ($eff !== null && $eff !== $desired);
+        if ($pending) {
+            $pendingCount++;
+        }
+        if ($both) {
+            $counts['both']++;
+        } elseif ($eff === null) {
+            $counts['unknown']++;
+        } else {
+            $counts[$eff]++;
+        }
         $list[] = [
             'user_id' => $uid,
             'name' => trim($names[$uid] ?? ''),
-            'server_id' => $sid,
-            'server_label_fa' => rm_server_label_fa($sid),
-            'pinned_owner' => $ownerId && $uid === (int)$ownerId,
+            // Compat: server_id is the EFFECTIVE server now.
+            'server_id' => $eff,
+            'server_label_fa' => $eff === null ? 'نامشخص'
+                : rm_server_label_fa($eff),
+            'desired_server_id' => $desired,
+            'desired_label_fa' => rm_server_label_fa($desired),
+            'effective_server_id' => $eff,
+            'effective_label_fa' => $eff === null ? 'نامشخص'
+                : rm_server_label_fa($eff),
+            'effective_source' => $source,
+            'effective_status_fa' => $statusFa,
+            'pending' => $pending,
+            'both' => $both,
+            'pinned_owner' => $isOwner,
             'stranded' => in_array($uid, $computed['stranded'], true),
         ];
     }
+    $peerHealth = rm_peer_health($pdo, $identity, $hb, $now);
     $warnings = [];
     if ($split['mode'] === 'split') {
-        $warnings[] = 'سشن، هلپر و اطلاعات هر اکانت هر ۳۰ ثانیه رمزنگاری‌شده بین دو سرور همگام می‌شه (ادیت ۷۳)؛ اکانتی که می‌ره روی سرور جدید واقعاً اونجا کار می‌کنه. نسبت رو ثابت نگه دار، هی جابه‌جاش نکن.';
-        $warnings[] = 'وبهوک، مینی‌اپ و اتکرها همیشه فقط روی سرور فعالن؛ تقسیم بار فقط سلف‌هاست. سلف خودت همیشه روی سرور اصلی می‌مونه و با تقسیم جابه‌جا نمی‌شه؛ هر اکانتی هم که روی سرور مقصد وصل نشه خودکار برمی‌گرده سرور قبلی.';
+        $warnings[] = 'سشن، هلپر و اطلاعات هر اکانت هر ۳۰ ثانیه رمزنگاری‌شده بین دو سرور همگام می‌شه؛ اکانتی که می‌ره روی سرور جدید واقعاً اونجا کار می‌کنه. نسبت رو ثابت نگه دار، هی جابه‌جاش نکن.';
+        $warnings[] = 'وبهوک، مینی‌اپ و اتکرها همیشه فقط روی سرور فعالن؛ تقسیم بار فقط سلف‌هاست. سلف خودت همیشه روی سرور اصلی (قبلی) می‌مونه و با تقسیم جابه‌جا نمی‌شه؛ هر اکانتی هم که روی سرور مقصد وصل نشه خودکار برمی‌گرده سرور قبلی.';
         if (!empty($computed['stranded'])) {
             $warnings[] = count($computed['stranded'])
                 . ' اکانت هنوز روی سرور مقصد سشن نداره؛ با اولین همگام‌سازی موفق (حدود ۳۰ ثانیه بعد از دیپلوی هر دو سرور) سشنش می‌رسه و اونجا اجرا می‌شه.';
         }
-        $peerHb = $hb[$identity['peer_server']];
-        if ($identity['has_peer'] && !($peerHb['online'] ?? false)) {
-            $warnings[] = 'سرور مقابل الان ضربان نمی‌فرسته (خاموشه یا هنوز آپدیت نشده). اگه بیشتر از '
-                . (int)round(RM_FAILOVER_AFTER_SEC / 60)
-                . ' دقیقه در دسترس نباشه، سرور زنده همه‌ی اکانت‌ها رو خودش اجرا می‌کنه.';
-        }
+    }
+    if ($pendingCount > 0) {
+        $warnings[] = $pendingCount . ' اکانت هنوز به مقصد تنظیم‌شده نرسیده؛ '
+            . 'توی لیست، «الان واقعاً روی» وضعیت واقعی و «مقصد» '
+            . 'تنظیم تقسیم باره — این دو تا رو قاطی نکن.';
     }
     return [
         'identity' => $identity,
@@ -2585,14 +2876,20 @@ function rm_split_view($pdo, $state, $cfg, $accounts, $ownerId = 0)
         'ratio_new' => $split['ratio_new'],
         'epoch' => $split['epoch'],
         'updated_at' => $split['updated_at'],
+        // counts = EFFECTIVE (where accounts really are);
+        // desired_counts = the configured partition.
         'counts' => $counts,
+        'desired_counts' => $desiredCounts,
+        'pending_count' => $pendingCount,
         'total' => count($list),
         'assignment' => $list,
         'stranded' => $computed['stranded'],
         'heartbeats' => $hb,
+        'peer_health' => $peerHealth,
+        'sync_v' => RM_SYNC_V,
         'failover_after_sec' => RM_FAILOVER_AFTER_SEC,
         'warnings_fa' => $warnings,
-        'region_note_fa' => 'اگه پنل روی سرور جدید کنده، اول ریجن رو توی داشبورد ریلوی چک کن: سرور اصلی اروپا (آمستردام) بود؛ ریجن دورتر (مثلاً آمریکا) یعنی پینگ بیشتر تا تلگرام و کندی پنل. ریجن سرویس جدید رو مثل قبلی کن. چند دقیقه‌ی اول بعد از هر دیپلوی هم کش‌ها سردن و پنل کندتره — وارم‌آپ خودکار انجام می‌شه.',
+        'region_note_fa' => 'اگه پنل روی سرور جدید کنده، اول ریجن رو توی داشبورد ریلوی چک کن: سرور اصلی (قبلی) اروپا (آمستردام) بود؛ ریجن دورتر (مثلاً آمریکا) یعنی پینگ بیشتر تا تلگرام و کندی پنل. ریجن سرویس جدید رو مثل قبلی کن. چند دقیقه‌ی اول بعد از هر دیپلوی هم کش‌ها سردن و پنل کندتره — وارم‌آپ خودکار انجام می‌شه.',
     ];
 }
 
@@ -2606,7 +2903,9 @@ function rm_split_refresh_assignment($pdo, $state, $cfg, $accounts,
     $view = rm_split_view($pdo, $state, $cfg, $accounts, $ownerId);
     $map = [];
     foreach ($view['assignment'] as $row) {
-        $map[$row['user_id']] = $row['server_id'];
+        // Edit 77: row server_id is EFFECTIVE (display truth);
+        // the sync map stays the DESIRED partition.
+        $map[$row['user_id']] = $row['desired_server_id'];
     }
     // Edit 75: this map is DESIRED only. Persisting it as the
     // effective assignment was the root cause of all selves

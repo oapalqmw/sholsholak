@@ -1,7 +1,7 @@
 <?php
 /*
 ====================
-TEROR — server_sync v2 endpoint (Edit 76 bulletproof)
+TEROR — server_sync v2 endpoint (Edit 77)
 ====================
 
 Dedicated lightweight peer-sync endpoint: POST /server_sync.php
@@ -59,7 +59,7 @@ register_shutdown_function(function () {
         header('Cache-Control: no-store');
         http_response_code(500);
     }
-    echo json_encode(['ok' => false, 'sync_v' => 76,
+    echo json_encode(['ok' => false, 'sync_v' => 77,
         'error' => 'sync fatal',
         'error_type' => $err ? (int)$err['type'] : 0]);
 });
@@ -73,17 +73,17 @@ function sync_out($data, $code = 200)
     http_response_code($code);
     $json = json_encode($data, JSON_UNESCAPED_UNICODE);
     echo $json === false
-        ? '{"ok":false,"sync_v":76,"error":"encode failed"}' : $json;
+        ? '{"ok":false,"sync_v":77,"error":"encode failed"}' : $json;
     exit;
 }
 
 if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     // Manual health check: proves new code + route are live.
-    sync_out(['ok' => true, 'sync_v' => 76,
+    sync_out(['ok' => true, 'sync_v' => 77,
               'endpoint' => 'server_sync', 'time' => time()]);
 }
 if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
-    sync_out(['ok' => false, 'sync_v' => 76,
+    sync_out(['ok' => false, 'sync_v' => 77,
               'error' => 'POST only'], 405);
 }
 if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 16 * 1024 * 1024) {
@@ -104,7 +104,7 @@ try {
     require_once __DIR__ . '/railway_migrate.php';
 } catch (Throwable $e) {
     error_log('server_sync include failed: ' . get_class($e));
-    sync_out(['ok' => false, 'sync_v' => 76,
+    sync_out(['ok' => false, 'sync_v' => 77,
               'error' => 'sync include failed'], 500);
 }
 
@@ -174,7 +174,15 @@ try {
                     (array)($input['known_uids'] ?? [])),
                 'failover' => !empty($input['failover']),
                 'epoch_seen' => (int)($input['epoch_seen'] ?? 0),
+                // Edit 77: caller's version for the peer-old
+                // warning in تنظیمات ریلوی.
+                'sync_v' => isset($input['sync_v'])
+                    ? (int)$input['sync_v'] : null,
             ], $now);
+            if (isset($input['sync_v'])) {
+                rm_peer_sync_record($db, $caller,
+                    (int)$input['sync_v'], $now);
+            }
         } catch (Throwable $e) {
         }
     }
@@ -361,7 +369,7 @@ try {
         JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     sync_out([
         'ok' => true,
-        'sync_v' => 76,
+        'sync_v' => 77,
         'auth' => $auth,
         'identity' => $identity,
         'mode' => $view['mode'],
