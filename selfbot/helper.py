@@ -937,7 +937,7 @@ def render_page(uid, page, state, extra=None, db_path=None):
     if page == "autoclicker":
         gap74 = M.get_join_gap(path=db_path)
         # Edit 77 — «جوین امن» toggle ABOVE the seconds
-        # selector, per account, default ON.  ON: selectable
+        # selector, per account, default OFF (Edit 78).  ON: selectable
         # 3-20s escalating pacing + daily-cap ask.  OFF:
         # exactly one join every 5s, no escalation, no
         # daily-cap ask (FloodWait still honoured).

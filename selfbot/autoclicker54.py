@@ -1447,7 +1447,7 @@ class AutoclickerEngine:
                  gate_wait=6.0, gate_retry=15.0,
                  rng=None, join_daily_cap=20,
                  join_ledger_load=None, join_ledger_save=None,
-                 join_safe=True,
+                 join_safe=False,
                  join_gap_base=5.0, join_gap_step=7.0,
                  join_gap_max=60.0, join_jitter=5.0,
                  leave_gap_base=12.0, leave_gap_step=5.0,

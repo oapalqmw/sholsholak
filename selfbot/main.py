@@ -822,13 +822,13 @@ def set_join_gap(seconds, path=None):
 
 
 def get_join_safe(path=None):
-    """Edit 77: «جوین امن» per account, default ON.  ON = the
+    """Edit 78: «جوین امن» per account, default OFF (Ali).  ON = the
     selectable 3-20s escalating pacing + daily-cap ask; OFF =
     one join every exactly 5s, no escalation, no daily-cap
     ask (FloodWait is still honoured by the engine).  Stored
     in the account's own db like join_gap_seconds, so each
     self account keeps its own switch."""
-    raw = str(get_state("join_safe", "1", path=path) or "1") \
+    raw = str(get_state("join_safe", "0", path=path) or "0") \
         .strip().lower()
     return raw not in ("0", "false", "off", "no")
 
@@ -1871,12 +1871,31 @@ def sync_apply_bundle(bundle, main_path=None, user_path=None):
     except Exception:
         meta = {}
     if meta.get("fingerprint") == bundle.get("fingerprint"):
+        log("server_sync: skipped bundle uid=%d reason=same" % uid)
         return 0
     local_changed = int(meta.get("changed_at") or 0)
     remote_changed = int(bundle.get("changed_at") or 0)
-    # Local copy with a session and newer content wins; a local
-    # copy WITHOUT the account always accepts (fresh peer).
-    if local_changed and remote_changed <= local_changed:
+    # Edit 78 ROOT: fresh peer has local rows (empty login/state
+    # from setup) but NO session; changed_at/meta made it look
+    # "newer/pre-replication" and every real bundle was skipped
+    # forever (owner session=False, zero selves on new server).
+    # A bundle carrying a session ALWAYS wins over a local copy
+    # without one, regardless of clocks.
+    def _bundle_has_session(b):
+        for tbl in ("self_accounts", "self_login"):
+            for r in ((b.get("user") or {}).get(tbl) or {}).get(
+                    "rows") or []:
+                if str(r.get("session_string") or "").strip():
+                    return True
+        return False
+    _local_has_session = uid in known_session_uids([uid]) \
+        if os.path.exists(user_path) else False
+    if local_changed and remote_changed <= local_changed \
+            and not (_bundle_has_session(bundle)
+                     and not _local_has_session):
+        log("server_sync: skipped bundle uid=%d reason=stale "
+            "local_changed=%d remote_changed=%d"
+            % (uid, local_changed, remote_changed))
         return 0
     applied = 0
     for _p in (main_path, user_path):
@@ -1900,9 +1919,36 @@ def sync_apply_bundle(bundle, main_path=None, user_path=None):
         with db(user_path) as c:
             applied += _sync_apply_tables(
                 c, bundle.get("user"), SYNC_USER_TABLES)
-    if applied:
-        log("server_sync: applied bundle uid=%d rows=%d"
-            % (uid, applied))
+    # Edit 78: supervisor spawns from selfbot_accounts rows; a
+    # bundle with a session but no account row (export race /
+    # schema drift) must still create the row on the peer.
+    if uid != OWNER_ID:
+        try:
+            with db(main_path) as c:
+                c.execute("CREATE TABLE IF NOT EXISTS "
+                          "selfbot_accounts (user_id INTEGER "
+                          "PRIMARY KEY, expires_at INTEGER "
+                          "DEFAULT 0, status TEXT DEFAULT 'active')")
+                cols = [r[1] for r in c.execute(
+                    "PRAGMA table_info(selfbot_accounts)")]
+                if not c.execute("SELECT 1 FROM selfbot_accounts "
+                                 "WHERE user_id=?", (uid,)).fetchone():
+                    use = [x for x in ("user_id", "expires_at",
+                                       "status") if x in cols]
+                    vals = {"user_id": uid, "expires_at": 0,
+                            "status": "active"}
+                    c.execute("INSERT INTO selfbot_accounts (%s) "
+                              "VALUES (%s)" % (",".join(use),
+                              ",".join("?" * len(use))),
+                              [vals[x] for x in use])
+                    applied += 1
+                    log("server_sync: created account row uid=%d"
+                        % uid)
+        except Exception as e:
+            log("server_sync: account row create failed uid=%d %s"
+                % (uid, e.__class__.__name__))
+    log("server_sync: applied bundle uid=%d rows=%d"
+        % (uid, applied))
     return applied
 
 
@@ -2010,7 +2056,8 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 77,
+        "action": "server_sync", "v": 2, "sync_v": 78,
+        "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
         "domain": identity["this_domain"],
@@ -2076,8 +2123,15 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
                     try:
                         remote = json.loads(_sync_decrypt(
                             token, enc).decode("utf-8", "replace"))
-                        for b in remote or []:
-                            sync_apply_bundle(b)
+                        _rows = sum(sync_apply_bundle(b)
+                                    for b in remote or [])
+                        log("server_sync: peer bundles=%d "
+                            "applied_rows=%d peer_applied=%s "
+                            "peer_skipped=%s peer_rejected=%s"
+                            % (len(remote or []), _rows,
+                               data.get("applied"),
+                               data.get("skipped"),
+                               data.get("rejected")))
                     except Exception as e:
                         log("server_sync: bundle apply failed:",
                             e.__class__.__name__)
@@ -2085,6 +2139,26 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync failed: HTTP %s on %s%s error=%s body=%r"
                 % (status, peer_domain, path,
                    (data or {}).get("error"), _safe_prefix(raw)))
+            if status == 401 or (data or {}).get("error") in (
+                    "sync auth failed", "token_mismatch"):
+                # Edit 78: BOT_TOKEN differs between servers (or
+                # clock skew) — fail LOUDLY, record for UI, and
+                # do NOT double-post to legacy api.php (that was
+                # the mystery 401 alongside every sync 200).
+                _mine = hashlib.sha256(
+                    token.encode()).hexdigest()[:12]
+                _peer = str((data or {}).get("token_fp") or "?")
+                log("server_sync: AUTH FAILED — BOT_TOKEN "
+                    "mismatch? mine_fp=%s peer_fp=%s; bundles "
+                    "NOT applied, selves cannot start on peer"
+                    % (_mine, _peer))
+                try:
+                    _main_state_set("sync_auth_error", json.dumps({
+                        "at": int(time.time()), "mine_fp": _mine,
+                        "peer_fp": _peer}))
+                except Exception:
+                    pass
+                return None
             if status in (404, 405, 500, 502, 503):
                 continue
             return None
