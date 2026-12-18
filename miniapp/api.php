@@ -272,6 +272,17 @@ if ($action === "server_sync") {
         $state70 = rm_new_state(getenv("RAILWAY_PUBLIC_DOMAIN") ?: "");
     }
     $cfg70 = ["old_domain" => getenv("RAILWAY_PUBLIC_DOMAIN") ?: ""];
+    // Edit 71: fresh webhook-probe cache wins over diverging
+    // state copies (both-peer bug killed پنل everywhere).
+    try {
+        $wa70 = rm_state_kv_get($db, "webhook_active_server", "");
+        $waAt70 = (int)rm_state_kv_get($db, "webhook_active_at", "0");
+        if (($wa70 === "old" || $wa70 === "new")
+                && time() - $waAt70 < 600) {
+            $cfg70["webhook_active"] = $wa70;
+        }
+    } catch (Throwable $e) {
+    }
     $identity70 = rm_server_identity($state70, $cfg70);
     // Record the caller's heartbeat (running/known accounts).
     $peer70 = (($input["server_id"] ?? "") === "new") ? "new" : "old";
