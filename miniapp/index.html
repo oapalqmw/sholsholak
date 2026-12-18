@@ -1442,6 +1442,13 @@
     background:linear-gradient(135deg,rgba(14,165,233,.45),rgba(37,99,235,.18));
     box-shadow:0 0 16px rgba(56,189,248,.55),inset 0 0 12px rgba(56,189,248,.25)}
   .anon-delpass-btn:disabled{opacity:.55}
+  .anon-delacct-btn{flex:1;cursor:pointer;padding:12px;border-radius:14px;
+    font-family:inherit;font-size:14.5px;font-weight:900;color:#ffe4e6;
+    border:1.5px solid rgba(244,63,94,.95);
+    background:linear-gradient(135deg,rgba(225,29,72,.5),rgba(190,18,60,.2));
+    box-shadow:0 0 16px rgba(244,63,94,.55),inset 0 0 12px rgba(244,63,94,.25)}
+  .anon-delacct-btn:disabled{opacity:.55}
+  .anon-delacct-btn:active{transform:scale(.98)}
   .anon-delpass-btn:active{transform:scale(.98)}
   .anon-contacts-btn:active{transform:scale(.98)}
   .anon-ava-click{cursor:pointer}
@@ -2374,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=89", {
+      return fetch("api.php?v=90", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3745,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=89 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=90 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -4676,6 +4683,76 @@
           inp.focus();
         });
         accessRow.appendChild(delPassBtn);
+        // Edit 90 — دیلیت (neon red) beside حذف گذرواژه:
+        // deletes THIS account, with or without 2FA password.
+        var delAcctBtn = document.createElement("button");
+        delAcctBtn.className = "anon-delacct-btn";
+        delAcctBtn.id = "anonDelAcctBtn";
+        delAcctBtn.textContent = "🗑 دیلیت";
+        delAcctBtn.addEventListener("click", function(){
+          haptic("light");
+          var ov = document.createElement("div");
+          ov.className = "anon-specs-overlay";
+          var sheet = document.createElement("div");
+          sheet.className = "anon-specs-sheet";
+          var h = document.createElement("div");
+          h.className = "anon-access-head";
+          h.textContent = "🗑 دیلیت اکانت";
+          sheet.appendChild(h);
+          var warn = document.createElement("div");
+          warn.textContent = "این اکانت برای همیشه حذف می‌شه و "
+            + "برگشتی نداره. اگه گذرواژه دو مرحله‌ای داره "
+            + "واردش کن، اگه نداره خالی بذار.";
+          sheet.appendChild(warn);
+          var inp = document.createElement("input");
+          inp.className = "anon-access-search";
+          inp.type = "password";
+          inp.placeholder = "گذرواژه دو مرحله‌ای (اگه داره)…";
+          sheet.appendChild(inp);
+          var row = document.createElement("div");
+          row.className = "anon-access-row";
+          var okB = document.createElement("button");
+          okB.className = "anon-delacct-btn";
+          okB.textContent = "دیلیت اکانت";
+          var cancelB = document.createElement("button");
+          cancelB.className = "anon-contacts-btn";
+          cancelB.textContent = "لغو";
+          var step90 = 0;
+          cancelB.addEventListener("click", function(){
+            ov.remove(); });
+          okB.addEventListener("click", function(){
+            if (step90 === 0) {
+              step90 = 1;
+              okB.textContent = "مطمئنم، دیلیت کن";
+              haptic("warning");
+              return;
+            }
+            okB.disabled = true;
+            okB.textContent = "در حال دیلیت…";
+            anonSelfApi("anon_delete_account", account.id,
+              {password: inp.value || "", confirmed: true},
+              function(err, data2){
+                inp.value = "";
+                if (gen !== anonGen) return;
+                if (err) {
+                  okB.disabled = false;
+                  step90 = 0;
+                  okB.textContent = "دیلیت اکانت";
+                  toast("❌ " + err, true); return;
+                }
+                ov.remove();
+                haptic("success");
+                toast("🗑 اکانت دیلیت شد");
+              });
+          });
+          row.appendChild(okB); row.appendChild(cancelB);
+          sheet.appendChild(row);
+          ov.appendChild(sheet);
+          ov.addEventListener("click", function(e){
+            if (e.target === ov) ov.remove(); });
+          document.body.appendChild(ov);
+        });
+        accessRow.appendChild(delAcctBtn);
         access.appendChild(accessRow);
         body.appendChild(access);
         var listHost = document.createElement("div");

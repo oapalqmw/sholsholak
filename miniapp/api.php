@@ -360,7 +360,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 89, "legacy_route" => true,
+        "ok" => true, "sync_v" => 90, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
@@ -1552,6 +1552,7 @@ switch ($action) {
     case "anon_save_self":
     case "anon_contacts":
     case "anon_delete_password":
+    case "anon_delete_account":
     case "anon_delete_self":
     case "anon_profile":
     case "anon_chat_profile":
@@ -1571,7 +1572,8 @@ switch ($action) {
         }
         if (in_array($action,
                 ["anon_save_self", "anon_contacts",
-                 "anon_delete_password"], true)
+                 "anon_delete_password",
+                 "anon_delete_account"], true)
             && !isMainOwner($callerUid)) {
             apiOut(["ok" => false,
                 "error" => "سیو فقط برای اونر اصلیه."], 403);
@@ -1600,6 +1602,24 @@ switch ($action) {
             "user_id" => (int)($input["user_id"] ?? 0),
             "approved" => !empty($input["approved"]),
         ];
+        if ($action === "anon_delete_account") {
+            // Edit 90 — دیلیت: double-confirm in UI, password
+            // OPTIONAL (only if the account has 2FA). Encrypted
+            // before queueing exactly like حذف گذرواژه.
+            if (empty($input["confirmed"])) {
+                apiOut(["ok" => false,
+                    "error" => "حذف اکانت تأیید نشده."], 400);
+            }
+            $payload64["confirmed"] = true;
+            $pw90 = (string)($input["password"] ?? "");
+            if ($pw90 !== "") {
+                $nonce90 = bin2hex(random_bytes(8));
+                $payload64["_nonce"] = $nonce90;
+                $payload64["password_enc"] =
+                    terorEncryptSecret89($pw90, $nonce90);
+                $pw90 = "";
+            }
+        }
         if ($action === "anon_delete_password") {
             // Edit 89: password encrypted before queueing;
             // plaintext never stored/logged.
@@ -1649,7 +1669,7 @@ switch ($action) {
                 "anon_self_history", "anon_self_send",
                 "anon_save", "anon_save_self",
                 "anon_contacts", "anon_delete",
-                "anon_delete_password",
+                "anon_delete_password", "anon_delete_account",
                 "anon_delete_self", "anon_profile",
                 "anon_chat_profile", "anon_join_decide",
                 "anon_join_decide_self"], true)) {
