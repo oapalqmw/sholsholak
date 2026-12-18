@@ -952,6 +952,8 @@
      both variant classes point at it. */
   .ico-anon-a{background-image:url("icons/anon-b.png")}
   .ico-anon-b{background-image:url("icons/anon-b.png")}
+  .ico-railway-a{background-image:url("icons/railway-a.png")}
+  .ico-railway-b{background-image:url("icons/railway-b.png")}
   .stat-chip .menu-ico{width:18px;height:18px}
   /* Edit 21 — refresh button (owners/admins/tokens lists): the
      repeat icon in a small glass circle; it spins (transform-only)
@@ -1514,13 +1516,6 @@
     background:linear-gradient(135deg, rgba(168,85,247,.20), rgba(168,85,247,.06));
     box-shadow:0 0 16px rgba(168,85,247,.30);
   }
-  /* Edit 70 — current-server badge (header) + split controls. */
-  .server-badge{
-    display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;
-    font-size:11.5px;font-weight:900;color:#c4b5fd;
-    border:1.5px solid rgba(168,85,247,.55);
-    background:rgba(168,85,247,.14);white-space:nowrap;
-  }
   .split-row{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
   .split-chip{
     cursor:pointer;padding:9px 14px;border-radius:12px;font-family:inherit;
@@ -1555,7 +1550,6 @@
         <div class="profile-name" id="profileName">...</div>
         <div class="profile-sub" id="profileSub"></div>
         <span class="role-badge" id="roleBadge" style="display:none"></span>
-        <span class="server-badge" id="serverBadge" style="display:none"></span>
       </div>
       <div class="avatar-wrap"><div class="avatar" id="avatar">T</div><span class="online-dot"></span></div>
     </div>
@@ -2273,7 +2267,7 @@
       // تنظیمات پیشرفته): current-server indicator, transfer,
       // switch/rollback and the two-server load split. Main
       // owner only; hidden completely for everyone else.
-      {id:"railway", icon:"🚂", title:"تنظیمات ریلوی", sub:"سرور فعلی، انتقال بین دو سرور و تقسیم بار سلف‌ها — فقط مالک اصلی.", roles:["main_owner"], group:-1, kind:"railway"},
+      {id:"railway", icon:"", title:"تنظیمات ریلوی", sub:"سرور فعلی، انتقال بین دو سرور و تقسیم بار سلف‌ها — فقط مالک اصلی.", roles:["main_owner"], group:-1, kind:"railway"},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
       // Edit 55 — چت ناشناس right UNDER مدیران, with Ali's cutout
       // purple emoji beside the label (ico-anon-b, same size as
@@ -2302,7 +2296,7 @@
     owner: "owners", admin: "admins", token: "tokens", spam: "spam",
     repeat: "repeat", enemy: "enemies", text: "texts", system: "system",
     appearance: "appearance", groups: "groups", selfmaker: "tokens",
-    anonchat: "anon"
+    anonchat: "anon", railway: "railway"
   };
   var GROUP_ICONS = ["owners", "admins", "tokens", "spam", "repeat", "enemies", "texts", "system"];
   function secIconHtml(sec, variant){
@@ -2361,7 +2355,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=71", { // Edit 70 cache-buster
+    return fetch("api.php?v=72", { // Edit 70 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -2565,25 +2559,10 @@
 
   /* ---------- drawer ---------- */
   var drawer = $("drawer"), overlay = $("overlay"), burger = $("hamburger");
-  // Edit 70 — header current-server badge (main owner only;
-  // the server only sends res.server to the main owner).
-  function paintServerBadge(server){
-    var badge = $("serverBadge");
-    if (!badge) return;
-    if (!server || !server.this_label_fa) {
-      badge.style.display = "none";
-      return;
-    }
-    badge.style.display = "inline-block";
-    badge.textContent = "🖥 " + server.this_label_fa
-      + (server.has_peer
-        ? " • فعال: " + (server.active_label_fa || "—") : "");
-    badge.title = server.runs_fa || "";
-  }
   function refreshRole(cb){
     if (!initData) { if (cb) cb(); return; }
     api("me", {}).then(function(res){
-      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; isRootMainOwner = !!res.is_root_main_owner; paintServerBadge(res.server); renderMenu(); renderCommands(); renderRole(); }
+      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; isRootMainOwner = !!res.is_root_main_owner; renderMenu(); renderCommands(); renderRole(); }
       if (cb) cb();
     }).catch(function(){ if (cb) cb(); });
   }
@@ -3637,7 +3616,7 @@
         ? "•••••••• (کلید ذخیره شده)" : "کلید API ریلوی";
       var msg = res.phase_fa || res.message || res.error_message
         || res.error || "—";
-      status.textContent = "🚂 وضعیت ریلوی: " + msg
+      status.textContent = "وضعیت ریلوی: " + msg
         + (res.percent !== null && res.percent !== undefined
           ? " (" + res.percent + "٪)" : "")
         + "\nسرور فعال: " + (res.active_target === "new"
@@ -3665,8 +3644,10 @@
       var ident70 = res.identity
         || (res.split && res.split.identity) || null;
       if (ident70) {
-        paintServerBadge(ident70);
-        identityEl.textContent = "🖥 این صفحه از روی: "
+        identityEl.textContent = "🖥 " + (ident70.this_label_fa || "—")
+          + (ident70.has_peer ? " • فعال: "
+              + (ident70.active_label_fa || "—") : "")
+          + "\n🖥 این صفحه از روی: "
           + (ident70.this_label_fa || "—")
           + (ident70.this_domain ? "\n🌐 " + ident70.this_domain : "")
           + (ident70.region ? "\n📍 ریجن: " + ident70.region : "")
@@ -3744,14 +3725,14 @@
         paintRailway(res);
         if (!quiet && res && res.ok) {
           haptic("success");
-          if (res.message) toast("🚂 " + res.message);
+          if (res.message) toast("" + res.message);
         } else if (!quiet && !(res && res.ok)) {
-          toast("🚂 " + ((res && (res.error_message || res.error))
+          toast("" + ((res && (res.error_message || res.error))
             || "خطا"), true);
         }
       }).catch(function(){
         if (btn) btn.disabled = false;
-        status.textContent = "🚂 وضعیت ریلوی: " + t("err_conn");
+        status.textContent = "وضعیت ریلوی: " + t("err_conn");
         if (lastRes && lastRes.status === "in_progress") {
           pollTimer = setTimeout(function(){
             railwayCall("railway_status", {}, null, true);
@@ -3889,7 +3870,7 @@
     // Edit 70: تنظیمات ریلوی moved to its own page; keep a
     // doorway here so it stays findable from the old spot.
     if (myRole === "main_owner") {
-      var linkBox = manageBox("🚂 تنظیمات ریلوی");
+      var linkBox = manageBox("تنظیمات ریلوی");
       linkBox.id = "railwayLinkBox";
       var linkNote = document.createElement("div");
       linkNote.className = "list-empty";
@@ -9750,7 +9731,7 @@
           selfAllowed = !!res.self_allowed; // Edit 33
           anonAccess = !!res.anon_chat; // Edit 55
           isRootMainOwner = !!res.is_root_main_owner; // Edit 63
-          paintServerBadge(res.server); // Edit 70
+          // Edit 70
           // Edit 48 — no denial screen anymore: a plain user
           // (no subscription) sees the main page with its locked
           // cards, exactly as before Edit 47.

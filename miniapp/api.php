@@ -322,6 +322,7 @@ if ($action === "server_sync") {
         "ok" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
+        "explicit" => $view70["mode"] === "split",
         "ratio_new" => $view70["ratio_new"],
         "epoch" => $view70["epoch"],
         "assignment" => $view70["map"],
