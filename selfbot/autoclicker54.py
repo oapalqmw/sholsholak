@@ -218,7 +218,7 @@ warmed account around 15-30 joins/day and a fresh one at 3-5,
 and retrying before a FloodWait expires makes limits worse.
 Those numbers are heuristics, not official limits, so the
 default is deliberately slow: the gap after a join attempt
-escalates from the user-chosen base (default 10s, 3-20s; +7s each subsequent join, capped
+escalates from the user-chosen base (default 5s since Edit 77, 3-20s; +7s each subsequent join, capped
 at 60s) plus 0-5s jitter, measured from the previous attempt
 (so time spent answering a prompt counts).  Leaves pace too
 (12s, 17s, ... capped at 45s + jitter; bounded cleanup).
@@ -244,6 +244,13 @@ leave gap.  ``rng`` is injectable (callable returning [0,1)
 or an object with ``.random()``) so tests are deterministic.
 The checklist shows the pacing + today's join count, and
 snapshot/result carry ``join_pacing`` + ``pacing_log``.
+Edit 77 («جوین امن» toggle, per account, default ON):
+``join_safe=False`` joins every exactly 5s (measured from
+the previous attempt, across batches; no escalation, no
+jitter, the selectable base is ignored) and never asks at
+the daily cap — but FloodWait/cooldown are still honoured
+exactly as above, never an immediate retry.  ``join_safe``
+defaults True, so existing callers keep Edit 73/74 pacing.
 Priority re-check: a new bot message carrying a followable
 nested uploader link is followed (text or media, caption or
 URL button); with no such new link the message itself is the
@@ -1440,7 +1447,8 @@ class AutoclickerEngine:
                  gate_wait=6.0, gate_retry=15.0,
                  rng=None, join_daily_cap=20,
                  join_ledger_load=None, join_ledger_save=None,
-                 join_gap_base=10.0, join_gap_step=7.0,
+                 join_safe=True,
+                 join_gap_base=5.0, join_gap_step=7.0,
                  join_gap_max=60.0, join_jitter=5.0,
                  leave_gap_base=12.0, leave_gap_step=5.0,
                  leave_gap_max=45.0, leave_jitter=5.0,
@@ -1465,12 +1473,18 @@ class AutoclickerEngine:
             else float(leave_delay)
         self.join_delay_many = None if join_delay_many is None \
             else float(join_delay_many)
-        self._join_pacing = join_delay is None \
-            and join_delay_many is None
-        self._join_fixed_gap = 3.0 if join_delay is None \
+        # Edit 77 — «جوین امن» (default ON).  OFF wins over
+        # every other gap setting: exactly 5s between join
+        # attempts, no escalation/jitter, no daily-cap ask.
+        self.join_safe = bool(join_safe)
+        self._join_pacing = self.join_safe \
+            and join_delay is None and join_delay_many is None
+        self._join_fixed_gap = 5.0 if not self.join_safe \
+            else 3.0 if join_delay is None \
             else float(join_delay)
         self._join_fixed_gap_many = 5.0 \
-            if join_delay_many is None else float(join_delay_many)
+            if not self.join_safe or join_delay_many is None \
+            else float(join_delay_many)
         self._leave_pacing = leave_delay is None
         self._rng = rng if rng is not None else random.random
         # Rolling-24h successful-join cap; None/0 disables.
@@ -1763,9 +1777,14 @@ class AutoclickerEngine:
     def _join_pacing_info(self):
         self._prune_ledger()
         return {
-            "mode": "pacing" if self._join_pacing else "fixed",
+            "mode": "pacing" if self._join_pacing
+            else "unsafe" if not self.join_safe else "fixed",
+            "safe": self.join_safe,
             "today": len(self._ledger["joins"]),
-            "cap": self.join_daily_cap,
+            # Edit 77: no daily cap is enforced/asked when
+            # «جوین امن» is OFF.
+            "cap": self.join_daily_cap if self.join_safe
+            else None,
             "cooldown_until": self._ledger["cooldown_until"],
             "cooldown_reason": self._ledger["cooldown_reason"]
             if self._ledger["cooldown_until"] else "",
@@ -1787,6 +1806,10 @@ class AutoclickerEngine:
                     % (info["today"], cap,
                        int(info["base_gap"]),
                        int(info["max_gap"])))
+        if info["mode"] == "unsafe":
+            return ("جوین امن خاموشه: امروز %d جوین — هر %g "
+                    "ثانیه یه جوین"
+                    % (info["today"], info["fixed_gap"]))
         return ("جوین امروز: %d%s — فاصله‌ی ثابت %g ثانیه"
                 % (info["today"], cap, info["fixed_gap"]))
 
@@ -1818,7 +1841,10 @@ class AutoclickerEngine:
         """Rolling-24h cap: at the cap, ask the owner —
         continue anyway (once per run) or stop.  Stop ends
         the run stopped/clean via _LeaveRequested, exactly
-        like the «لفت دادن» recovery choice."""
+        like the «لفت دادن» recovery choice.  Edit 77: with
+        «جوین امن» OFF there is no daily-cap ask at all."""
+        if not self.join_safe:
+            return
         await self._ensure_ledger()
         cap = self.join_daily_cap
         if not cap or self._join_cap_override:
@@ -1875,6 +1901,16 @@ class AutoclickerEngine:
                 + self.flood_buffer \
                 + self._jitter(self.flood_jitter)
             reason = kind or "peer_flood"
+        if not self.join_safe:
+            # Edit 77: «جوین امن» OFF still honours FloodWait
+            # in full — and a short limit never makes the
+            # retry land sooner than the exact 5s spacing
+            # from the previous join attempt either.
+            last = self._ledger.get("last_attempt_ts")
+            if last:
+                wait_total = max(
+                    wait_total,
+                    last + 5.0 - self.clock.now())
         deadline = self.clock.now() + wait_total
         await self._record_cooldown(deadline, reason)
         if flood and kind == "flood" \
@@ -1917,9 +1953,13 @@ class AutoclickerEngine:
         """Pace the next join attempt.  Returns False when
         this channel must be skipped (owner chose skip over
         waiting out a recorded cooldown).  Pacing mode waits
-        until last_attempt + escalating gap (base 10s default +7s per
+        until last_attempt + escalating gap (base 5s default +7s per
         subsequent join today, cap 60s, + jitter); explicit
-        mode keeps the legacy fixed between-channel sleep."""
+        mode keeps the legacy fixed between-channel sleep.
+        Edit 77 «جوین امن» OFF: exactly 5s from the previous
+        attempt (across batches too), no escalation/jitter —
+        the recorded-cooldown block above still runs first,
+        so a FloodWait is never jumped."""
         await self._ensure_ledger()
         self._prune_ledger()
         cooldown = self._ledger.get("cooldown_until")
@@ -1971,6 +2011,29 @@ class AutoclickerEngine:
                     return False
                 await self._sleep(max(
                     0.0, cooldown - self.clock.now()))
+        if not self.join_safe:
+            # Edit 77 OFF: exactly 5s from the previous
+            # attempt — first channel of a new batch waits
+            # too when the last attempt was <5s ago; time
+            # already spent (prompts, cooldown) counts, and
+            # nothing (escalation/jitter/base) is added.
+            last = self._ledger.get("last_attempt_ts")
+            if last:
+                wait = last + 5.0 - self.clock.now()
+                if wait > 0:
+                    self.pacing_log.append({
+                        "ts": self.clock.now(),
+                        "kind": "join_gap_unsafe",
+                        "seconds": wait, "channel": channel})
+                    await self._step(
+                        2, "running",
+                        "فاصله‌ی جوین: %g ثانیه صبر بعد جوین "
+                        "%s (%s)"
+                        % (wait, channel_display(channel),
+                           self._pacing_note()),
+                        phase="joining")
+                    await self._sleep(wait)
+            return True
         if not self._join_pacing:
             if batch_index:
                 gap = self._join_fixed_gap_many \

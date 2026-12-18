@@ -936,14 +936,29 @@ def render_page(uid, page, state, extra=None, db_path=None):
         return text, kb
     if page == "autoclicker":
         gap74 = M.get_join_gap(path=db_path)
+        # Edit 77 — «جوین امن» toggle ABOVE the seconds
+        # selector, per account, default ON.  ON: selectable
+        # 3-20s escalating pacing + daily-cap ask.  OFF:
+        # exactly one join every 5s, no escalation, no
+        # daily-cap ask (FloodWait still honoured).
+        safe77 = M.get_join_safe(path=db_path)
         text = ("<b>🤖 شناسایی جوین اجباری:</b>\n\n"
                 "<code>شناسایی جوین اجباری</code>\n\n"
                 "روی پیام یا لینک ربات جوین اجباری ریپلای کن و دستور "
                 "رو بزن، یا از اینجا لینکش رو بده.\n\n"
+                "🛡 جوین امن: <b>%s</b>%s\n\n"
                 "⏱ فاصله‌ی جوین شدن چنل‌ها: <b>%d ثانیه</b> "
-                "(از ۳ تا ۲۰ ثانیه، پیش‌فرض ۱۰؛ کمتر = سریع‌تر ولی "
-                "ریسک لیمیت بیشتر)" % gap74)
-        kb = [[btn("شناسایی جوین اجباری", "hac:start", "primary")]]
+                "(از ۳ تا ۲۰ ثانیه، پیش‌فرض ۵؛ کمتر = سریع‌تر ولی "
+                "ریسک لیمیت بیشتر)"
+                % ("روشن ✅" if safe77 else "خاموش ❌",
+                   "" if safe77 else
+                   " — هر ۵ ثانیه دقیقاً یه جوین، بدون سقف روزانه",
+                   gap74))
+        kb = [[btn("شناسایی جوین اجباری", "hac:start", "primary")],
+              [btn("🛡 جوین امن: روشن" if safe77
+                   else "🛡 جوین امن: خاموش",
+                   "hac:safe:0" if safe77 else "hac:safe:1",
+                   "success" if safe77 else "danger")]]
         row = []
         for g in (3, 5, 7, 10, 13, 16, 20):
             row.append(btn(("✅ " if g == gap74 else "")
@@ -2770,6 +2785,13 @@ def handle_callback(uid, token, cb, db_path=None):
                 "<b>🤖 شناسایی جوین اجباری:</b>\n\n"
                 "لینک ربات رو به همین پیام ریپلای کن.",
                 back_keyboard_to("hm:autoclicker"), db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+        if data in ("hac:safe:0", "hac:safe:1"):
+            # Edit 77 — «جوین امن» toggle; target-state (not a
+            # flip) so a duplicate tap never toggles it back.
+            M.set_join_safe(data == "hac:safe:1", path=db_path)
+            return finish_edit(show_page(
+                token, uid, "autoclicker", db_path=db_path,
                 chat_id=chat_id, message_id=msg_id))
         if data.startswith("hac:gap:"):
             raw = data[len("hac:gap:"):]

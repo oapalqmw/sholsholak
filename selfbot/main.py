@@ -220,6 +220,9 @@ from telethon.tl.types import (  # noqa: E402
     InputPrivacyValueDisallowAll,
     InputPrivacyValueDisallowChatParticipants,
     InputPrivacyValueDisallowContacts,
+    InputPeerChannel,
+    InputPeerChat,
+    InputPeerUser,
     InputPrivacyValueDisallowUsers,
     InputUser,
     InputMediaDice,
@@ -287,6 +290,63 @@ HELPER_ACTION_POLL_SECONDS = 0.5
 PANEL_SUMMON_TIMEOUT = 30.0   # whole typed-پنل summon
 PANEL_LOCK_WAIT = 12.0        # waiting for the summon lock
 PANEL_LEG_TIMEOUT = 5.0       # one Telethon leg inside it
+# Edit 77 — پنل still sometimes died silently. Log evidence:
+# «panel failed ConnectionError Cannot send requests while
+# disconnected» and entity resolve «PeerUser not found». The
+# summon never checked is_connected() (the run loop only
+# re-checks every 30s), so a dropped client failed every leg
+# AND the text fallback reply, which rides the same client —
+# silence. And _resolve_chat_entity only tried get_entity for
+# a bare POSITIVE id, returning the raw id on failure (and
+# always for groups/channels), so inline_query/click raised
+# «Could not find the input entity for PeerUser(...)». Now:
+# reconnect the EXISTING client before summoning (same session
+# + entity cache; a fresh client would lose the cache and make
+# PeerUser worse), resolve via get_input_entity -> get_entity
+# -> dialogs search (access_hash-bearing peer or nothing),
+# retry the summon ONCE on a disconnected/entity failure
+# (pre-click failures only — a click timeout is ambiguous and
+# never retried), and the text fallback reconnects + sends via
+# the resolved entity instead of dying with the same error.
+PANEL_RECONNECT_TIMEOUT = 10.0  # client.connect() before summon
+PANEL_DIALOGS_LIMIT = 200       # dialogs searched for the peer
+
+
+def _panel_is_disconnected_error(e):
+    """True for Telethon's disconnected-client failure (the
+    Edit 77 log line), however it surfaces."""
+    if isinstance(e, ConnectionError):
+        return True
+    text = str(e or "").lower()
+    return ("cannot send requests while disconnected" in text
+            or "client is disconnected" in text
+            or type(e).__name__ in (
+                "ConnectionError", "DisconnectedError"))
+
+
+def _panel_is_entity_error(e):
+    """True for Telethon's uncached-peer failure («Could not
+    find the input entity for PeerUser(user_id=...)»)."""
+    text = str(e or "").lower()
+    return ("could not find the input entity" in text
+            or "cannot find any entity" in text
+            or "peeruser" in text or "peerchannel" in text
+            or "peerchat" in text
+            or ("no user has" in text and "as username" in text))
+
+
+def _panel_fail_reason(e):
+    """Classify a summon-leg failure for the retry decision:
+    'disconnected' / 'entity' are retryable (nothing was
+    clicked into the chat yet, or the click request was never
+    sent); everything else is not."""
+    if _panel_is_disconnected_error(e):
+        return "disconnected"
+    if _panel_is_entity_error(e):
+        return "entity"
+    if isinstance(e, (asyncio.TimeoutError, TimeoutError)):
+        return "timeout"
+    return "error"
 PANEL_SPAM_MIN_COUNT = 5  # a panel spam sends 5..1000 messages
 PANEL_SPAM_MAX_COUNT = 1000
 CACHE_MAX_ROWS = 300  # recent cache: at most 500 messages / 7 days
@@ -746,18 +806,37 @@ def set_state(key, value, path=None):
 
 
 def get_join_gap(path=None):
-    """Edit 74: user-chosen forced-join gap 3-20s, default 10."""
+    """Edit 74/77: user-chosen forced-join gap 3-20s, default 5
+    (was 10 until Edit 77; an explicitly saved value is kept)."""
     try:
         return max(3, min(20, int(float(
-            get_state("join_gap_seconds", "10", path=path) or 10))))
+            get_state("join_gap_seconds", "5", path=path) or 5))))
     except (TypeError, ValueError):
-        return 10
+        return 5
 
 
 def set_join_gap(seconds, path=None):
     gap = max(3, min(20, int(seconds)))
     set_state("join_gap_seconds", str(gap), path=path)
     return gap
+
+
+def get_join_safe(path=None):
+    """Edit 77: «جوین امن» per account, default ON.  ON = the
+    selectable 3-20s escalating pacing + daily-cap ask; OFF =
+    one join every exactly 5s, no escalation, no daily-cap
+    ask (FloodWait is still honoured by the engine).  Stored
+    in the account's own db like join_gap_seconds, so each
+    self account keeps its own switch."""
+    raw = str(get_state("join_safe", "1", path=path) or "1") \
+        .strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def set_join_safe(on, path=None):
+    safe = bool(on)
+    set_state("join_safe", "1" if safe else "0", path=path)
+    return safe
 
 
 # Edit 57 — global feature switches (main-owner kill-switches):
@@ -1931,7 +2010,8 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "ts": int(time.time()),
+        "action": "server_sync", "v": 2, "sync_v": 77,
+        "ts": int(time.time()),
         "server_id": identity["this_server"],
         "domain": identity["this_domain"],
         "region": identity["region"],
@@ -8225,6 +8305,14 @@ class SelfBot:
         # stale holder instead of eating every later پنل).
         self._summon_lock_holder = None  # Task or None
         self._summon_lock_since = 0.0
+        # Edit 77 — panel reconnect/retry state: one reconnect
+        # at a time, why the last summon attempt failed (the
+        # retry decision), and whether this attempt is the
+        # retry (it reuses the last panel photo instead of
+        # paying the compose/handoff again).
+        self._panel_reconnect_lock = None  # asyncio.Lock, lazy
+        self._panel_last_fail = ""
+        self._panel_summon_retry = False
         self._last_panel_file_id = ""
         self._ai_assistant = None
         self._ai_msg_ids = set()
@@ -8923,31 +9011,235 @@ class SelfBot:
                 except OSError:
                     pass
 
-    async def _resolve_chat_entity(self, chat_id, hint=None):
+    def _client_connected(self):
+        """True when the Telethon client can actually send.
+        A client with no is_connected probe (legacy fakes) is
+        assumed connected — its legs will tell. No client, or a
+        probe that raises, is disconnected."""
+        client = self.client
+        if client is None:
+            return False
+        probe = getattr(client, "is_connected", None)
+        if not callable(probe):
+            return True
+        try:
+            return bool(probe())
+        except Exception:
+            return False
+
+    async def _ensure_panel_connected(self):
+        """Edit 77 — reconnect BEFORE summoning when the client
+        dropped. The run loop only re-checks every 30s, and a
+        پنل typed in that window failed every leg plus the text
+        fallback («Cannot send requests while disconnected» —
+        silence). Reconnects the EXISTING client object:
+        client.connect() is idempotent and keeps the session,
+        handlers and entity cache (a fresh connect_with_session
+        client would lose the cache and make PeerUser-not-found
+        worse, and must never race the lease/run loop). No
+        client at all is the run loop's job (lease/backoff) —
+        logged, False, never a second session from here.
+        Bounded; never raises (cancellation aside)."""
+        if self._client_connected():
+            return True
+        client = self.client
+        if client is None:
+            log("panel: no client to reconnect "
+                "(run loop reconnect pending)")
+            return False
+        if getattr(self, "_panel_reconnect_lock", None) is None:
+            self._panel_reconnect_lock = asyncio.Lock()
+        lock = self._panel_reconnect_lock
+        try:
+            await asyncio.wait_for(
+                lock.acquire(), timeout=PANEL_RECONNECT_TIMEOUT)
+        except asyncio.TimeoutError:
+            return self._client_connected()
+        try:
+            if self._client_connected():
+                return True
+            connect = getattr(client, "connect", None)
+            if not callable(connect):
+                return False
+            log("panel: client disconnected — reconnecting "
+                "before summon")
+            try:
+                await asyncio.wait_for(
+                    connect(), timeout=PANEL_RECONNECT_TIMEOUT)
+            except Exception as e:
+                log("panel: reconnect failed:", e)
+                return False
+            if not self._client_connected():
+                log("panel: reconnect did not restore connection")
+                return False
+            # Prove the session answers (connect alone can
+            # succeed into a dead auth); refresh `me` too.
+            get_me = getattr(client, "get_me", None)
+            if callable(get_me):
+                try:
+                    me = await asyncio.wait_for(
+                        get_me(), timeout=PANEL_LEG_TIMEOUT)
+                except Exception as e:
+                    log("panel: get_me after reconnect failed:", e)
+                    return not _panel_is_disconnected_error(e)
+                if me is None:
+                    log("panel: reconnected but not authorized")
+                    return False
+                self.me = me
+            log("panel: reconnected")
+            return True
+        finally:
+            if lock.locked():
+                lock.release()
+
+    def _usable_panel_entity(self, cand, chat_id=None):
+        """`cand` as a peer Telethon can actually send to, or
+        None. Usable = an access_hash-bearing InputPeerUser /
+        InputPeerChannel, an InputPeerChat/InputPeerSelf (no
+        hash needed), a User/Channel entity WITH its hash, or a
+        basic-group Chat. A bare id, a PeerUser/PeerChannel and
+        a hash-less InputPeer/entity are exactly the Edit 77
+        «PeerUser not found» shape — NOT usable, resolve on.
+        An id+access_hash carrier is normalized to its
+        InputPeer form."""
+        if cand is None or isinstance(cand, bool):
+            return None
+        if isinstance(cand, str):
+            return cand or None
+        if isinstance(cand, int):
+            return None
+        name = type(cand).__name__
+        if name in ("InputPeerSelf", "InputPeerChat"):
+            return cand
+        if name == "PeerChat":
+            try:
+                return InputPeerChat(int(cand.chat_id))
+            except Exception:
+                return cand
+        if name.endswith("Empty"):
+            return None
+        ah = getattr(cand, "access_hash", None)
+        if ah:
+            uid = getattr(cand, "user_id", None)
+            chid = getattr(cand, "channel_id", None)
+            try:
+                if name == "InputPeerUser":
+                    return cand
+                if name == "InputPeerChannel":
+                    return cand
+                if uid:
+                    return InputPeerUser(int(uid), int(ah))
+                if chid:
+                    return InputPeerChannel(int(chid), int(ah))
+            except Exception:
+                return None
+            if getattr(cand, "id", None):
+                return cand  # User/Channel entity with its hash
+            return None
+        if name == "Chat" and getattr(cand, "id", None):
+            return cand  # basic group: no access_hash exists
+        return None
+
+    async def _resolve_entity_in_dialogs(self, cid):
+        """Edit 77 — last resolve leg: search the dialog list
+        for chat_id. A dialog carries the entity WITH its
+        access_hash (and iterating populates Telethon's entity
+        cache, so the retry's get_input_entity hits too).
+        Bounded; None when not found / unavailable."""
+        iter_dialogs = getattr(self.client, "iter_dialogs", None)
+        if not callable(iter_dialogs):
+            return None
+
+        async def _search():
+            result = iter_dialogs(limit=PANEL_DIALOGS_LIMIT)
+            if not hasattr(result, "__aiter__"):
+                result = await result
+            async for dialog in result:
+                try:
+                    if int(getattr(dialog, "id", 0) or 0) != cid:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                for cand in (getattr(dialog, "input_entity", None),
+                             getattr(dialog, "entity", None)):
+                    usable = self._usable_panel_entity(cand, cid)
+                    if usable is not None:
+                        return usable
+                return (getattr(dialog, "entity", None)
+                        or getattr(dialog, "input_entity", None))
+            return None
+
+        try:
+            return await asyncio.wait_for(
+                _search(), timeout=PANEL_LEG_TIMEOUT)
+        except Exception as e:
+            log("panel: dialogs entity search failed:", e)
+            if _panel_is_disconnected_error(e):
+                self._panel_last_fail = "disconnected"
+            return None
+
+    async def _resolve_chat_entity(self, chat_id, hint=None,
+                                   deep=False):
         """The entity to click/delete in chat_id. Edit 48 — a bare
         positive id (a NEW private chat) does not resolve in
         Telethon until the peer is cached, so the first پنل in a
         new PV failed the click and fell back to the text panel;
-        the second worked. Prefer the event's own input peer, else
-        resolve through the server, else the raw id."""
-        if hint is not None:
-            return hint
+        the second worked. Edit 77 — the hint is only trusted
+        when it carries an access_hash (a PeerUser/hash-less
+        peer is the «PeerUser not found» failure itself), then
+        get_input_entity (cache/session, hash-bearing) ->
+        get_entity (by id, ALL chat kinds — groups/channels
+        used to skip resolving entirely) ->, when deep (the
+        پنل summon), a dialogs search. Every leg bounded
+        (Edit 70). The raw id / original hint remains the last
+        resort, exactly as before, so no caller regresses."""
+        usable = self._usable_panel_entity(hint, chat_id)
+        if usable is not None:
+            return usable
         try:
             cid = int(chat_id)
         except (TypeError, ValueError):
-            return chat_id
+            return hint if hint is not None else chat_id
         if cid == self.owner_id:
             return "me"
-        if cid > 0 and self.client is not None:
+        if not cid or self.client is None:
+            if deep and self.client is None:
+                self._panel_last_fail = "disconnected"
+            return hint if hint is not None else cid
+        if deep and not self._client_connected():
+            await self._ensure_panel_connected()
+            if not self._client_connected():
+                self._panel_last_fail = "disconnected"
+                return hint if hint is not None else cid
+        for label in ("get_input_entity", "get_entity"):
+            fn = getattr(self.client, label, None)
+            if not callable(fn):
+                continue
             try:
-                # Edit 70: bounded — an unbounded get_entity
-                # inside the summon lock ate every later پنل.
-                return await asyncio.wait_for(
-                    self.client.get_entity(cid),
-                    timeout=PANEL_LEG_TIMEOUT)
+                got = await asyncio.wait_for(
+                    fn(cid), timeout=PANEL_LEG_TIMEOUT)
             except Exception as e:
-                log("panel: chat entity resolve failed:", e)
-        return cid
+                log("panel: chat entity %s failed for %s:"
+                    % (label, cid), e)
+                if _panel_is_disconnected_error(e):
+                    if deep:
+                        self._panel_last_fail = "disconnected"
+                    break  # dialogs would fail the same way
+                continue
+            usable = self._usable_panel_entity(got, cid)
+            if usable is not None:
+                return usable
+            # A hash-less entity does not beat the raw id (it
+            # is the PeerUser failure shape) — keep resolving.
+        if deep and self._panel_last_fail != "disconnected":
+            found = await self._resolve_entity_in_dialogs(cid)
+            if found is not None:
+                return found
+            if not self._panel_last_fail:
+                self._panel_last_fail = "entity"
+                log("panel: chat entity unresolved for %s "
+                    "(get_input_entity/get_entity/dialogs)" % cid)
+        return hint if hint is not None else cid
 
     def _new_panel_token(self):
         """A per-panel-instance token embedded in the swap/close
@@ -9018,8 +9310,20 @@ class SelfBot:
         username = (helper or {}).get("username") or ""
         token = self._new_panel_token()
         if not username:
+            self._panel_last_fail = "no_helper"
             return False, token
-        entity = await self._resolve_chat_entity(chat_id, hint)
+        if self.client is None:
+            self._panel_last_fail = "disconnected"
+            log("helper summon: no client (disconnected)")
+            return False, token
+        # Edit 77: reconnect if dropped (also covers the
+        # menu/home swaps, which reach here without
+        # _summon_locked), then deep resolve
+        # (get_input_entity/get_entity/dialogs) — a raw id /
+        # PeerUser here is what raised «PeerUser not found».
+        await self._ensure_panel_connected()
+        entity = await self._resolve_chat_entity(
+            chat_id, hint, deep=True)
         try:
             # Edit 62: bounded — a hung inline_query used to block
             # the summon (and every queued پنل behind it) forever.
@@ -9028,9 +9332,14 @@ class SelfBot:
                     username, query, entity=entity),
                 timeout=10)
         except Exception as e:
-            log("helper summon: inline query failed:", e)
+            # Edit 77: record WHY, so _summon_locked can retry
+            # once on disconnected/entity (pre-click: safe).
+            self._panel_last_fail = _panel_fail_reason(e)
+            log("helper summon: inline query failed (%s):"
+                % self._panel_last_fail, e)
             return False, token
         if not results:
+            self._panel_last_fail = "no_result"
             log("helper summon: no inline results from @%s" % username)
             return False, token
         target = None
@@ -9044,6 +9353,7 @@ class SelfBot:
             # tuple), so the caller's unpack raised TypeError,
             # dispatch swallowed it, and پنل got NO answer at all
             # — Ali had to type it again and again.
+            self._panel_last_fail = "no_result"
             log("helper summon: no %s result from @%s"
                 % (want_id, username))
             return False, token
@@ -9051,7 +9361,13 @@ class SelfBot:
             return await asyncio.wait_for(
                 target.click(entity), timeout=10), token
         except Exception as e:
-            log("helper summon: click failed:", e)
+            # Edit 77: disconnected/entity click failures mean
+            # the request was never sent — retryable once. A
+            # click TIMEOUT is ambiguous (the panel may have
+            # landed) and is never retried.
+            self._panel_last_fail = _panel_fail_reason(e)
+            log("helper summon: click failed (%s):"
+                % self._panel_last_fail, e)
             return False, token
 
     # ----- Edit 53: helper answers INLINE, in the same chat -----
@@ -9307,7 +9623,7 @@ class SelfBot:
         answers immediately during a compose."""
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         log("panel: پنل received (chat=%s uid=%s connected=%s)"
-            % (chat_id, self.owner_id, bool(self.me)))
+            % (chat_id, self.owner_id, self._client_connected()))
         prev = self._panel_summon_tasks.get(chat_id)
         if prev is not None and not prev.done():
             async def _chained(prev=prev, event=event):
@@ -9339,6 +9655,16 @@ class SelfBot:
         except asyncio.TimeoutError:
             log("helper summon: پنل timed out after %ss, "
                 "text fallback" % PANEL_SUMMON_TIMEOUT)
+            return False
+        except Exception as e:
+            # Edit 77: a summon exception must become False
+            # (dispatch/mini-app then answer with the text
+            # fallback / a message), never propagate into
+            # silence — the «panel failed ConnectionError…»
+            # log line was exactly this escaping.
+            self._panel_last_fail = _panel_fail_reason(e)
+            log("helper summon: پنل failed (%s), text fallback:"
+                % self._panel_last_fail, e)
             return False
         finally:
             if self._panel_summon_tasks.get(chat_id) is task:
@@ -9392,10 +9718,43 @@ class SelfBot:
             lock.release()
 
     async def _summon_locked(self, event):
+        # Edit 77: reconnect BEFORE the summon when the client
+        # dropped (the 30s run-loop check left a window where
+        # پنل + its text fallback both died disconnected).
+        # Before the lock, so a slow reconnect cannot make a
+        # second پنل cancel this one as a stale lock holder;
+        # the reconnect lock serializes concurrent reconnects.
+        # A failed reconnect still attempts the summon — its
+        # legs fail fast, the retry below reconnects again, and
+        # dispatch answers with the text panel either way.
+        await self._ensure_panel_connected()
         if not await self._acquire_summon_lock():
             return False
         try:
-            return await self._summon_helper_panel_once(event)
+            self._panel_summon_retry = False
+            if await self._summon_helper_panel_once(event):
+                return True
+            # Retry ONCE on the two log-evidenced failures:
+            # disconnected (request never sent) and entity
+            # resolve (PeerUser not found; the reconnect +
+            # dialogs search on the second pass populate the
+            # cache). No retry on no-helper/no-result/timeout
+            # — a click timeout may already have landed.
+            reason = getattr(self, "_panel_last_fail", "")
+            if reason not in ("disconnected", "entity") \
+                    and not self._client_connected() \
+                    and self.client is not None:
+                reason = "disconnected"
+            if reason not in ("disconnected", "entity"):
+                return False
+            log("panel: summon failed (%s) — reconnecting and "
+                "retrying once" % reason)
+            await self._ensure_panel_connected()
+            self._panel_summon_retry = True
+            try:
+                return await self._summon_helper_panel_once(event)
+            finally:
+                self._panel_summon_retry = False
         finally:
             self._release_summon_lock()
 
@@ -9417,11 +9776,33 @@ class SelfBot:
         (text). Returns True when the panel was clicked into the
         chat; False (with a log line naming the failure) on any
         failure, so the caller can fall back to the text panel."""
+        self._panel_last_fail = ""
         helper = get_helper(self.owner_id)
         username = (helper or {}).get("username") or ""
         if not username:
+            self._panel_last_fail = "no_helper"
             return False
-        photo_ready = await self._panel_photo_handoff(username)
+        if getattr(self, "_panel_summon_retry", False) \
+                or not self._client_connected():
+            # Edit 77: the retry (and a still-disconnected
+            # attempt) reuses the last known panel photo —
+            # re-paying compose+send+poll would eat the summon
+            # deadline, and send_file cannot work disconnected
+            # anyway. No known photo = text article, as before.
+            try:
+                photo_ready = bool(self._remember_panel_file_id(
+                    str(get_panel_state(self.owner_id).get(
+                        "panel_photo_file_id") or "")))
+                if photo_ready:
+                    set_panel_state(
+                        self.owner_id,
+                        panel_photo_file_id=self._last_panel_file_id,
+                        panel_photo_pending=0)
+            except Exception as e:
+                log("panel: last-photo reuse failed:", e)
+                photo_ready = False
+        else:
+            photo_ready = await self._panel_photo_handoff(username)
         hint = None
         get_input = getattr(event, "get_input_chat", None)
         if get_input is not None:
@@ -9430,12 +9811,34 @@ class SelfBot:
                 # and sat inside the summon lock.
                 hint = await asyncio.wait_for(
                     get_input(), timeout=PANEL_LEG_TIMEOUT)
+            except Exception as e:
+                hint = None
+                reason = _panel_fail_reason(e)
+                if reason in ("disconnected", "entity"):
+                    self._panel_last_fail = reason
+        if hint is None:
+            # Edit 77: the message's own peer/input_chat may
+            # carry the access_hash get_input_chat missed;
+            # _resolve_chat_entity only trusts hash-bearing
+            # hints, so a bare PeerUser here is harmless.
+            try:
+                msg = getattr(event, "message", None)
+                for cand in (getattr(msg, "input_chat", None),
+                             getattr(msg, "_input_chat", None),
+                             getattr(event, "chat", None),
+                             getattr(msg, "peer_id", None)):
+                    if cand is not None:
+                        hint = cand
+                        break
             except Exception:
                 hint = None
         clicked, token = await self._summon_inline(
             event.chat_id, "پنل", "panel", hint=hint)
         if clicked is False:
+            if not self._panel_last_fail:
+                self._panel_last_fail = "error"
             return False
+        self._panel_last_fail = ""
         await self._record_panel(
             "photo" if photo_ready else "text",
             "home" if photo_ready else "menu",
@@ -9444,6 +9847,62 @@ class SelfBot:
             % (event.chat_id, username,
                "photo" if photo_ready else "text"))
         return True
+
+    async def _panel_text_fallback(self, event):
+        """Edit 77 — پنل NEVER ends in silence. The text panel
+        used to ride event.reply on the same dropped client /
+        unresolved peer that killed the summon, so the fallback
+        died with the same ConnectionError/PeerUser error and
+        Ali got nothing. Now: reply; on failure reconnect,
+        resolve the chat entity (deep), and send the text panel
+        via the client into THIS chat; a last reply attempt
+        covers the no-client/fake-event shape. Every leg
+        bounded, never raises (cancellation aside), True only
+        when the text panel was actually sent. Never the helper
+        Bot API — that leaks to the bot PV (Edit 53)."""
+        try:
+            await asyncio.wait_for(
+                self._reply(event, COMMANDS_TEXT),
+                timeout=PANEL_LEG_TIMEOUT * 2)
+            return True
+        except Exception as e:
+            log("panel text fallback reply failed (%s):"
+                % _panel_fail_reason(e), e)
+        await self._ensure_panel_connected()
+        if self.client is not None:
+            try:
+                hint = None
+                get_input = getattr(event, "get_input_chat", None)
+                if get_input is not None:
+                    try:
+                        hint = await asyncio.wait_for(
+                            get_input(), timeout=PANEL_LEG_TIMEOUT)
+                    except Exception:
+                        hint = None
+                entity = await self._resolve_chat_entity(
+                    getattr(event, "chat_id", 0), hint, deep=True)
+                sent = await asyncio.wait_for(
+                    self.client.send_message(
+                        entity, COMMANDS_TEXT, parse_mode="html"),
+                    timeout=PANEL_LEG_TIMEOUT * 2)
+                self._mark_own(sent)
+                log("panel: text fallback sent via resolved "
+                    "entity (chat=%s)"
+                    % getattr(event, "chat_id", 0))
+                return True
+            except Exception as e:
+                log("panel text fallback send failed (%s):"
+                    % _panel_fail_reason(e), e)
+        try:
+            await asyncio.wait_for(
+                self._reply(event, COMMANDS_TEXT),
+                timeout=PANEL_LEG_TIMEOUT * 2)
+            return True
+        except Exception as e:
+            log("panel text fallback failed (%s) — client "
+                "unreachable, run loop reconnect pending:"
+                % _panel_fail_reason(e), e)
+            return False
 
     async def _delete_panel_message(self, payload):
         """Delete the TAPPED panel message via Telethon and VERIFY
@@ -12277,15 +12736,15 @@ class SelfBot:
                 if helper_is_on():
                     summoned = await self.summon_helper_panel(event)
                 if not summoned:
-                    await self._reply(event, COMMANDS_TEXT)
+                    # Edit 77: the fallback reconnects + resolves
+                    # instead of dying on the same disconnected
+                    # client / PeerUser that killed the summon.
+                    await self._panel_text_fallback(event)
             except Exception as e:
                 # Edit 62: NEVER swallow پنل — an exception used
                 # to leave the command with no answer at all.
                 log("panel failed, text fallback:", e)
-                try:
-                    await self._reply(event, COMMANDS_TEXT)
-                except Exception as e2:
-                    log("panel text fallback failed:", e2)
+                await self._panel_text_fallback(event)
         elif key == "guide":
             # Edit 39 — two sends (§1–10, then §11–21): the whole
             # guide is over Telegram's 4,096-char limit and a single
@@ -17505,6 +17964,7 @@ class SelfBot:
             transport, on_update=edit_checklist,
             run_id=reg_token,
             join_gap_base=float(get_join_gap()),
+            join_safe=get_join_safe(),
             join_ledger_load=transport.join_ledger_load,
             join_ledger_save=transport.join_ledger_save)
         self._autoclicker_engine = engine
