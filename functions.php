@@ -9170,6 +9170,22 @@ function terorServerIdentity()
                 $active = (($state['active'] ?? 'old') === 'new')
                     ? 'new' : 'old';
             }
+            // Edit 71: fresh getWebhookInfo probe cache (written
+            // by the supervisor) beats diverging state copies.
+            $stmt71 = $db->prepare(
+                "SELECT key, value FROM selfbot_state WHERE key IN "
+                . "('webhook_active_server','webhook_active_at')");
+            $stmt71->execute();
+            $kv71 = [];
+            foreach ($stmt71->fetchAll(PDO::FETCH_ASSOC) as $r71) {
+                $kv71[$r71['key']] = $r71['value'];
+            }
+            if (in_array($kv71['webhook_active_server'] ?? '',
+                    ['old', 'new'], true)
+                    && time() - (int)($kv71['webhook_active_at']
+                        ?? 0) < 600) {
+                $active = $kv71['webhook_active_server'];
+            }
         }
     } catch (Throwable $e) {
         // No migration table yet: single-server install.

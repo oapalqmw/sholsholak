@@ -637,6 +637,7 @@ function rm_cfg($cfg)
         'auto_switch' => null,           // null = leave state as-is
         'db_migrated' => null,
         // Edit 70 identity overrides (tests); env wins otherwise.
+        'webhook_active' => null,        // Edit 71 probe cache
         'server_id' => null,             // TEROR_SERVER_ID
         'own_domain' => null,            // RAILWAY_PUBLIC_DOMAIN
         'region' => null,
@@ -2202,6 +2203,14 @@ function rm_server_identity($state, $cfg = [])
         }
     }
     $active = (($state['active'] ?? 'old') === 'new') ? 'new' : 'old';
+    // Edit 71: state copies diverge on switch/rollback and both
+    // sides believed the other was active (پنل dead everywhere).
+    // The supervisor probes Telegram getWebhookInfo and caches
+    // webhook_active_server; callers pass it as cfg override.
+    $wa = $cfg['webhook_active'] ?? null;
+    if ($wa === 'old' || $wa === 'new') {
+        $active = $wa;
+    }
     $peer = $id === 'new' ? 'old' : 'new';
     $region = trim((string)($cfg['region']
         ?? (getenv('RAILWAY_REPLICA_REGION')
