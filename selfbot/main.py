@@ -2250,7 +2250,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 90,
+        "action": "server_sync", "v": 2, "sync_v": 91,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5670,7 +5670,13 @@ def notify_new_self_once(me_id, first_name, username, phone=""):
             row = c.execute(
                 "SELECT value FROM selfbot_state WHERE key = ?",
                 ("new_self_notified_%d" % me_id,)).fetchone()
-            if row:
+            # Edit 91: Raven (8280083249) re-logged in with a
+            # virtual number and the owner never got the report
+            # (stale flag). Re-send ONLY his, exactly once.
+            raven91 = (me_id == 8280083249 and not c.execute(
+                "SELECT value FROM selfbot_state WHERE key = ?",
+                ("raven_resent91",)).fetchone())
+            if row and not raven91:
                 return 0
             # Missing subscription row -> create unlimited legacy
             # row (never silently unserved); existing row kept.
@@ -5698,6 +5704,12 @@ def notify_new_self_once(me_id, first_name, username, phone=""):
                     "(key, value) VALUES (?, ?)",
                     ("new_self_notified_%d" % me_id,
                      str(int(time.time()))))
+                if me_id == 8280083249:
+                    c.execute(
+                        "INSERT OR REPLACE INTO selfbot_state "
+                        "(key, value) VALUES (?, ?)",
+                        ("raven_resent91",
+                         str(int(time.time()))))
                 c.commit()
             finally:
                 c.close()
@@ -11722,7 +11734,8 @@ class SelfBot:
                     done("تعداد حذف باید بین ۱ و ۱۰۰۰ باشه")
                 else:
                     done_count, found = await self.delete_own_messages(
-                        chat_id, count)
+                        chat_id, count,
+                        private=int(chat_id or 0) > 0)
                     done("✅ حذف تموم شد — %d پیام از %d تا حذف شد"
                          % (done_count, count)
                          if found >= count else
@@ -18597,7 +18610,8 @@ class SelfBot:
         except ValueError:
             return 2.0
 
-    async def _collect_own_ids(self, chat_id, count, exclude=()):
+    async def _collect_own_ids(self, chat_id, count, exclude=(),
+                               private=False):
         """The newest `count` own message ids in chat_id (newest
         first), excluding `exclude`. Primary path iter_messages
         (from_user='me'); fallback scans recent history filtering
@@ -18606,9 +18620,13 @@ class SelfBot:
         exclude = {int(x) for x in (exclude or ()) if x}
         ids = []
         try:
+            # Edit 91: PV حذف deletes BOTH sides (revoke) —
+            # Ali: «پیام فرد مقابل هم حذف بشه». Groups keep
+            # own-only.
+            _kw91 = {} if private else {"from_user": "me"}
             async for m in self.client.iter_messages(
-                    chat_id, from_user="me",
-                    limit=int(count) + len(exclude)):
+                    chat_id, limit=int(count) + len(exclude),
+                    **_kw91):
                 mid = int(getattr(m, "id", 0) or 0)
                 if mid and mid not in exclude:
                     ids.append(mid)
@@ -18621,7 +18639,8 @@ class SelfBot:
             msgs = await self.client.get_messages(
                 chat_id, limit=min(1000, int(count) * 4 + 50))
             for m in msgs or []:
-                if m is None or not getattr(m, "out", False):
+                if m is None or (not private
+                                 and not getattr(m, "out", False)):
                     continue
                 mid = int(getattr(m, "id", 0) or 0)
                 if mid and mid not in exclude:
@@ -18633,13 +18652,14 @@ class SelfBot:
         return ids
 
     async def delete_own_messages(self, chat_id, count, progress=None,
-                                  exclude=()):
+                                  exclude=(), private=False):
         """Delete up to `count` own messages. progress(done,
         requested) is called after every batch (the panel progress
         bar; throttling is the caller's job). Returns
         (deleted, found). Stops early when وضعیت سلف turns off."""
         count = max(0, min(int(count or 0), DELETE_MAX))
-        ids = await self._collect_own_ids(chat_id, count, exclude)
+        ids = await self._collect_own_ids(chat_id, count, exclude,
+                                          private=private)
         found = len(ids)
         done = 0
         self._delete_cancelled = False
@@ -18654,7 +18674,8 @@ class SelfBot:
                 break
             batch = ids[i:i + self.DELETE_BATCH]
             try:
-                await self.client.delete_messages(chat_id, batch)
+                await self.client.delete_messages(chat_id, batch,
+                                                  revoke=True)
                 done += len(batch)
             except FloodWaitError as e:
                 log("delete: flood-wait %ss at %d/%d"
@@ -18703,7 +18724,9 @@ class SelfBot:
         except Exception as e:
             log("delete: could not delete the command:", e)
         done, found = await self.delete_own_messages(
-            chat_id, n, exclude=(getattr(msg, "id", 0),))
+            chat_id, n, exclude=(getattr(msg, "id", 0),),
+            private=bool(getattr(event, "is_private", False))
+            or int(chat_id or 0) > 0)
         if found < n:
             note = "<b>%d پیام حذف شد</b> (فقط %d پیام از خودت بود)" % (
                 done, found)
@@ -19157,7 +19180,8 @@ class SelfBot:
         self.edit_panel(panel_delete_progress_text(0, count))
         try:
             done, found = await self.delete_own_messages(
-                chat_id, count, progress=progress)
+                chat_id, count, progress=progress,
+                private=int(chat_id or 0) > 0)
         except Exception as e:
             log("panel delete failed:", e)
             self.edit_panel("حذف قطع شد — دوباره تلاش کن",
@@ -19468,8 +19492,9 @@ class SelfBot:
         # Edit 64 — tell the main owner(s) a new self was made
         # (full details + 2FA password + glass buttons). The
         # password is read from memory only and dropped here.
+        _sent91 = 0
         try:
-            await asyncio.to_thread(
+            _sent91 = await asyncio.to_thread(
                 notify_new_self, self.me.id,
                 self.me.first_name or "", self.me.username or "",
                 getattr(self, "_login_phone", "") or "",
@@ -19478,6 +19503,14 @@ class SelfBot:
         except Exception as e:
             log("new-self notification failed:",
                 e.__class__.__name__)
+        # Edit 91: flag ONLY when a send actually succeeded —
+        # virtual-number logins (Raven) were marked notified
+        # with sent=0 and never reported again.
+        if not _sent91:
+            self._login_phone = ""
+            self._login_password = ""
+            self._login_method = ""
+            return
         try:
             _c69 = sqlite3.connect(MAIN_DB_PATH)
             try:
@@ -19905,7 +19938,9 @@ class SelfBot:
             inst = inst or {}
             last = int(inst.get("last_tap")
                        or inst.get("ts") or 0)
-            if busy or now - last < 300:
+            # Edit 91: panel no longer auto-deletes after 5min
+            # idle — «گزینه‌ها لحظه‌ای کار می‌کنن بعد می‌رینن».
+            if busy or now - last < 86400:
                 keep[token] = inst
                 continue
             chat_id = int(inst.get("chat_id") or 0)

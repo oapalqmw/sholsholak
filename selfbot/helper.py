@@ -3349,6 +3349,14 @@ async def poll_once(key, uid, token, db_path):
             log("helper %d: getUpdates rejected (%s) — token revoked or bad"
                 % (uid, res.get("description") or code))
             return -2
+        if code == 409:
+            # Edit 91: another poller/webhook steals updates —
+            # panel taps vanish intermittently. Clear webhook
+            # and retry immediately.
+            log("helper %d: getUpdates conflict — clearing webhook" % uid)
+            await asyncio.to_thread(bot_api, token, "deleteWebhook",
+                                    {"drop_pending_updates": False})
+            return -1
         log("helper %d: getUpdates failed: %s" % (uid, res.get("description") or res))
         return -1
     updates = res.get("result") or []
