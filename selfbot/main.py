@@ -1343,13 +1343,23 @@ def account_prereqs(uid):
                        and os.environ.get("TELETHON_API_HASH")))
     except Exception:
         pass
-    try:
-        with db(MAIN_DB_PATH) as c:
-            r = c.execute("SELECT bot_token FROM self_helper "
-                          "WHERE user_id=?", (uid,)).fetchone()
-            helper = bool(r and r[0])
-    except Exception:
-        pass
+    # Edit 76: column is `token` (not bot_token — that typo made
+    # helper=False for EVERY account and blocked every trial);
+    # subscriber helper may live in own DB and/or main DB.
+    for _hp in (path, MAIN_DB_PATH):
+        try:
+            with db(_hp) as c:
+                _cols = [r[1] for r in c.execute(
+                    "PRAGMA table_info(self_helper)")]
+                _col = "token" if "token" in _cols else (
+                    "bot_token" if "bot_token" in _cols else None)
+                if _col:
+                    r = c.execute(
+                        "SELECT %s FROM self_helper WHERE user_id=?"
+                        % _col, (uid,)).fetchone()
+                    helper = helper or bool(r and r[0])
+        except Exception:
+            pass
     return {"session": sess, "api_creds": api, "helper": helper}
 
 
@@ -1657,6 +1667,33 @@ def sync_export_bundle(uid, main_path=None, user_path=None):
                         bundle["user"][t] = got
         except Exception:
             pass
+    # Edit 76: mirror helper row into BOTH sections and fill
+    # shared API creds into subscriber self_login, so peer readers
+    # (prereqs/helper/panel/get_api_creds) find them wherever they
+    # look. Encrypted on wire; never logged.
+    try:
+        _mh = (bundle["main"].get("self_helper") or {}).get("rows") or []
+        _uh = (bundle["user"].get("self_helper") or {}).get("rows") or []
+        if _mh and not _uh:
+            bundle["user"]["self_helper"] = bundle["main"]["self_helper"]
+        elif _uh and not _mh:
+            bundle["main"]["self_helper"] = bundle["user"]["self_helper"]
+        if uid != OWNER_ID:
+            _main_login = get_login_row(main_path) or {}
+            if _main_login.get("api_id") and _main_login.get("api_hash"):
+                _spec = bundle["user"].setdefault("self_login", {
+                    "sql": "CREATE TABLE IF NOT EXISTS self_login "
+                           "(id INTEGER PRIMARY KEY, api_id TEXT, "
+                           "api_hash TEXT, session_string TEXT)",
+                    "rows": []})
+                if not _spec.get("rows"):
+                    _spec["rows"] = [{"id": 1}]
+                for _r in _spec["rows"]:
+                    if not (_r.get("api_id") and _r.get("api_hash")):
+                        _r["api_id"] = _main_login["api_id"]
+                        _r["api_hash"] = _main_login["api_hash"]
+    except Exception:
+        pass
     # Fingerprint spec shared with PHP (rm_bundle_fingerprint):
     # canonical JSON of {main:{table:rows},user:{table:rows}},
     # rows sorted by canonical string, sql excluded.
@@ -1763,6 +1800,12 @@ def sync_apply_bundle(bundle, main_path=None, user_path=None):
     if local_changed and remote_changed <= local_changed:
         return 0
     applied = 0
+    for _p in (main_path, user_path):
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(_p)),
+                        exist_ok=True)
+        except Exception:
+            pass
     with db(main_path) as c:
         applied += _sync_apply_tables(
             c, bundle.get("main"), SYNC_MAIN_TABLES)
@@ -1902,6 +1945,11 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
         "failover": bool(state.get("failover")),
         "epoch_seen": cfg["epoch"],
         "split": cfg,
+        "known_fingerprints": {
+            str(u): (json.loads(_main_state_get(
+                "sync_meta_%d" % int(u), "", MAIN_DB_PATH)
+                or "{}").get("fingerprint") or "")
+            for u in live_uids},
         "bundles_enc": _sync_encrypt(
             token, json.dumps(bundles, ensure_ascii=False)),
     }
@@ -1911,17 +1959,38 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
         token, payload["ts"],
         str(payload["bundles_enc"].get("ct") or "").encode())
     body = json.dumps(payload).encode()
+    def _safe_prefix(raw):
+        txt = raw.decode("utf-8", "replace") if isinstance(
+            raw, (bytes, bytearray)) else str(raw or "")
+        txt = re.sub(r"(?i)(bot)?token[^\s\"']*|sig[\"']?\s*[:=]\s*[\"'][^\"']+",
+                     "[redacted]", txt)
+        txt = "".join(ch if ch.isprintable() else " " for ch in txt)
+        return " ".join(txt.split())[:160]
     for path in ("/server_sync.php", "/miniapp/api.php"):
         try:
             req = urllib.request.Request(
                 "https://" + peer_domain + path, data=body,
                 headers={"Content-Type": "application/json",
                          "User-Agent": "teror-server-sync"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode(
-                    "utf-8", "replace"))
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    status, raw = resp.status, resp.read()
+            except urllib.error.HTTPError as e:
+                status, raw = e.code, e.read()
+            try:
+                data = json.loads(raw.decode("utf-8", "replace"))
+            except Exception:
+                # Edit 76 root: peer fatal/HTML/old-code 200 used to
+                # raise JSONDecodeError and NEVER try fallback.
+                log("server_sync failed: HTTP %s non-JSON on %s%s "
+                    "body=%r" % (status, peer_domain, path,
+                                 _safe_prefix(raw)))
+                continue
             if isinstance(data, dict) and data.get("ok"):
-                # Apply peer bundles (sessions/helpers/state).
+                if not data.get("bundles_enc"):
+                    log("server_sync: peer %s ok but no bundles "
+                        "(old code? sync_v=%s) — redeploy peer"
+                        % (path, data.get("sync_v")))
                 enc = data.get("bundles_enc")
                 if enc:
                     try:
@@ -1933,19 +2002,29 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
                         log("server_sync: bundle apply failed:",
                             e.__class__.__name__)
                 return data
-            log("server_sync: peer %s answered not-ok (%s)"
-                % (path, (data or {}).get("error")))
-            return None
-        except urllib.error.HTTPError as e:
-            log("server_sync failed: HTTP %s on %s%s"
-                % (e.code, peer_domain, path))
-            if e.code == 404 and path == "/server_sync.php":
-                continue  # peer on old code: legacy route
+            log("server_sync failed: HTTP %s on %s%s error=%s body=%r"
+                % (status, peer_domain, path,
+                   (data or {}).get("error"), _safe_prefix(raw)))
+            if status in (404, 405, 500, 502, 503):
+                continue
             return None
         except Exception as e:
-            log("server_sync failed:", e.__class__.__name__)
-            return None
+            log("server_sync failed:", e.__class__.__name__, path)
+            continue
     return None
+
+def _live_uids_from_db():
+    """Live subscriber uids currently in main DB (post-bundle)."""
+    out = set()
+    try:
+        with db(MAIN_DB_PATH) as c:
+            for r in c.execute("SELECT * FROM selfbot_accounts"):
+                row = dict(r)
+                if subscription_live(row):
+                    out.add(int(row["user_id"]))
+    except Exception:
+        pass
+    return out
 
 
 def refresh_split(running_uids, live_uids, state):
@@ -1986,6 +2065,10 @@ def refresh_split(running_uids, live_uids, state):
     data73 = _peer_sync_exchange(identity, running_uids,
                                  live_uids, cfg, known, state)
     peer_ok = bool(data73)
+    # Edit 76: bundles just applied may have created account rows
+    # on an empty peer — include them THIS tick, not next minute.
+    live_uids = sorted(set(int(u) for u in live_uids)
+                       | _live_uids_from_db() | {OWNER_ID})
     heartbeats = {}
     if data73:
         for sid, hb in (data73.get("heartbeats") or {}).items():
@@ -18463,6 +18546,17 @@ class SelfBot:
                 refresh_split, running70,
                 sorted(active | {OWNER_ID}), self._split_state)
             ident70 = split70["identity"]
+            # Edit 76: bundles applied during refresh may add rows
+            # on empty peer; re-read so they start this pass.
+            try:
+                with db(MAIN_DB_PATH) as c:
+                    for r in c.execute(
+                            "SELECT * FROM selfbot_accounts"):
+                        _row = dict(r)
+                        if subscription_live(_row):
+                            active.add(int(_row["user_id"]))
+            except Exception:
+                pass
             if ident70["has_peer"] and not split70["failover"] \
                     and split70.get("mode") == "split":  # Edit73: split OFF = run everything here, never stop peer accounts
                 assignment70 = split70["assignment"] or {}
