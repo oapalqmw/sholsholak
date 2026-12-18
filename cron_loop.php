@@ -23,6 +23,17 @@ How it runs:
 
 CRON_LOOP_INTERVAL env (seconds, min 5) is for tests; production
 uses the default 10.
+
+Edit 70 — two servers: scheduled spam is single-active with the
+webhook. This loop may exist on the non-active peer (spawned by a
+health hit, or left over from when it WAS active), but its ticks
+stand down via terorScheduledSpamRunsHere() (functions.php) so
+the peer's stale scheduler row never double-sends. The process
+stays alive while stood down: failover (split_failover, set by
+the supervisor after the active server is confirmed unreachable)
+or a webhook switch back here resumes firing on the next tick,
+no respawn needed. runScheduledSpam() re-checks the same gate,
+so the webhook/mini-app/callback self-triggers are covered too.
 */
 
 require_once __DIR__ . "/config.php";
@@ -45,9 +56,14 @@ if ($oldPid > 0 && $oldPid !== $myPid && cronLoopIsAlive($oldPid)) {
 @file_put_contents($pidFile, (string)$myPid);
 
 // Edit 25: prove the loop started (heartbeat + clear any old
-// spawn error) even if the first cycle crashes.
-schedulerHeartbeat();
+// spawn error) even if the first cycle crashes. Edit 70: a
+// stood-down peer stamps no heartbeat (its clock is not the
+// scheduler's clock).
+if (terorScheduledSpamRunsHere()) {
+    schedulerHeartbeat();
+}
 clearSchedulerLoopError();
+$wasRunning70 = null;
 
 while (true) {
     // Edit 23: if another loop took over (its pid is in the file),
@@ -55,6 +71,27 @@ while (true) {
     $currentPid = (int)@file_get_contents($pidFile);
     if ($currentPid > 0 && $currentPid !== $myPid) {
         exit(0);
+    }
+    // Edit 70: stand down on the non-active peer (see header).
+    // Checked every tick so failover / switch-back resumes
+    // within one interval; logged on transitions only.
+    $runsHere70 = terorScheduledSpamRunsHere();
+    if ($runsHere70 === $wasRunning70) {
+        // no transition
+    } elseif (!$runsHere70) {
+        error_log("CRON LOOP: Edit 70 stand-down — scheduled "
+            . "spam runs on the webhook-active server only");
+        $wasRunning70 = false;
+    } else {
+        if ($wasRunning70 === false) {
+            error_log("CRON LOOP: Edit 70 active here again — "
+                . "scheduled spam resumed");
+        }
+        $wasRunning70 = true;
+    }
+    if (!$runsHere70) {
+        sleep($interval);
+        continue;
     }
     try {
         runScheduledSpam();

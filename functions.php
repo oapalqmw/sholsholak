@@ -5087,6 +5087,11 @@ function ensureEdit56Tables()
         $db->exec("CREATE TABLE IF NOT EXISTS anon_sticker_add_state(user_id INTEGER PRIMARY KEY, started_at INTEGER DEFAULT 0, added_count INTEGER DEFAULT 0, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0)");
         $db->exec("CREATE TABLE IF NOT EXISTS anon_member_roles(chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, status TEXT DEFAULT '', custom_title TEXT DEFAULT '', checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, user_id))");
         $db->exec("CREATE TABLE IF NOT EXISTS anon_role_checks(chat_id INTEGER PRIMARY KEY, checked_at INTEGER DEFAULT 0)");
+        // Edit 70 — pending join requests captured from the
+        // webhook (Bot API cannot LIST them; chat_join_request
+        // updates are the only source). قبول/رد goes through
+        // approveChatJoinRequest/declineChatJoinRequest.
+        $db->exec("CREATE TABLE IF NOT EXISTS anon_join_requests(chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT DEFAULT '', username TEXT DEFAULT '', date INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', PRIMARY KEY(chat_id, user_id))");
         // Edit 62 — bot-sender flag + sticker type/emoji, so
         // bot messages label as 🤖 ربات and animated/video
         // stickers without a thumbnail label instead of
@@ -5937,6 +5942,32 @@ function anonCaptureUpdate($update)
             anonRegisterGroup($m["chat"] ?? null, $status);
         }
     }
+    // Edit 70 — درخواست عضویت: capture for the profile box
+    // list (only arrives when join-by-request is on and the
+    // bot can invite users).
+    if (is_array($update["chat_join_request"] ?? null)) {
+        $jr70 = $update["chat_join_request"];
+        $jc70 = (int)($jr70["chat"]["id"] ?? 0);
+        $jf70 = is_array($jr70["from"] ?? null)
+            ? $jr70["from"] : [];
+        $ju70 = (int)($jf70["id"] ?? 0);
+        if ($jc70 !== 0 && $ju70 > 0) {
+            ensureEdit56Tables();
+            anonRegisterGroup($jr70["chat"] ?? null);
+            if (!empty($jf70["id"])) rememberUser($jf70);
+            try {
+                global $db;
+                $db->prepare("INSERT INTO anon_join_requests (chat_id, user_id, name, username, date, status) VALUES (?, ?, ?, ?, ?, 'pending') ON CONFLICT(chat_id, user_id) DO UPDATE SET name = excluded.name, username = excluded.username, date = excluded.date, status = 'pending'")
+                    ->execute([$jc70, $ju70,
+                        trim((string)($jf70["first_name"] ?? "")
+                            . (!empty($jf70["last_name"])
+                                ? " " . $jf70["last_name"] : "")),
+                        (string)($jf70["username"] ?? ""),
+                        (int)($jr70["date"] ?? time())]);
+            } catch (Exception $e) {
+            }
+        }
+    }
     foreach (["message", "edited_message"] as $k) {
         if (is_array($update[$k] ?? null)) {
             anonCaptureMessage($update[$k]);
@@ -6165,6 +6196,12 @@ function anonHistory($chatId, $afterId, $query = "",
             // Missing this field was the broken-profile bug.
             "sender_photo" => anonSenderPhotoUrl((int)$r["sender_id"], $attackerIds57),
             "text" => (string)($r["text"] ?? ""),
+            // Edit 70 — link entities: attacker messages sent
+            // with HTML carry text_link (hidden URL) entities;
+            // without these the link was invisible/not blue.
+            // Offsets are UTF-16 = JS string indexes.
+            "entities" => anonLinkEntities(
+                (string)($r["entities_json"] ?? "")),
             "media_kind" => (string)($r["media_kind"] ?? ""),
             // Edit 61 — small photo/sticker thumbnail (proxy URL,
             // null after the few-hours TTL) + مالک/مدیر label.
@@ -6988,6 +7025,87 @@ function anonDeleteMessages($requesterId, $payload)
     return ["ok" => true, "text" => "",
         "data" => ["deleted" => $deleted, "count" => count($ids)]];
 }
+// Edit 70 — link-ish entities only, normalized for the UI.
+function anonLinkEntities($json)
+{
+    $ents = json_decode((string)$json, true);
+    if (!is_array($ents)) return [];
+    $out = [];
+    foreach ($ents as $e) {
+        if (!is_array($e)) continue;
+        $type = (string)($e["type"] ?? "");
+        if (!in_array($type, ["url", "text_link", "mention",
+                "text_mention", "email", "phone_number"], true)) {
+            continue;
+        }
+        $out[] = ["type" => $type,
+            "offset" => (int)($e["offset"] ?? 0),
+            "length" => (int)($e["length"] ?? 0),
+            "url" => (string)($e["url"] ?? "")];
+    }
+    return $out;
+}
+// Edit 70 — pending join requests for one attacker group.
+function anonJoinRequestsList($chatId)
+{
+    global $db;
+    ensureEdit56Tables();
+    $out = [];
+    try {
+        $stmt = $db->prepare("SELECT * FROM anon_join_requests WHERE chat_id = ? AND status = 'pending' ORDER BY date DESC LIMIT 100");
+        $stmt->execute([(int)$chatId]);
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $r) {
+            $uid = (int)$r["user_id"];
+            $out[] = ["user_id" => $uid,
+                "title" => (string)($r["name"] ?? "")
+                    ?: ("ID: " . $uid),
+                "username" => (string)($r["username"] ?? ""),
+                "photo" => "photo.php?user=" . $uid,
+                "date" => (int)($r["date"] ?? 0)];
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+// Edit 70 — قبول/رد درخواست عضویت (attacker, main owner).
+function anonJoinDecide($requesterId, $payload)
+{
+    global $db;
+    if (!isMainOwner($requesterId)) {
+        return ["ok" => false,
+            "error" => "قبول/رد درخواست فقط برای اونر اصلیه."];
+    }
+    $chatId = (int)($payload["chat_id"]
+        ?? $payload["group_id"] ?? 0);
+    $userId = (int)($payload["user_id"] ?? 0);
+    $approved = !empty($payload["approved"]);
+    if ($chatId === 0 || $userId <= 0) {
+        return ["ok" => false, "error" => "درخواست نامعتبره."];
+    }
+    ensureEdit56Tables();
+    $r = bot($approved ? "approveChatJoinRequest"
+        : "declineChatJoinRequest",
+        ["chat_id" => $chatId, "user_id" => $userId]);
+    $desc = (string)($r["description"] ?? "");
+    // Already resolved elsewhere: clear our row too.
+    $stale = stripos($desc, "ALREADY") !== false
+        || stripos($desc, "PARTICIPANT") !== false
+        || stripos($desc, "HIDE_REQUESTER_MISSING") !== false;
+    if (!empty($r["ok"]) || $stale) {
+        try {
+            $db->prepare("UPDATE anon_join_requests SET status = ? WHERE chat_id = ? AND user_id = ?")
+                ->execute([$approved ? "approved" : "declined",
+                    $chatId, $userId]);
+        } catch (Exception $e) {
+        }
+        return ["ok" => true, "text" => "",
+            "data" => ["user_id" => $userId,
+                "approved" => $approved]];
+    }
+    return ["ok" => false,
+        "error" => "انجام نشد — ربات اصلی باید ادمین با دسترسی دعوت باشه."
+            . ($desc !== "" ? " (" . $desc . ")" : "")];
+}
 // Edit 69 — group specs sheet (attacker): Telegram-like profile.
 function anonGroupInfo($chatId)
 {
@@ -7011,6 +7129,13 @@ function anonGroupInfo($chatId)
     }
     $cnt = bot("getChatMemberCount", ["chat_id" => $chatId]);
     if (!empty($cnt["ok"])) $info["members"] = (int)$cnt["result"];
+    // Edit 70 — profile box: role + pending join requests.
+    $info["role_label"] = ($info["bot_status"] ?? "") === "creator"
+        ? "اونر (ربات اصلی)" : (in_array(
+            $info["bot_status"] ?? "",
+            ["administrator"], true) ? "ادمین (ربات اصلی)" : "");
+    $info["join_requests"] = anonJoinRequestsList($chatId);
+    $info["join_count"] = count($info["join_requests"]);
     return ["ok" => true, "text" => "", "data" => $info];
 }
 // Synchronous چت ناشناس execution (Edit 56). The result
@@ -8047,6 +8172,14 @@ function runScheduledSpam()
     // fast unless the scheduler is enabled AND its delay has passed.
     global $db;
 
+    // Edit 70: only the webhook-active server fires scheduled
+    // spam (failover excepted) — the peer's stale scheduler row
+    // must never double-send. Before the heartbeat, so a stood-
+    // down peer does not fake a live clock.
+    if (!terorScheduledSpamRunsHere()) {
+        return false;
+    }
+
     $scheduler = getScheduler();
     if (!$scheduler) {
         return false;
@@ -8254,6 +8387,12 @@ function ensureCronLoop()
     if (empty($_SERVER["SERVER_SOFTWARE"])) {
         return;
     }
+    // Edit 70: spawning stays ungated on purpose — the loop may
+    // exist on the non-active peer, but its ticks stand down in
+    // runScheduledSpam()/cron_loop.php. Keeping the process
+    // alive is what lets scheduled spam resume here the moment
+    // failover (or a webhook switch) makes this server active,
+    // with no web request needed to respawn it.
     if (!function_exists("shell_exec")) {
         return;
     }
@@ -8997,4 +9136,128 @@ function releaseLongOperationLock($handle){
         @flock($handle, LOCK_UN);
         @fclose($handle);
     }
+}
+
+/* Edit 70 — current-server indicator (مشخصات / مینی‌اپ).
+   Which of the two Railway servers is THIS process, and which one
+   holds the webhook + mini-app + attacker? Mirrors
+   rm_server_identity() in railway_migrate.php (kept dependency-
+   free here so any PHP entry point can show it): TEROR_SERVER_ID
+   env (set on the new service at provisioning) wins, then domain
+   matching against the migration state, then 'old' (the original
+   single server). Never throws; unknown state = single server. */
+function terorServerIdentity()
+{
+    global $db;
+    $clean = function ($d) {
+        $d = trim((string)$d);
+        $d = preg_replace('#^https?://#i', '', $d);
+        $d = explode('/', $d)[0];
+        return rtrim(preg_replace('/:\d+$/', '', $d), '.');
+    };
+    $oldDomain = '';
+    $newDomain = '';
+    $active = 'old';
+    try {
+        if (isset($db) && $db instanceof PDO) {
+            $row = $db->query(
+                "SELECT state_json FROM railway_migration WHERE id = 1"
+            )->fetch(PDO::FETCH_ASSOC);
+            $state = $row ? json_decode($row['state_json'], true) : null;
+            if (is_array($state)) {
+                $oldDomain = $clean($state['old_domain'] ?? '');
+                $newDomain = $clean($state['domain'] ?? '');
+                $active = (($state['active'] ?? 'old') === 'new')
+                    ? 'new' : 'old';
+            }
+        }
+    } catch (Throwable $e) {
+        // No migration table yet: single-server install.
+    }
+    $own = $clean(getenv('RAILWAY_PUBLIC_DOMAIN') ?: '');
+    $id = strtolower(trim((string)(getenv('TEROR_SERVER_ID') ?: '')));
+    if ($id !== 'old' && $id !== 'new') {
+        if ($own !== '' && $newDomain !== '' && $own === $newDomain) {
+            $id = 'new';
+        } else {
+            $id = 'old';
+        }
+    }
+    $label = function ($sid) {
+        return $sid === 'new' ? 'سرور جدید' : 'سرور اصلی (قبلی)';
+    };
+    $region = trim((string)(getenv('RAILWAY_REPLICA_REGION')
+        ?: (getenv('RAILWAY_REGION') ?: '')));
+    return [
+        'this_server' => $id,
+        'this_label_fa' => $label($id),
+        'this_domain' => $own !== '' ? $own
+            : ($id === 'new' ? $newDomain : $oldDomain),
+        'active_server' => $active,
+        'active_label_fa' => $label($active),
+        'is_active_server' => $id === $active,
+        'peer_server' => $id === 'new' ? 'old' : 'new',
+        'peer_domain' => $id === 'new' ? $oldDomain : $newDomain,
+        'old_domain' => $oldDomain,
+        'new_domain' => $newDomain,
+        // TEROR_SERVER_ID=new alone proves a peer (the original)
+        // exists, even if this volume's migration-state copy
+        // predates the domain being recorded.
+        'has_peer' => $newDomain !== '' || $id === 'new',
+        'region' => $region !== '' ? $region : null,
+        'runs_fa' => $id === $active
+            ? 'وبهوک + مینی‌اپ + اتکر روی این سروره'
+            : 'وبهوک/مینی‌اپ/اتکر روی ' . $label($active)
+                . 'ه؛ این سرور فقط سلف‌های واگذارشده رو اجرا می‌کنه',
+    ];
+}
+
+/* One-line Persian indicator for مشخصات-style text surfaces. */
+function terorServerLineFa()
+{
+    $s = terorServerIdentity();
+    $line = '🖥 سرور فعلی: <b>' . $s['this_label_fa'] . '</b>';
+    if ($s['has_peer']) {
+        $line .= ' — سرور فعال (وبهوک/مینی‌اپ/اتکر): <b>'
+            . $s['active_label_fa'] . '</b>';
+    }
+    if (!empty($s['this_domain'])) {
+        $line .= "\n🌐 دامنه این سرور: <code>" . $s['this_domain']
+            . '</code>';
+    }
+    if (!empty($s['region'])) {
+        $line .= "\n📍 ریجن: <b>" . $s['region'] . '</b>';
+    }
+    return $line;
+}
+
+/* Edit 70 integration — scheduled spam is single-active with the
+   webhook: both instances run cron_loop.php against their own
+   diverging DB copies, so without this gate the peer would send
+   the same scheduled spam from its stale scheduler row (double
+   spam, uncoordinated rotation). Only the webhook-active server
+   fires; the peer stands down. Failover is the one exception,
+   mirroring account_assigned_here() in selfbot/main.py: the
+   supervisor sets split_failover=1 in selfbot_state only after
+   the active server is confirmed unreachable (>300s + health
+   probe), and then this instance runs everything, scheduler
+   included. Single-server installs are unchanged. */
+function terorScheduledSpamRunsHere()
+{
+    global $db;
+    $s = terorServerIdentity();
+    if (!$s['has_peer'] || $s['is_active_server']) {
+        return true;
+    }
+    try {
+        if (isset($db) && $db instanceof PDO) {
+            $stmt = $db->prepare(
+                "SELECT value FROM selfbot_state WHERE key = ?");
+            $stmt->execute(['split_failover']);
+            return (string)$stmt->fetchColumn() === '1';
+        }
+    } catch (Throwable $e) {
+        // No state table yet: not in failover, stand down.
+    }
+    return false;
 }

@@ -474,6 +474,7 @@ function rm_server_info($state, $cfg = [])
 {
     $cfg = rm_cfg($cfg);
     $accounts = rm_accounts_view($state, $cfg);
+    $identity70 = rm_server_identity($state, $cfg);
     $onNew = (($state['active'] ?? 'old') === 'new');
     $active = $onNew ? $accounts['new'] : $accounts['current'];
     return [
@@ -495,6 +496,15 @@ function rm_server_info($state, $cfg = [])
         'service_status' => rm_service_status($state),
         'deployment_status' => $state['deployment_status'] ?? null,
         'status' => $state['status'],
+        // Edit 70 current-server indicator (مشخصات/مینی‌اپ).
+        'this_server' => $identity70['this_server'],
+        'this_server_label_fa' => $identity70['this_label_fa'],
+        'active_server' => $identity70['active_server'],
+        'active_server_label_fa' => $identity70['active_label_fa'],
+        'is_active_server' => $identity70['is_active_server'],
+        'peer_domain' => $identity70['peer_domain'],
+        'region' => $identity70['region'],
+        'runs_fa' => $identity70['runs_fa'],
         'switched_at' => $state['switched_at'] ?? null,
         'updated_at' => rm_now($cfg),
     ];
@@ -552,6 +562,7 @@ function rm_status_view($state, $cfg = [])
         'old_domain' => $state['old_domain'],
         'plan' => $state['plan'],
         'accounts' => rm_accounts_view($state, $cfg),
+        'identity' => rm_server_identity($state, $cfg),
         'server_info' => rm_server_info($state, $cfg),
         'service_status' => rm_service_status($state),
         'deployment_status' => $state['deployment_status'] ?? null,
@@ -625,6 +636,10 @@ function rm_cfg($cfg)
         'running_on_new' => false,       // this process IS the new service
         'auto_switch' => null,           // null = leave state as-is
         'db_migrated' => null,
+        // Edit 70 identity overrides (tests); env wins otherwise.
+        'server_id' => null,             // TEROR_SERVER_ID
+        'own_domain' => null,            // RAILWAY_PUBLIC_DOMAIN
+        'region' => null,
     ];
     return $cfg;
 }
@@ -1427,6 +1442,11 @@ function rm_variable_values($cfg)
     if (empty($vars['DB_PATH'])) {
         $vars['DB_PATH'] = rtrim($cfg['volume_mount'], '/') . '/attack.db';
     }
+    // Edit 70: the NEW service identifies itself as 'new' forever
+    // (the original has no such variable and defaults to 'old'),
+    // so مشخصات/مینی‌اپ/supervisor never guess which server they
+    // are on. Not a secret; names-only state may list it.
+    $vars['TEROR_SERVER_ID'] = 'new';
     if (!empty($cfg['set_railway_token_var'])
         && empty($vars['RAILWAY_API_TOKEN']) && !empty($cfg['api_key'])) {
         // مشخصات trial check on the new account reads this.
@@ -2045,6 +2065,9 @@ function rm_switch($state, $cfg)
     if (!$ok) {
         return $state;
     }
+    // Edit 70: warm the new instance before Ali opens the panel
+    // there (cold opcache/shell read as «پنل کنده»).
+    rm_warmup($state['domain'], $cfg);
     $state['active'] = 'new';
     $state['status'] = 'switched';
     $state['switched_at'] = rm_now($cfg);
@@ -2081,6 +2104,7 @@ function rm_rollback($state, $cfg)
     if (!$ok) {
         return $state;   // still active=new; caller can retry
     }
+    rm_warmup($old, $cfg);
     $state['active'] = 'old';
     $state['status'] = 'rolled_back';
     $state['rolled_back_at'] = rm_now($cfg);
@@ -2089,4 +2113,465 @@ function rm_rollback($state, $cfg)
     $state['updated_at'] = rm_now($cfg);
     rm_touch($state, $cfg, 'rollback', 'done', $old);
     return $state;
+}
+
+/* ------------------------------------------------------------------ */
+/* Edit 70 — TWO servers: identity, load split, sync, warmup           */
+/* ------------------------------------------------------------------ */
+/*
+ * After a successful transfer BOTH Railway services keep running
+ * (rollback stays possible), and Ali could not tell which server
+ * runs the self / attacker / mini-app, nor split the load. Design,
+ * honestly:
+ *
+ * - Identity: every instance knows itself. TEROR_SERVER_ID ('old' |
+ *   'new') is set as a variable on the NEW service during
+ *   provisioning (rm_variable_values); the original service has no
+ *   such variable and defaults to 'old'. Domain matching against
+ *   the migration state (old_domain / domain) is the fallback, so
+ *   already-provisioned pairs identify correctly with no dashboard
+ *   work. Webhook + mini-app are SINGLE-active: Telegram points at
+ *   exactly one domain (state['active']); the other instance only
+ *   runs the self accounts assigned to it.
+ * - Volumes are NOT shared: each service has its own /data. A DB
+ *   flag alone therefore CANNOT coordinate the pair — each side
+ *   would read its own diverging copy. So the webhook-active
+ *   instance is authoritative for the split config + assignment
+ *   table, and the other instance's supervisor polls it over HTTPS
+ *   (miniapp/api.php action=server_sync, HMAC-signed with a key
+ *   derived from the bot token both instances already hold),
+ *   caches the assignment in its local DB, and runs ONLY its
+ *   assigned accounts. The partition is disjoint by construction,
+ *   so no account runs on both — as long as both sides honour the
+ *   same epoch. Heartbeats ride the same sync call.
+ * - Session/DB safety: an account assigned to a server runs with
+ *   the session copy on THAT volume; its per-account data
+ *   (settings/recent/enemies) then lives there and diverges from
+ *   the stale copy on the other side. There is no replication.
+ *   Accounts the peer reports as missing locally (no session DB
+ *   there — e.g. created after the transfer) are kept on the
+ *   active server instead of being stranded. The main owner's own
+ *   self is pinned to the webhook-active server (login/panel/
+ *   mini-app coherence); attacker bots stay single-active with
+ *   the webhook, and each helper bot is long-polled only by the
+ *   instance running its account (Edit 70 integration gate in
+ *   selfbot/helper.py, same assignment cache).
+ * - Failover: if the peer is unreachable (sync + health probe) for
+ *   RM_FAILOVER_AFTER_SEC, the surviving supervisor runs ALL
+ *   accounts (see selfbot/main.py). A network partition where both
+ *   sides are alive but cannot see each other can therefore
+ *   double-run during the partition — the per-volume lease cannot
+ *   help across volumes. The long threshold + health probe make
+ *   that the rare case; it is stated in the UI, not hidden.
+ */
+
+if (!defined('RM_FAILOVER_AFTER_SEC')) {
+    define('RM_FAILOVER_AFTER_SEC', 300);
+}
+if (!defined('RM_HEARTBEAT_FRESH_SEC')) {
+    define('RM_HEARTBEAT_FRESH_SEC', 120);
+}
+
+function rm_server_label_fa($id)
+{
+    return $id === 'new' ? 'سرور جدید' : 'سرور اصلی (قبلی)';
+}
+
+/* Which server is THIS process, which one holds webhook/mini-app,
+ * and where is the peer? $cfg may carry server_id / own_domain /
+ * region overrides (tests); otherwise env is read. */
+function rm_server_identity($state, $cfg = [])
+{
+    $cfg = rm_cfg($cfg);
+    $state = is_array($state) ? $state : [];
+    $oldDomain = rm_clean_domain($state['old_domain'] ?? '');
+    $newDomain = rm_clean_domain($state['domain'] ?? '');
+    $own = rm_clean_domain($cfg['own_domain']
+        ?? (getenv('RAILWAY_PUBLIC_DOMAIN') ?: ''));
+    $id = strtolower(trim((string)($cfg['server_id']
+        ?? (getenv('TEROR_SERVER_ID') ?: ''))));
+    if ($id !== 'old' && $id !== 'new') {
+        if ($own !== '' && $newDomain !== '' && $own === $newDomain) {
+            $id = 'new';
+        } elseif ($own !== '' && $oldDomain !== '' && $own === $oldDomain) {
+            $id = 'old';
+        } elseif (!empty($cfg['running_on_new'])) {
+            $id = 'new';
+        } else {
+            $id = 'old';   // single-server installs are the original
+        }
+    }
+    $active = (($state['active'] ?? 'old') === 'new') ? 'new' : 'old';
+    $peer = $id === 'new' ? 'old' : 'new';
+    $region = trim((string)($cfg['region']
+        ?? (getenv('RAILWAY_REPLICA_REGION')
+            ?: (getenv('RAILWAY_REGION') ?: ''))));
+    return [
+        'this_server' => $id,
+        'this_label_fa' => rm_server_label_fa($id),
+        'this_domain' => $own !== '' ? $own
+            : ($id === 'new' ? $newDomain : $oldDomain),
+        'active_server' => $active,
+        'active_label_fa' => rm_server_label_fa($active),
+        'is_active_server' => $id === $active,
+        'peer_server' => $peer,
+        'peer_label_fa' => rm_server_label_fa($peer),
+        'peer_domain' => $peer === 'new' ? $newDomain : $oldDomain,
+        'old_domain' => $oldDomain,
+        'new_domain' => $newDomain,
+        // TEROR_SERVER_ID=new alone proves a peer (the original)
+        // exists, even if this volume's state copy predates the
+        // domain being recorded (mirror of functions.php).
+        'has_peer' => $newDomain !== '' || $id === 'new',
+        'region' => $region !== '' ? $region : null,
+        // What runs where, in one honest line for the UI/مشخصات.
+        'runs_fa' => $id === $active
+            ? 'وبهوک + مینی‌اپ + اتکر روی این سروره'
+            : 'وبهوک/مینی‌اپ/اتکر روی ' . rm_server_label_fa($active)
+                . 'ه؛ این سرور فقط سلف‌های واگذارشده رو اجرا می‌کنه',
+    ];
+}
+
+/* ---- split config + assignment table (authoritative DB) ---- */
+
+function rm_assignment_ddl()
+{
+    return "CREATE TABLE IF NOT EXISTS server_assignment (\n"
+        . "  user_id INTEGER PRIMARY KEY,\n"
+        . "  server_id TEXT NOT NULL,\n"
+        . "  epoch INTEGER NOT NULL DEFAULT 0,\n"
+        . "  updated_at INTEGER NOT NULL DEFAULT 0\n"
+        . ")";
+}
+
+function rm_state_kv_get($pdo, $key, $default = null)
+{
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_state "
+            . "(key TEXT PRIMARY KEY, value TEXT)");
+        $st = $pdo->prepare(
+            "SELECT value FROM selfbot_state WHERE key = ?");
+        $st->execute([$key]);
+        $v = $st->fetchColumn();
+        return $v === false ? $default : $v;
+    } catch (Throwable $e) {
+        return $default;
+    }
+}
+
+function rm_state_kv_set($pdo, $key, $value)
+{
+    $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_state "
+        . "(key TEXT PRIMARY KEY, value TEXT)");
+    $pdo->prepare(
+        "INSERT INTO selfbot_state (key, value) VALUES (?, ?) "
+        . "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        ->execute([$key, (string)$value]);
+}
+
+/* mode: 'off' (everything on the webhook-active server — the
+ * pre-Edit-70 behaviour) | 'split' (ratio_new % of subscriber
+ * accounts on the new server, the rest on the old). */
+function rm_split_config($pdo)
+{
+    $mode = (string)rm_state_kv_get($pdo, 'split_mode', 'off');
+    if ($mode !== 'split') {
+        $mode = 'off';
+    }
+    $ratio = (int)rm_state_kv_get($pdo, 'split_ratio_new', '50');
+    $ratio = max(0, min(100, $ratio));
+    return [
+        'mode' => $mode,
+        'ratio_new' => $ratio,
+        'epoch' => (int)rm_state_kv_get($pdo, 'split_epoch', '0'),
+        'updated_at' => (int)rm_state_kv_get($pdo, 'split_updated_at', '0'),
+    ];
+}
+
+function rm_split_config_set($pdo, $mode, $ratioNew, $now = null)
+{
+    $mode = $mode === 'split' ? 'split' : 'off';
+    $ratioNew = max(0, min(100, (int)$ratioNew));
+    $cur = rm_split_config($pdo);
+    $epoch = $cur['epoch'] + 1;
+    rm_state_kv_set($pdo, 'split_mode', $mode);
+    rm_state_kv_set($pdo, 'split_ratio_new', (string)$ratioNew);
+    rm_state_kv_set($pdo, 'split_epoch', (string)$epoch);
+    rm_state_kv_set($pdo, 'split_updated_at',
+        (string)($now === null ? time() : (int)$now));
+    return ['mode' => $mode, 'ratio_new' => $ratioNew,
+            'epoch' => $epoch,
+            'updated_at' => $now === null ? time() : (int)$now];
+}
+
+/* Deterministic, stable partition. Accounts are ranked by a hash
+ * of their id, so raising the ratio only moves MORE accounts to
+ * the new server (never reshuffles who is already there), and both
+ * sides compute the identical map from the same inputs.
+ * $peerKnownUids: when the peer has reported which accounts it
+ * actually holds a session for, an account that would land on a
+ * server without its session stays on the active server instead
+ * (reported in 'stranded'). The owner is pinned to $activeId. */
+function rm_compute_assignment($uids, $mode, $ratioNew, $activeId,
+                               $ownerId = 0, $knownOn = null)
+{
+    $uids = array_values(array_unique(array_map('intval', (array)$uids)));
+    $map = [];
+    $stranded = [];
+    if ($mode !== 'split') {
+        foreach ($uids as $uid) {
+            $map[$uid] = $activeId;
+        }
+        return ['map' => $map, 'stranded' => $stranded];
+    }
+    $subs = [];
+    foreach ($uids as $uid) {
+        if ($ownerId && $uid === (int)$ownerId) {
+            $map[$uid] = $activeId;
+        } else {
+            $subs[] = $uid;
+        }
+    }
+    usort($subs, function ($a, $b) {
+        $ha = hash('sha256', 'teror-split:' . $a);
+        $hb = hash('sha256', 'teror-split:' . $b);
+        return strcmp($ha, $hb);
+    });
+    $k = (int)round(count($subs) * max(0, min(100, (int)$ratioNew)) / 100);
+    foreach ($subs as $i => $uid) {
+        $target = $i < $k ? 'new' : 'old';
+        if (is_array($knownOn) && isset($knownOn[$target])
+            && is_array($knownOn[$target])
+            && !in_array($uid, $knownOn[$target], true)) {
+            // No session copy on the target volume: running it
+            // there is impossible, stranding it is worse. The
+            // active server keeps it until a DB sync lands it.
+            $stranded[] = $uid;
+            $target = $activeId;
+        }
+        $map[$uid] = $target;
+    }
+    ksort($map);
+    return ['map' => $map, 'stranded' => $stranded];
+}
+
+function rm_assignment_save($pdo, $map, $epoch, $now = null)
+{
+    $now = $now === null ? time() : (int)$now;
+    $pdo->exec(rm_assignment_ddl());
+    $pdo->beginTransaction();
+    try {
+        $pdo->exec("DELETE FROM server_assignment");
+        $st = $pdo->prepare(
+            "INSERT INTO server_assignment "
+            . "(user_id, server_id, epoch, updated_at) VALUES (?, ?, ?, ?)");
+        foreach ((array)$map as $uid => $server) {
+            $st->execute([(int)$uid,
+                $server === 'new' ? 'new' : 'old', (int)$epoch, $now]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+function rm_assignment_load($pdo)
+{
+    try {
+        $pdo->exec(rm_assignment_ddl());
+        $rows = $pdo->query(
+            "SELECT user_id, server_id, epoch FROM server_assignment")
+            ->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return ['map' => [], 'epoch' => 0];
+    }
+    $map = [];
+    $epoch = 0;
+    foreach ($rows as $r) {
+        $map[(int)$r['user_id']] = $r['server_id'] === 'new' ? 'new' : 'old';
+        $epoch = max($epoch, (int)$r['epoch']);
+    }
+    ksort($map);
+    return ['map' => $map, 'epoch' => $epoch];
+}
+
+/* ---- heartbeats (each supervisor reports itself) ---- */
+
+function rm_heartbeat_write($pdo, $serverId, $payload, $now = null)
+{
+    $payload = is_array($payload) ? $payload : [];
+    $payload['server_id'] = $serverId === 'new' ? 'new' : 'old';
+    $payload['at'] = $now === null ? time() : (int)$now;
+    rm_state_kv_set($pdo, 'server_hb_' . $payload['server_id'],
+        json_encode($payload, JSON_UNESCAPED_UNICODE));
+    return $payload;
+}
+
+function rm_heartbeat_read($pdo, $serverId, $now = null)
+{
+    $raw = rm_state_kv_get($pdo,
+        'server_hb_' . ($serverId === 'new' ? 'new' : 'old'), '');
+    $hb = json_decode((string)$raw, true);
+    if (!is_array($hb) || empty($hb['at'])) {
+        return null;
+    }
+    $now = $now === null ? time() : (int)$now;
+    $hb['age_sec'] = max(0, $now - (int)$hb['at']);
+    $hb['online'] = $hb['age_sec'] <= RM_HEARTBEAT_FRESH_SEC;
+    return $hb;
+}
+
+/* ---- cross-instance sync auth ----
+ * Both instances hold the same BOT_TOKEN env var (copied during
+ * provisioning). The sync signature is HMAC over a timestamp with
+ * a key derived from it — the token itself never travels. */
+function rm_sync_signature($botToken, $ts)
+{
+    $key = hash('sha256', 'teror-server-sync-key:' . (string)$botToken, true);
+    return hash_hmac('sha256', 'teror-server-sync:' . (int)$ts, $key);
+}
+
+function rm_sync_verify($botToken, $ts, $sig, $now = null)
+{
+    if ((string)$botToken === '' || (string)$sig === '') {
+        return false;
+    }
+    $now = $now === null ? time() : (int)$now;
+    if (abs($now - (int)$ts) > 300) {
+        return false;
+    }
+    return hash_equals(rm_sync_signature($botToken, (int)$ts),
+        strtolower(trim((string)$sig)));
+}
+
+/* Everything the تنظیمات ریلوی page + مشخصات need about the pair.
+ * $accounts: [['user_id'=>, 'first_name'=>, 'username'=>], ...]
+ * live subscriber rows (caller reads selfbot_accounts). */
+function rm_split_view($pdo, $state, $cfg, $accounts, $ownerId = 0)
+{
+    $cfg = rm_cfg($cfg);
+    $identity = rm_server_identity($state, $cfg);
+    $split = rm_split_config($pdo);
+    $now = rm_now($cfg);
+    $hb = [
+        'old' => rm_heartbeat_read($pdo, 'old', $now),
+        'new' => rm_heartbeat_read($pdo, 'new', $now),
+    ];
+    // Accounts each side is known to hold a session for (from its
+    // heartbeat). Unknown (no heartbeat yet) = assume present, the
+    // transfer imported the DB; a later heartbeat corrects it.
+    $knownOn = [];
+    foreach (['old', 'new'] as $sid) {
+        if (is_array($hb[$sid]) && isset($hb[$sid]['known_uids'])
+            && is_array($hb[$sid]['known_uids'])) {
+            $knownOn[$sid] = array_map('intval', $hb[$sid]['known_uids']);
+        }
+    }
+    $uids = [];
+    $names = [];
+    foreach ((array)$accounts as $a) {
+        $uid = (int)($a['user_id'] ?? 0);
+        if ($uid) {
+            $uids[] = $uid;
+            $names[$uid] = trim((string)($a['first_name'] ?? ''))
+                . (!empty($a['username']) ? ' @' . $a['username'] : '');
+        }
+    }
+    $computed = rm_compute_assignment($uids, $split['mode'],
+        $split['ratio_new'], $identity['active_server'], $ownerId,
+        $knownOn ?: null);
+    $counts = ['old' => 0, 'new' => 0];
+    $list = [];
+    foreach ($computed['map'] as $uid => $sid) {
+        $counts[$sid]++;
+        $list[] = [
+            'user_id' => $uid,
+            'name' => trim($names[$uid] ?? ''),
+            'server_id' => $sid,
+            'server_label_fa' => rm_server_label_fa($sid),
+            'pinned_owner' => $ownerId && $uid === (int)$ownerId,
+            'stranded' => in_array($uid, $computed['stranded'], true),
+        ];
+    }
+    $warnings = [];
+    if ($split['mode'] === 'split') {
+        $warnings[] = 'هر اکانت با سشن و اطلاعات همون سروری که روش اجرا می‌شه کار می‌کنه؛ اطلاعات دو سرور با هم یکی نمی‌شن (ریپلیکیشن نداریم). نسبت رو ثابت نگه دار، هی جابه‌جاش نکن.';
+        $warnings[] = 'وبهوک، مینی‌اپ و اتکرها همیشه فقط روی سرور فعالن؛ تقسیم بار فقط سلف‌هاست. سلف خودت هم روی سرور فعال می‌مونه.';
+        if (!empty($computed['stranded'])) {
+            $warnings[] = count($computed['stranded'])
+                . ' اکانت روی سرور مقصد سشن نداره (احتمالاً بعد از انتقال ساخته شده)؛ فعلاً روی سرور فعال می‌مونه تا بکاپ/دیتابیس به اون سرور برسه.';
+        }
+        $peerHb = $hb[$identity['peer_server']];
+        if ($identity['has_peer'] && !($peerHb['online'] ?? false)) {
+            $warnings[] = 'سرور مقابل الان ضربان نمی‌فرسته (خاموشه یا هنوز آپدیت نشده). اگه بیشتر از '
+                . (int)round(RM_FAILOVER_AFTER_SEC / 60)
+                . ' دقیقه در دسترس نباشه، سرور زنده همه‌ی اکانت‌ها رو خودش اجرا می‌کنه.';
+        }
+    }
+    return [
+        'identity' => $identity,
+        'mode' => $split['mode'],
+        'ratio_new' => $split['ratio_new'],
+        'epoch' => $split['epoch'],
+        'updated_at' => $split['updated_at'],
+        'counts' => $counts,
+        'total' => count($list),
+        'assignment' => $list,
+        'stranded' => $computed['stranded'],
+        'heartbeats' => $hb,
+        'failover_after_sec' => RM_FAILOVER_AFTER_SEC,
+        'warnings_fa' => $warnings,
+        'region_note_fa' => 'اگه پنل روی سرور جدید کنده، اول ریجن رو توی داشبورد ریلوی چک کن: سرور اصلی اروپا (آمستردام) بود؛ ریجن دورتر (مثلاً آمریکا) یعنی پینگ بیشتر تا تلگرام و کندی پنل. ریجن سرویس جدید رو مثل قبلی کن. چند دقیقه‌ی اول بعد از هر دیپلوی هم کش‌ها سردن و پنل کندتره — وارم‌آپ خودکار انجام می‌شه.',
+    ];
+}
+
+/* Persist the authoritative assignment for the computed view so
+ * the local supervisor (and the sync endpoint) read one table.
+ * Called when the owner changes the split and on each sync, so new
+ * accounts join the partition without owner action. */
+function rm_split_refresh_assignment($pdo, $state, $cfg, $accounts,
+                                     $ownerId = 0)
+{
+    $view = rm_split_view($pdo, $state, $cfg, $accounts, $ownerId);
+    $map = [];
+    foreach ($view['assignment'] as $row) {
+        $map[$row['user_id']] = $row['server_id'];
+    }
+    try {
+        rm_assignment_save($pdo, $map, $view['epoch'], rm_now(rm_cfg($cfg)));
+    } catch (Throwable $e) {
+        // Assignment persistence is best-effort here; the sync
+        // payload still carries the computed map.
+    }
+    $view['map'] = $map;
+    return $view;
+}
+
+/* Warm the peer/active instance after a switch or on demand:
+ * a few health-path hits so PHP opcache + the mini-app shell are
+ * hot before Ali opens it (cold first-hit was part of «پنل روی
+ * سرور جدید کنده»). Best-effort, bounded, never throws. */
+function rm_warmup($domain, $cfg = [], $hits = 3)
+{
+    $cfg = rm_cfg($cfg);
+    $domain = rm_clean_domain($domain);
+    if ($domain === '') {
+        return ['ok' => false, 'hits' => 0];
+    }
+    $ok = 0;
+    for ($i = 0; $i < max(1, min(5, (int)$hits)); $i++) {
+        try {
+            $r = rm_http($cfg, 'GET',
+                'https://' . $domain . $cfg['health_path'], [], null);
+            if (($r['status'] ?? 0) === 200) {
+                $ok++;
+            }
+        } catch (Throwable $e) {
+            break;
+        }
+    }
+    return ['ok' => $ok > 0, 'hits' => $ok, 'domain' => $domain];
 }
