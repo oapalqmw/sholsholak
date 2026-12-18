@@ -1340,8 +1340,10 @@
   .anon-section-head{display:flex;align-items:center;gap:8px;margin:14px 2px 8px;
     font-size:14.5px;font-weight:900;color:var(--text)}
   /* Edit 67 — PV/bot/group tabs, date separators, fwd label */
-  .anon-tabs{display:flex;gap:8px;margin:4px 0 12px}
-  .anon-tab{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;
+  .anon-tabs{display:flex;gap:8px;margin:4px 0 12px;overflow-x:auto;
+    padding-bottom:4px;scrollbar-width:none}
+  .anon-tabs::-webkit-scrollbar{display:none}
+  .anon-tab{flex:1 0 auto;display:flex;align-items:center;justify-content:center;gap:7px;
     padding:11px 6px;border-radius:16px;cursor:pointer;font-weight:900;font-size:14px;
     color:var(--text);background:rgba(255,255,255,.05);
     border:1px solid rgba(168,85,247,.35);transition:all .18s}
@@ -1450,6 +1452,48 @@
   .anon-specs-row .k{flex:0 0 118px;color:#c4b5fd;font-weight:900}
   .anon-specs-row .v{flex:1;min-width:0;color:#fff;font-weight:700;
     word-break:break-word;white-space:pre-wrap}
+  /* Edit 70 — profile box replacing the chat box */
+  .anon-profile-box{padding:6px 2px 2px}
+  .anon-profile-photo{width:76px;height:76px;border-radius:50%;
+    margin:4px auto 10px;display:flex;align-items:center;
+    justify-content:center;overflow:hidden;font-size:30px;
+    font-weight:900;color:#fff;background-size:cover;
+    background-position:center;
+    background-image:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    border:2.5px solid rgba(168,85,247,.8);
+    box-shadow:0 0 18px rgba(168,85,247,.45)}
+  .anon-profile-title{text-align:center;font-size:17.5px;
+    font-weight:900;color:var(--text);margin-bottom:12px;
+    word-break:break-word}
+  .anon-profile-row{display:flex;gap:10px;padding:9px 2px;
+    border-bottom:1px solid rgba(255,255,255,.09);font-size:14px;
+    line-height:1.8;cursor:pointer}
+  .anon-profile-row:active{opacity:.6}
+  .anon-profile-row .k{flex:0 0 118px;color:#c4b5fd;font-weight:900}
+  .anon-profile-row .v{flex:1;min-width:0;color:var(--text);
+    font-weight:700;word-break:break-word;white-space:pre-wrap}
+  .anon-profile-row .v.blue{color:#38bdf8}
+  .anon-profile-back{display:block;width:100%;margin-top:16px;
+    cursor:pointer;padding:12px;border-radius:14px;border:none;
+    font-family:inherit;font-size:14.5px;font-weight:900;
+    color:#fff;background:#a855f7}
+  .anon-join-head{font-size:14.5px;font-weight:900;
+    margin:16px 2px 8px;color:var(--text)}
+  .anon-join-row{display:flex;align-items:center;gap:9px;
+    padding:8px 2px;border-bottom:1px solid rgba(255,255,255,.09)}
+  .anon-join-row .lr-avatar{width:36px;height:36px;font-size:14px}
+  .anon-join-main{flex:1;min-width:0}
+  .anon-join-name{font-weight:900;font-size:14px;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .anon-join-sub{font-size:12px;color:var(--muted)}
+  .anon-join-ok,.anon-join-no{border:none;cursor:pointer;
+    padding:8px 14px;border-radius:11px;font-family:inherit;
+    font-size:13px;font-weight:900;color:#fff;flex:0 0 auto}
+  .anon-join-ok{background:#16a34a}
+  .anon-join-no{background:#dc2626}
+  .anon-join-ok:disabled,.anon-join-no:disabled{opacity:.5}
+  .anon-chat-head .anon-head-click{cursor:pointer;display:flex;
+    align-items:center;gap:10px;min-width:0}
   .anon-specs-close{display:block;width:100%;margin-top:16px;cursor:pointer;
     padding:12px;border-radius:14px;border:none;font-family:inherit;
     font-size:14.5px;font-weight:900;color:#fff;background:#a855f7}
@@ -1470,6 +1514,24 @@
     background:linear-gradient(135deg, rgba(168,85,247,.20), rgba(168,85,247,.06));
     box-shadow:0 0 16px rgba(168,85,247,.30);
   }
+  /* Edit 70 — current-server badge (header) + split controls. */
+  .server-badge{
+    display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;
+    font-size:11.5px;font-weight:900;color:#c4b5fd;
+    border:1.5px solid rgba(168,85,247,.55);
+    background:rgba(168,85,247,.14);white-space:nowrap;
+  }
+  .split-row{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
+  .split-chip{
+    cursor:pointer;padding:9px 14px;border-radius:12px;font-family:inherit;
+    font-size:13.5px;font-weight:900;color:var(--text);
+    border:1.5px solid rgba(168,85,247,.45);background:rgba(168,85,247,.08);
+  }
+  .split-chip.on{
+    color:#fff;background:linear-gradient(135deg,var(--acc-deep),var(--acc-solid));
+    box-shadow:0 4px 14px rgba(var(--acc),.45);
+  }
+  .split-range{width:100%;accent-color:#a855f7;margin:2px 0 10px}
 </style>
 </head>
 <body>
@@ -1493,6 +1555,7 @@
         <div class="profile-name" id="profileName">...</div>
         <div class="profile-sub" id="profileSub"></div>
         <span class="role-badge" id="roleBadge" style="display:none"></span>
+        <span class="server-badge" id="serverBadge" style="display:none"></span>
       </div>
       <div class="avatar-wrap"><div class="avatar" id="avatar">T</div><span class="online-dot"></span></div>
     </div>
@@ -2206,6 +2269,11 @@
       // from here.
       {id:"selfmaker", icon:"🤖", title:t("selfmaker_title"), sub:t("selfmaker_sub"), roles:["main_owner"], group:-1, kind:"selfmaker"},
       {id:"owner", icon:"👑", title:t("s_owners"), sub:t("s_owners_sub"), roles:["main_owner"], group:0, kind:"owner", action:"add_owner", delAction:"del_owner", list:"owners", listTitle:t("s_owners_list"), label:t("f_user"), ph:t("f_user_ph")},
+      // Edit 70 — تنظیمات ریلوی got its OWN page (was a box inside
+      // تنظیمات پیشرفته): current-server indicator, transfer,
+      // switch/rollback and the two-server load split. Main
+      // owner only; hidden completely for everyone else.
+      {id:"railway", icon:"🚂", title:"تنظیمات ریلوی", sub:"سرور فعلی، انتقال بین دو سرور و تقسیم بار سلف‌ها — فقط مالک اصلی.", roles:["main_owner"], group:-1, kind:"railway"},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
       // Edit 55 — چت ناشناس right UNDER مدیران, with Ali's cutout
       // purple emoji beside the label (ico-anon-b, same size as
@@ -2293,7 +2361,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=69", { // Edit 69 cache-buster
+    return fetch("api.php?v=70", { // Edit 70 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -2497,10 +2565,25 @@
 
   /* ---------- drawer ---------- */
   var drawer = $("drawer"), overlay = $("overlay"), burger = $("hamburger");
+  // Edit 70 — header current-server badge (main owner only;
+  // the server only sends res.server to the main owner).
+  function paintServerBadge(server){
+    var badge = $("serverBadge");
+    if (!badge) return;
+    if (!server || !server.this_label_fa) {
+      badge.style.display = "none";
+      return;
+    }
+    badge.style.display = "inline-block";
+    badge.textContent = "🖥 " + server.this_label_fa
+      + (server.has_peer
+        ? " • فعال: " + (server.active_label_fa || "—") : "");
+    badge.title = server.runs_fa || "";
+  }
   function refreshRole(cb){
     if (!initData) { if (cb) cb(); return; }
     api("me", {}).then(function(res){
-      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; isRootMainOwner = !!res.is_root_main_owner; renderMenu(); renderCommands(); renderRole(); }
+      if (res && res.ok) { myRole = res.role || myRole; selfAllowed = !!res.self_allowed; anonAccess = !!res.anon_chat; isRootMainOwner = !!res.is_root_main_owner; paintServerBadge(res.server); renderMenu(); renderCommands(); renderRole(); }
       if (cb) cb();
     }).catch(function(){ if (cb) cb(); });
   }
@@ -2596,6 +2679,7 @@
       // Edit 55 — چت ناشناس is invisible without access (not
       // even a locked row).
       if (sec.id === "anonchat" && !anonAccess) return;
+      if (sec.id === "railway" && myRole !== "main_owner") return;
       var allowed = sec.roles.indexOf(myRole) !== -1 ||
         (sec.id === "selfmaker" && selfAllowed) ||
         (sec.id === "anonchat" && anonAccess);
@@ -3070,6 +3154,7 @@
     else if (sec.kind === "admin") buildPermSection(sec, host, "admins", "del_admin", t("del_admin"));
     else if (sec.kind === "owner") { buildAdvancedSettings(host); buildBackupCard(host); buildSelfCard(host); buildPermSection(sec, host, "owners", "del_owner", t("del_owner")); }
     else if (sec.kind === "anonchat") buildAnonChat(host);
+    else if (sec.kind === "railway") buildRailwayBox(host);
     else if (sec.kind === "selfmaker") buildSelfMaker(host);
   }
 
@@ -3370,10 +3455,18 @@
      until it lands the server answers «در حال آماده‌سازی» and
      this UI shows exactly that — never a fake success. The key
      is sent once, cleared from the input, and never echoed. */
+  var lastRailwayRes70 = null; // Edit 70: instant repaint cache
   function buildRailwayBox(host){
     if (myRole !== "main_owner") return;
     var box = manageBox("تنظیمات ریلوی");
     box.id = "railwayBox";
+    // Edit 70 — current-server banner: which server served this
+    // page, which holds webhook/mini-app/attacker, region.
+    var identityEl = document.createElement("div");
+    identityEl.className = "railway-status";
+    identityEl.id = "railwayIdentity";
+    identityEl.textContent = "🖥 سرور فعلی: در حال گرفتن…";
+    box.appendChild(identityEl);
     var status = document.createElement("div");
     status.className = "railway-status";
     status.id = "railwayStatus";
@@ -3416,6 +3509,93 @@
     switchRow.className = "railway-status";
     switchRow.id = "railwaySwitchRow";
     box.appendChild(switchRow);
+    // Edit 70 — load split: mode + ratio (main owner only; the
+    // server enforces it too). Ratio = % of subscriber selves
+    // on the NEW server; owner self + webhook/mini-app/attacker
+    // stay on the active server.
+    var splitHead = document.createElement("div");
+    splitHead.className = "list-head";
+    splitHead.textContent = "⚖️ تقسیم بار بین دو سرور";
+    box.appendChild(splitHead);
+    var splitStatus = document.createElement("div");
+    splitStatus.className = "railway-status";
+    splitStatus.id = "railwaySplitStatus";
+    splitStatus.textContent = "در حال گرفتن وضعیت تقسیم بار…";
+    box.appendChild(splitStatus);
+    var splitModeRow = document.createElement("div");
+    splitModeRow.className = "split-row";
+    splitModeRow.id = "railwaySplitModes";
+    var splitOffBtn = document.createElement("button");
+    splitOffBtn.className = "split-chip";
+    splitOffBtn.id = "railwaySplitOff";
+    splitOffBtn.textContent = "خاموش — همه روی سرور فعال";
+    var splitOnBtn = document.createElement("button");
+    splitOnBtn.className = "split-chip";
+    splitOnBtn.id = "railwaySplitOn";
+    splitOnBtn.textContent = "تقسیم بار روشن";
+    splitModeRow.appendChild(splitOffBtn);
+    splitModeRow.appendChild(splitOnBtn);
+    box.appendChild(splitModeRow);
+    var splitRatioRow = document.createElement("div");
+    splitRatioRow.className = "split-row";
+    splitRatioRow.id = "railwaySplitRatios";
+    var ratioChips = [];
+    [0, 25, 50, 75, 100].forEach(function(r){
+      var chip = document.createElement("button");
+      chip.className = "split-chip";
+      chip.textContent = r + "٪ روی سرور جدید";
+      chip.setAttribute("data-ratio", String(r));
+      chip.addEventListener("click", function(){
+        splitRatio = r;
+        splitRange.value = String(r);
+        paintSplitControls();
+      });
+      ratioChips.push(chip);
+      splitRatioRow.appendChild(chip);
+    });
+    box.appendChild(splitRatioRow);
+    var splitRange = document.createElement("input");
+    splitRange.type = "range";
+    splitRange.min = "0"; splitRange.max = "100"; splitRange.step = "5";
+    splitRange.className = "split-range";
+    splitRange.id = "railwaySplitRange";
+    splitRange.addEventListener("input", function(){
+      splitRatio = parseInt(splitRange.value, 10) || 0;
+      paintSplitControls();
+    });
+    box.appendChild(mkField("نسبت دقیق (٪ سلف‌ها روی سرور جدید)", splitRange));
+    var splitMode = "off", splitRatio = 50;
+    function paintSplitControls(){
+      splitOffBtn.className = "split-chip" + (splitMode === "off" ? " on" : "");
+      splitOnBtn.className = "split-chip" + (splitMode === "split" ? " on" : "");
+      ratioChips.forEach(function(chip){
+        chip.className = "split-chip"
+          + (parseInt(chip.getAttribute("data-ratio"), 10) === splitRatio
+            ? " on" : "");
+      });
+    }
+    splitOffBtn.addEventListener("click", function(){
+      splitMode = "off"; paintSplitControls();
+    });
+    splitOnBtn.addEventListener("click", function(){
+      splitMode = "split"; paintSplitControls();
+    });
+    var splitSaveBtn = submitBtn("⚖️ اعمال تقسیم بار", function(btn){
+      var text = splitMode === "split"
+        ? "تقسیم بار روشن بشه؟ " + splitRatio
+          + "٪ سلف‌ها میرن روی سرور جدید، بقیه روی سرور اصلی.\n\n"
+          + "هر اکانت با سشن و اطلاعات همون سرور کار می‌کنه و اطلاعات دو سرور یکی نمی‌شن. وب‌هوک/مینی‌اپ/اتکر و سلف خودت روی سرور فعال می‌مونن."
+        : "تقسیم بار خاموش بشه؟ همه‌ی سلف‌ها برمی‌گردن روی سرور فعال.";
+      if (!window.confirm(text)) return;
+      railwayCall("railway_split_set",
+        {mode: splitMode, ratio_new: splitRatio}, btn);
+    });
+    splitSaveBtn.id = "railwaySplitSaveBtn";
+    box.appendChild(splitSaveBtn);
+    var splitList = document.createElement("div");
+    splitList.className = "railway-status";
+    splitList.id = "railwaySplitList";
+    box.appendChild(splitList);
     var pollTimer = null, lastRes = null;
     function fmtBytes(n){
       if (n === null || n === undefined) return "نامشخص";
@@ -3449,6 +3629,7 @@
       return s;
     }
     function paintRailway(res){
+      if (res) lastRailwayRes70 = res;
       lastRes = res || lastRes;
       res = lastRes || {};
       var hasKey = !!res.has_key;
@@ -3480,6 +3661,62 @@
       }
       stepsEl.textContent = lines.length
         ? "مراحل انتقال:\n" + lines.join("\n") : "";
+      // Edit 70 identity banner + header badge stay in sync.
+      var ident70 = res.identity
+        || (res.split && res.split.identity) || null;
+      if (ident70) {
+        paintServerBadge(ident70);
+        identityEl.textContent = "🖥 این صفحه از روی: "
+          + (ident70.this_label_fa || "—")
+          + (ident70.this_domain ? "\n🌐 " + ident70.this_domain : "")
+          + (ident70.region ? "\n📍 ریجن: " + ident70.region : "")
+          + "\n" + (ident70.runs_fa || "")
+          + (ident70.has_peer
+            ? "\nسرور مقابل: " + (ident70.peer_label_fa || "")
+              + (ident70.peer_domain ? " (" + ident70.peer_domain + ")" : "")
+            : "\nسرور دومی وجود نداره.");
+      }
+      var split70 = res.split || null;
+      if (split70) {
+        splitMode = split70.mode === "split" ? "split" : "off";
+        splitRatio = (split70.ratio_new === null
+          || split70.ratio_new === undefined)
+          ? splitRatio : split70.ratio_new;
+        splitRange.value = String(splitRatio);
+        paintSplitControls();
+        var hb70 = split70.heartbeats || {};
+        function hbLine(sid, label){
+          var hb = hb70[sid];
+          if (!hb) return label + ": ضربانی ثبت نشده";
+          return label + ": " + (hb.online ? "آنلاین ✅" : "آفلاین/بی‌ضربان ⚠️")
+            + " (آخرین ضربان " + (hb.age_sec || 0) + " ثانیه پیش)"
+            + (hb.failover ? " — در حالت فیل‌اوور 🚨" : "")
+            + (hb.running_uids
+              ? " — " + hb.running_uids.length + " اکانت در حال اجرا" : "");
+        }
+        splitStatus.textContent = "⚖️ تقسیم بار: "
+          + (split70.mode === "split"
+            ? "روشن — " + split70.ratio_new
+              + "٪ روی سرور جدید (" + ((split70.counts || {}).new || 0)
+              + " اکانت)، " + ((split70.counts || {}).old || 0)
+              + " اکانت روی سرور اصلی"
+            : "خاموش — همه‌ی سلف‌ها روی سرور فعال")
+          + "\n" + hbLine("old", "🖥 سرور اصلی")
+          + "\n" + hbLine("new", "🆕 سرور جدید")
+          + ((split70.warnings_fa || []).length
+            ? "\n\n⚠️ " + split70.warnings_fa.join("\n⚠️ ") : "")
+          + (split70.region_note_fa
+            ? "\n\n🐌 " + split70.region_note_fa : "");
+        var rows70 = (split70.assignment || []).map(function(a){
+          return (a.server_id === "new" ? "🆕 " : "🖥 ")
+            + (a.name || ("ID: " + a.user_id))
+            + " ← " + (a.server_label_fa || a.server_id)
+            + (a.pinned_owner ? " (سلف خودت — روی سرور فعال)" : "")
+            + (a.stranded ? " ⚠️ سشن روی مقصد نیست؛ روی فعال مونده" : "");
+        });
+        splitList.textContent = rows70.length
+          ? "واگذاری اکانت‌ها:\n" + rows70.join("\n") : "";
+      }
       switchRow.textContent = "🔀 سوییچ بین دو سرور — فعال: "
         + (res.active_target === "new" ? "سرور جدید ✅" : "سرور فعلی ✅")
         + (res.new_domain ? "\nسرور جدید: " + res.new_domain : "\nسرور جدید هنوز ساخته نشده")
@@ -3577,6 +3814,10 @@
     refreshBtn.id = "railwayStatusBtn";
     box.appendChild(refreshBtn);
     host.appendChild(box);
+    // Edit 70 cache: repaint the last known state instantly
+    // (cold server / slow region must not blank the page),
+    // then refresh in the background.
+    if (lastRailwayRes70) paintRailway(lastRailwayRes70);
     railwayCall("railway_status", {}, null, true);
     return box;
   }
@@ -3645,7 +3886,23 @@
     buildSpeedBox(host);
     buildAnonAccessBox(host);
     buildMainOwnerBox(host);
-    buildRailwayBox(host);
+    // Edit 70: تنظیمات ریلوی moved to its own page; keep a
+    // doorway here so it stays findable from the old spot.
+    if (myRole === "main_owner") {
+      var linkBox = manageBox("🚂 تنظیمات ریلوی");
+      linkBox.id = "railwayLinkBox";
+      var linkNote = document.createElement("div");
+      linkNote.className = "list-empty";
+      linkNote.textContent = "سرور فعلی، انتقال بین دو سرور و تقسیم بار سلف‌ها توی صفحه‌ی خودش هست.";
+      linkBox.appendChild(linkNote);
+      var linkBtn = submitBtn("باز کردن تنظیمات ریلوی", function(){
+        var sec = SECTIONS.filter(function(x){ return x.id === "railway"; })[0];
+        if (sec) openSection(sec);
+      });
+      linkBtn.id = "railwayLinkBtn";
+      linkBox.appendChild(linkBtn);
+      host.appendChild(linkBox);
+    }
   }
 
   /* Edit 55/56 — چت ناشناس: same box structure as the اسپم box,
@@ -4157,11 +4414,26 @@
         }
         // Edit 67 — پیوی/بات/گروه as tabs with counts (was
         // one long scroll list, «سه ساعت باید اسکرول کنی»).
+        var allGroups70 = (data && data.groups) || [];
+        var allChans70 = (data && data.channels) || [];
+        function byRole70(list, role){
+          return list.filter(function(g){
+            return g.role === role; });
+        }
         var sections = [
           ["pv", "پیوی‌ها", (data && data.pv) || []],
           ["bots", "بات‌ها", (data && data.bots) || []],
-          ["groups", "گروه‌ها", (data && data.groups) || []],
-          ["channels", "چنل‌ها", (data && data.channels) || []]
+          ["groups", "گروه‌ها", allGroups70],
+          ["channels", "چنل‌ها", allChans70],
+          // Edit 70 — role tabs beside the kind tabs.
+          ["owner_groups", "اونر گپ",
+            byRole70(allGroups70, "creator")],
+          ["admin_groups", "ادمین گپ",
+            byRole70(allGroups70, "admin")],
+          ["owner_channels", "اونر چنل",
+            byRole70(allChans70, "creator")],
+          ["admin_channels", "ادمین چنل",
+            byRole70(allChans70, "admin")]
         ];
         var tabs = document.createElement("div");
         tabs.className = "anon-tabs";
@@ -4399,7 +4671,13 @@
     };
     var head = document.createElement("div");
     head.className = "anon-chat-head";
-    head.appendChild(avatarEl(group.title || "?",
+    // Edit 70 — header profile (avatar + name) is clickable:
+    // opens the profile box replacing the chat box.
+    var headClick = document.createElement("div");
+    headClick.className = "anon-head-click";
+    headClick.id = "anonHeadProfile";
+    headClick.title = "مشخصات پروفایل";
+    headClick.appendChild(avatarEl(group.title || "?",
       group.photo || (isSelf ? null
         : "photo.php?chat=" + group.id)));
     var ht = document.createElement("div");
@@ -4414,7 +4692,8 @@
       : (group.members != null ? faNum(group.members) + " عضو" : "") +
         (group.is_admin === false ? " • ربات اصلی ادمین نیست" : "");
     ht.appendChild(hn); ht.appendChild(hs);
-    head.appendChild(ht);
+    headClick.appendChild(ht);
+    head.appendChild(headClick);
     var back = document.createElement("button");
     back.className = "anon-back";
     back.id = "anonBackBtn";
@@ -4426,6 +4705,242 @@
     });
     head.appendChild(back);
     body.appendChild(head);
+    /* Edit 70 — profile box replacing the chat box: small
+       circle photo top-center, copyable username / numeric
+       ID / specs (tap a row to copy), pending join requests
+       with قبول/رد for groups, بازگشت returns to the chat
+       (chat DOM + poll stay alive underneath, just hidden). */
+    function openAnonProfileBox(){
+      haptic("light");
+      var hidden70 = Array.prototype.slice.call(body.children)
+        .map(function(el){
+          return [el, el.style.display]; });
+      hidden70.forEach(function(pair){
+        pair[0].style.display = "none"; });
+      var box70 = document.createElement("div");
+      box70.className = "anon-profile-box";
+      box70.id = "anonProfileBox";
+      body.appendChild(box70);
+      function close70(){
+        box70.remove();
+        hidden70.forEach(function(pair){
+          pair[0].style.display = pair[1]; });
+      }
+      function render70(info, errMsg, loading70){
+        box70.innerHTML = "";
+        info = info || {};
+        var title70 = info.title || group.title
+          || ("ID: " + group.id);
+        var photo70 = info.photo || group.photo
+          || (isSelf ? null : "photo.php?chat=" + group.id);
+        var ph70 = document.createElement("div");
+        ph70.className = "anon-profile-photo";
+        ph70.textContent = String(title70).trim().charAt(0)
+          || "?";
+        if (photo70) {
+          var im70 = new Image();
+          im70.onload = function(){
+            ph70.textContent = "";
+            ph70.style.backgroundImage =
+              'url("' + photo70 + '")';
+          };
+          im70.src = photo70;
+        }
+        box70.appendChild(ph70);
+        var tt70 = document.createElement("div");
+        tt70.className = "anon-profile-title";
+        tt70.textContent = title70;
+        box70.appendChild(tt70);
+        function row70(k, v, copyVal, blue){
+          if (v == null || v === "") return;
+          var r = document.createElement("div");
+          r.className = "anon-profile-row";
+          r.title = "برای کپی بزن";
+          var kk = document.createElement("span");
+          kk.className = "k"; kk.textContent = k;
+          var vv = document.createElement("span");
+          vv.className = "v" + (blue ? " blue" : "");
+          vv.textContent = String(v);
+          r.appendChild(kk); r.appendChild(vv);
+          r.addEventListener("click", function(){
+            copyText(String(copyVal != null ? copyVal : v));
+          });
+          box70.appendChild(r);
+        }
+        var uname70 = info.username || group.username || "";
+        if (uname70) {
+          row70("یوزرنیم", "@" + String(uname70).replace(/^@/, ""),
+            "@" + String(uname70).replace(/^@/, ""), true);
+        }
+        row70("آیدی عددی", String(info.id != null
+          ? info.id : group.id));
+        if (info.user_id && String(info.user_id)
+            !== String(info.id)) {
+          row70("آیدی کاربر", String(info.user_id));
+        }
+        var kindFa70 = {pv: "پیوی", bot: "بات",
+          group: "گروه", channel: "چنل"}[info.kind
+          || group.kind] || "";
+        if (kindFa70) row70("نوع", kindFa70);
+        if (info.role_label) row70("نقش تو", info.role_label);
+        else if (group.role) {
+          row70("نقش تو", group.role === "creator"
+            ? "اونر" : "ادمین");
+        }
+        var members70 = info.members != null
+          ? info.members : group.members;
+        if (members70 != null) {
+          row70("اعضا", faNum(members70), members70);
+        }
+        if (info.admins != null) {
+          row70("مدیرها", faNum(info.admins), info.admins);
+        }
+        if (info.online != null) {
+          row70("آنلاین", faNum(info.online), info.online);
+        }
+        if (info.phone) row70("شماره", info.phone, info.phone, true);
+        if (info.bio) row70("بیو", info.bio);
+        if (info.description) row70("توضیحات", info.description);
+        if (info.invite_link) {
+          row70("لینک دعوت", info.invite_link,
+            info.invite_link, true);
+        }
+        if (info.common_chats != null) {
+          row70("گروه‌های مشترک", faNum(info.common_chats),
+            info.common_chats);
+        }
+        if (info.premium) row70("پریمیوم", "بله ✅", "premium");
+        if (info.verified) row70("تاییدشده", "بله ✅", "verified");
+        if (loading70) {
+          var ld70 = document.createElement("div");
+          ld70.className = "list-empty";
+          ld70.textContent = "در حال گرفتن مشخصات…";
+          box70.appendChild(ld70);
+        }
+        if (errMsg) {
+          var e70 = document.createElement("div");
+          e70.className = "anon-err";
+          e70.textContent = "❌ مشخصات گرفته نشد — " + errMsg;
+          box70.appendChild(e70);
+        }
+        // Join requests (group/channel profile only).
+        var reqs70 = info.join_requests || null;
+        if (reqs70) {
+          var jh70 = document.createElement("div");
+          jh70.className = "anon-join-head";
+          jh70.textContent = "درخواست‌های عضویت ("
+            + faNum(reqs70.length) + ")";
+          box70.appendChild(jh70);
+          if (!reqs70.length) {
+            var je70 = document.createElement("div");
+            je70.className = "list-empty";
+            je70.textContent = "درخواست عضویتی نیست.";
+            box70.appendChild(je70);
+          }
+          reqs70.forEach(function(req){
+            var jr = document.createElement("div");
+            jr.className = "anon-join-row";
+            jr.setAttribute("data-anon-join-user",
+              String(req.user_id));
+            jr.appendChild(avatarEl(req.title || "?",
+              req.photo || null));
+            var jm = document.createElement("div");
+            jm.className = "anon-join-main";
+            var jn = document.createElement("div");
+            jn.className = "anon-join-name";
+            jn.textContent = req.title
+              || ("ID: " + req.user_id);
+            var js = document.createElement("div");
+            js.className = "anon-join-sub";
+            js.textContent = (req.username
+              ? "@" + req.username + " • " : "")
+              + "ID: " + req.user_id;
+            jm.appendChild(jn); jm.appendChild(js);
+            jr.appendChild(jm);
+            function decide70(approved, btn, other){
+              btn.disabled = true; other.disabled = true;
+              function done70(err){
+                if (gen !== anonGen) return;
+                if (err) {
+                  btn.disabled = false; other.disabled = false;
+                  toast("❌ " + err, true);
+                  return;
+                }
+                haptic("success");
+                toast(approved ? "✅ درخواست قبول شد"
+                  : "🚫 درخواست رد شد");
+                jr.remove();
+                info.join_requests = (info.join_requests || [])
+                  .filter(function(x){
+                    return String(x.user_id)
+                      !== String(req.user_id); });
+                jh70.textContent = "درخواست‌های عضویت ("
+                  + faNum(info.join_requests.length) + ")";
+              }
+              if (isSelf) {
+                anonSelfApi("anon_join_decide_self",
+                  account.id,
+                  {chat_id: group.id, user_id: req.user_id,
+                   approved: approved ? 1 : 0},
+                  function(err){ done70(err); });
+              } else {
+                anonApi("anon_join_decide",
+                  {chat_id: group.id, user_id: req.user_id,
+                   approved: approved ? 1 : 0},
+                  function(err){ done70(err); });
+              }
+            }
+            var okBtn = document.createElement("button");
+            okBtn.className = "anon-join-ok";
+            okBtn.textContent = "قبول";
+            var noBtn = document.createElement("button");
+            noBtn.className = "anon-join-no";
+            noBtn.textContent = "رد";
+            okBtn.addEventListener("click", function(){
+              decide70(true, okBtn, noBtn); });
+            noBtn.addEventListener("click", function(){
+              decide70(false, noBtn, okBtn); });
+            jr.appendChild(okBtn);
+            jr.appendChild(noBtn);
+            box70.appendChild(jr);
+          });
+        }
+        var back70 = document.createElement("button");
+        back70.className = "anon-profile-back";
+        back70.id = "anonProfileBackBtn";
+        back70.textContent = "بازگشت";
+        back70.addEventListener("click", function(){
+          haptic("light"); close70(); });
+        box70.appendChild(back70);
+      }
+      render70({}, null, true);
+      if (isSelf) {
+        anonSelfApi("anon_chat_profile", account.id,
+          {chat_id: group.id}, function(err, data){
+            if (gen !== anonGen
+                || !document.body.contains(box70)) return;
+            if (err) { render70({}, err, false); return; }
+            render70((data && data.profile) || {}, null, false);
+          });
+      } else {
+        api("anon_group_info", {chat_id: group.id})
+          .then(function(res){
+            if (gen !== anonGen
+                || !document.body.contains(box70)) return;
+            if (!(res && res.ok)) {
+              render70({}, (res && res.error)
+                || t("err_generic"), false);
+              return;
+            }
+            render70(res.data || {}, null, false);
+          }).catch(function(){
+            if (document.body.contains(box70)) {
+              render70({}, t("err_conn"), false);
+            }
+          });
+      }
+    }
+    headClick.addEventListener("click", openAnonProfileBox);
     // Edit 61 — search inside چت ناشناس: filters the loaded
     // messages by text / sender name / username as you type.
     var searchRow = document.createElement("div");
@@ -5338,34 +5853,59 @@
       }
       var txt = document.createElement("span");
       txt.className = "anon-text";
-      // Edit 68 — links/@usernames blue; click copies.
+      // Edit 68/70 — links/@usernames blue; click copies.
+      // Edit 70: server entities first (attacker text_link
+      // hidden URLs were invisible before — entities_json was
+      // stored but never sent/rendered); regex linkifies the
+      // plain segments between entities.
       (function(){
         var raw = m.text || "";
-        var re = /(https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|@[A-Za-z0-9_]{3,})/g;
-        var last = 0, mm;
-        while ((mm = re.exec(raw)) !== null) {
-          if (mm.index > last) {
-            txt.appendChild(document.createTextNode(
-              raw.slice(last, mm.index)));
-          }
+        function linkSpan(val, copyVal){
           var link = document.createElement("span");
           link.className = "anon-link";
-          link.textContent = mm[0];
-          (function(val){
-            link.addEventListener("click", function(e){
-              e.stopPropagation();
-              copyText(val);
-              haptic("success");
-              
-            });
-          })(mm[0]);
-          txt.appendChild(link);
-          last = mm.index + mm[0].length;
+          link.textContent = val;
+          link.title = "برای کپی بزن";
+          link.addEventListener("click", function(e){
+            e.stopPropagation();
+            copyText(copyVal || val);
+            haptic("success");
+          });
+          return link;
         }
-        if (last < raw.length) {
-          txt.appendChild(document.createTextNode(
-            raw.slice(last)));
+        function plainSeg(seg){
+          if (!seg) return;
+          var re = /(https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|@[A-Za-z0-9_]{3,})/g;
+          var last = 0, mm;
+          while ((mm = re.exec(seg)) !== null) {
+            var val = mm[0].replace(/[.,!?،؛:»)]+$/, "");
+            if (!val) continue;
+            if (mm.index > last) {
+              txt.appendChild(document.createTextNode(
+                seg.slice(last, mm.index)));
+            }
+            txt.appendChild(linkSpan(val, val));
+            last = mm.index + val.length;
+            re.lastIndex = last;
+          }
+          if (last < seg.length) {
+            txt.appendChild(document.createTextNode(
+              seg.slice(last)));
+          }
         }
+        var ents = (m.entities || []).filter(function(e){
+          return e && e.length > 0 && e.offset >= 0
+            && e.offset + e.length <= raw.length;
+        }).sort(function(a, b){ return a.offset - b.offset; });
+        var pos = 0;
+        ents.forEach(function(e){
+          if (e.offset < pos) return;
+          plainSeg(raw.slice(pos, e.offset));
+          var slice = raw.slice(e.offset, e.offset + e.length);
+          txt.appendChild(linkSpan(slice,
+            e.url || slice));
+          pos = e.offset + e.length;
+        });
+        plainSeg(raw.slice(pos));
       })();
       bubble.appendChild(txt);
       var meta = document.createElement("span");
@@ -9210,6 +9750,7 @@
           selfAllowed = !!res.self_allowed; // Edit 33
           anonAccess = !!res.anon_chat; // Edit 55
           isRootMainOwner = !!res.is_root_main_owner; // Edit 63
+          paintServerBadge(res.server); // Edit 70
           // Edit 48 — no denial screen anymore: a plain user
           // (no subscription) sees the main page with its locked
           // cards, exactly as before Edit 47.

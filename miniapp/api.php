@@ -246,6 +246,80 @@ $initData = $input["initData"] ?? "";
 // server can answer in the same language (Edit 17).
 $reqLang = ($input["lang"] ?? "fa") === "en" ? "en" : "fa";
 
+
+/* Edit 70 — server_sync: the PEER instance's supervisor polls the
+   webhook-active instance for the authoritative split config +
+   assignment and reports its heartbeat in the same call. Volumes
+   are not shared between the two Railway services, so this HTTPS
+   sync (HMAC-signed with a key derived from the bot token both
+   instances hold; the token never travels) is what keeps the
+   partition disjoint — a local DB flag alone could not. No
+   Telegram initData here: the caller is our own other server. */
+if ($action === "server_sync") {
+    header("Cache-Control: no-store, no-cache, must-revalidate");
+    require_once __DIR__ . "/../railway_migrate.php";
+    global $db;
+    $ts70 = (int)($input["ts"] ?? 0);
+    if (!rm_sync_verify(TOKEN, $ts70, (string)($input["sig"] ?? ""))) {
+        apiOut(["ok" => false, "error" => "sync auth failed"], 401);
+    }
+    try {
+        $state70 = rm_db_load($db);
+    } catch (Throwable $e) {
+        $state70 = null;
+    }
+    if ($state70 === null) {
+        $state70 = rm_new_state(getenv("RAILWAY_PUBLIC_DOMAIN") ?: "");
+    }
+    $cfg70 = ["old_domain" => getenv("RAILWAY_PUBLIC_DOMAIN") ?: ""];
+    $identity70 = rm_server_identity($state70, $cfg70);
+    // Record the caller's heartbeat (running/known accounts).
+    $peer70 = (($input["server_id"] ?? "") === "new") ? "new" : "old";
+    if ($peer70 !== $identity70["this_server"]) {
+        try {
+            rm_heartbeat_write($db, $peer70, [
+                "domain" => (string)($input["domain"] ?? ""),
+                "region" => $input["region"] ?? null,
+                "running_uids" => array_map("intval",
+                    (array)($input["running_uids"] ?? [])),
+                "known_uids" => array_map("intval",
+                    (array)($input["known_uids"] ?? [])),
+                "failover" => !empty($input["failover"]),
+                "epoch_seen" => (int)($input["epoch_seen"] ?? 0),
+            ]);
+        } catch (Throwable $e) {
+        }
+    }
+    $accounts70 = [];
+    try {
+        $rows70 = $db->query(
+            "SELECT user_id, username, first_name, expires_at "
+            . "FROM selfbot_accounts")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows70 as $r70) {
+            $exp70 = (int)($r70["expires_at"] ?? 0);
+            if ($exp70 === 0 || $exp70 > time()) {
+                $accounts70[] = $r70;
+            }
+        }
+    } catch (Throwable $e) {
+    }
+    $accounts70[] = ["user_id" => (int)OWNER_ID,
+        "first_name" => "اونر اصلی (رودی)", "username" => ""];
+    $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
+        $accounts70, (int)OWNER_ID);
+    apiOut([
+        "ok" => true,
+        "identity" => $identity70,
+        "mode" => $view70["mode"],
+        "ratio_new" => $view70["ratio_new"],
+        "epoch" => $view70["epoch"],
+        "assignment" => $view70["map"],
+        "stranded" => $view70["stranded"],
+        "heartbeats" => $view70["heartbeats"],
+        "server_time" => time(),
+    ]);
+}
+
 $user = validateInitData($initData);
 if ($user === false) {
     apiOut(["ok" => false, "error" => "احراز هویت ناموفق — مینی اپ رو از داخل تلگرام باز کن."], 401);
@@ -451,6 +525,9 @@ switch ($action) {
             // root-only (server enforces it too).
             "is_root_main_owner" => isRootMainOwner($uid),
             "is_main_owner" => $isMain,
+            // Edit 70: current-server indicator (main owner only;
+            // infra detail is not shown to other roles).
+            "server" => $isMain ? terorServerIdentity() : null,
         ]);
 
     case "get_settings":
@@ -1381,6 +1458,20 @@ switch ($action) {
         apiOut(["ok" => true, "done" => true, "text" => "",
             "data" => $gi69["data"] ?? []]);
 
+    case "anon_join_decide":
+        // Edit 70 — قبول/رد درخواست عضویت (attacker group).
+        if (!anonChatHasAccess($callerUid)) {
+            apiOut(["ok" => false,
+                "error" => "به چت ناشناس دسترسی نداری."], 403);
+        }
+        $jd70 = anonJoinDecide($callerUid, $input);
+        if (empty($jd70["ok"])) {
+            apiOut(["ok" => false,
+                "error" => $jd70["error"] ?? "خطا."], 400);
+        }
+        apiOut(["ok" => true, "done" => true, "text" => "",
+            "data" => $jd70["data"] ?? []]);
+
     case "anon_accounts":
         // Edit 64 — accounts row: attacker (default) + self
         // accounts (main owner only; granted users: attacker).
@@ -1399,6 +1490,8 @@ switch ($action) {
     case "anon_contacts":
     case "anon_delete_self":
     case "anon_profile":
+    case "anon_chat_profile":
+    case "anon_join_decide_self":
         // Edit 64 — self-account chat: queued to that account's
         // own self process. Normal chat ONLY: any attacker
         // mode (spam/for/enemy/repeat/cancel/delete/…) is
@@ -1438,6 +1531,9 @@ switch ($action) {
                         ?? $input["msg_ids"] ?? [])))),
             "chat_title" => mb_substr((string)($input["chat_title"]
                 ?? ""), 0, 200),
+            // Edit 70 — join-request decide target.
+            "user_id" => (int)($input["user_id"] ?? 0),
+            "approved" => !empty($input["approved"]),
         ];
         if ($action === "anon_self_send"
             && $payload64["text"] === "") {
@@ -1447,7 +1543,9 @@ switch ($action) {
         $nonce64 = anonQueueSelfAction($acct64,
             $action === "anon_save_self" ? "anon_save"
                 : ($action === "anon_delete_self"
-                    ? "anon_delete" : $action),
+                    ? "anon_delete"
+                    : ($action === "anon_join_decide_self"
+                        ? "anon_join_decide" : $action)),
             $payload64);
         if (!$nonce64) {
             apiOut(["ok" => false,
@@ -1472,14 +1570,18 @@ switch ($action) {
                 "anon_self_history", "anon_self_send",
                 "anon_save", "anon_save_self",
                 "anon_contacts", "anon_delete",
-                "anon_delete_self", "anon_profile"], true)) {
+                "anon_delete_self", "anon_profile",
+                "anon_chat_profile", "anon_join_decide",
+                "anon_join_decide_self"], true)) {
             apiOut(["ok" => false, "error" => "اکشن نامعتبر."],
                 400);
         }
         $r64 = anonSelfResult($acct64,
             $act64 === "anon_save_self" ? "anon_save"
                 : ($act64 === "anon_delete_self"
-                    ? "anon_delete" : $act64),
+                    ? "anon_delete"
+                    : ($act64 === "anon_join_decide_self"
+                        ? "anon_join_decide" : $act64)),
             (string)($input["nonce"] ?? ""));
         apiOut(["ok" => true, "done" => $r64["done"],
             "text" => $r64["text"], "data" => $r64["data"]]);
@@ -1531,6 +1633,7 @@ switch ($action) {
     case "railway_switch":
     case "railway_rollback":
     case "railway_reset":
+    case "railway_split_set":
         // Edit 62 — تنظیمات ریلوی, real backend (main owner only).
         // Root cause of the stuck «در حال آماده‌سازی»: this case was
         // a hard-coded stub that never called railway_migrate.php,
@@ -1596,8 +1699,34 @@ switch ($action) {
                 "running_on_new" => false, // set by caller vs state domain
             ];
         };
-        $rwPayload62 = function ($state62, $cfg62, $hasKey62, $extra62 = []) {
+        $rwAccounts70 = function () use ($db) {
+            $out70 = [];
+            try {
+                $rows70 = $db->query(
+                    "SELECT user_id, username, first_name, expires_at "
+                    . "FROM selfbot_accounts")->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($rows70 as $r70) {
+                    $exp70 = (int)($r70["expires_at"] ?? 0);
+                    if ($exp70 === 0 || $exp70 > time()) $out70[] = $r70;
+                }
+            } catch (Throwable $e) {
+            }
+            $out70[] = ["user_id" => (int)OWNER_ID,
+                "first_name" => "اونر اصلی (رودی)", "username" => ""];
+            return $out70;
+        };
+        $rwPayload62 = function ($state62, $cfg62, $hasKey62, $extra62 = [])
+            use ($db, $rwAccounts70) {
             $view62 = rm_status_view($state62, $cfg62);
+            // Edit 70: identity + split view ride every railway
+            // payload so the page paints the current server and
+            // the load split from the same response.
+            try {
+                $view62["split"] = rm_split_view($db, $state62, $cfg62,
+                    $rwAccounts70(), (int)OWNER_ID);
+            } catch (Throwable $e) {
+                $view62["split"] = null;
+            }
             return array_merge([
                 "ok" => true,
                 "ready" => true,
@@ -1704,6 +1833,49 @@ switch ($action) {
         // ---- start / retry / switch / rollback / reset / status
         list($state62, $cfg62) = $rwLoad62();
         $hasKey62 = $rwGetKey62() !== "";
+        if ($action === "railway_split_set") {
+            // Edit 70 load split (main owner only — the whole
+            // railway case is). Only meaningful once a peer
+            // exists; without one, refuse honestly instead of
+            // pretending accounts moved.
+            $ident70 = rm_server_identity($state62, $cfg62);
+            if (!$ident70["is_active_server"]) {
+                apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                    "ok" => false,
+                    "error_message" => "تقسیم بار فقط از سرور فعال (" . $ident70["active_label_fa"] . ") تنظیم می‌شه؛ این صفحه روی " . $ident70["this_label_fa"] . "ه.",
+                    "message" => "تقسیم بار فقط از سرور فعال تنظیم می‌شه.",
+                ]));
+            }
+            $mode70 = (($input["mode"] ?? "") === "split")
+                ? "split" : "off";
+            $ratio70 = max(0, min(100,
+                (int)($input["ratio_new"] ?? 50)));
+            if ($mode70 === "split" && empty($state62["domain"])) {
+                apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                    "ok" => false,
+                    "error_message" => "سرور دومی وجود نداره؛ اول انتقال به سرور جدید رو کامل کن بعد تقسیم بار رو روشن کن.",
+                    "message" => "سرور دومی وجود نداره؛ اول انتقال به سرور جدید رو کامل کن بعد تقسیم بار رو روشن کن.",
+                ]));
+            }
+            try {
+                rm_split_config_set($db, $mode70, $ratio70);
+                rm_split_refresh_assignment($db, $state62, $cfg62,
+                    $rwAccounts70(), (int)OWNER_ID);
+                rm_write_server_info($db, $state62, $cfg62);
+            } catch (Throwable $e) {
+                apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                    "ok" => false,
+                    "error_message" => "ذخیره‌ی تقسیم بار ناموفق بود.",
+                    "message" => "ذخیره‌ی تقسیم بار ناموفق بود.",
+                ]));
+            }
+            apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
+                "message" => $mode70 === "split"
+                    ? "تقسیم بار روشن شد ✅ " . $ratio70
+                        . "٪ سلف‌ها روی سرور جدید، بقیه روی سرور اصلی. سرور مقابل حداکثر تا یه دقیقه دیگه خودش رو هماهنگ می‌کنه."
+                    : "تقسیم بار خاموش شد؛ همه‌ی سلف‌ها روی سرور فعال اجرا می‌شن.",
+            ]));
+        }
         if ($action === "railway_start" || $action === "railway_retry") {
             if (!$hasKey62) {
                 apiOut($rwPayload62($state62, $cfg62, false, [
