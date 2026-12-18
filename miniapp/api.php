@@ -360,7 +360,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 88, "legacy_route" => true,
+        "ok" => true, "sync_v" => 89, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
@@ -1551,6 +1551,7 @@ switch ($action) {
     case "anon_self_send":
     case "anon_save_self":
     case "anon_contacts":
+    case "anon_delete_password":
     case "anon_delete_self":
     case "anon_profile":
     case "anon_chat_profile":
@@ -1569,7 +1570,8 @@ switch ($action) {
                 "error" => "این اکانت سلف در دسترس نیست."], 403);
         }
         if (in_array($action,
-                ["anon_save_self", "anon_contacts"], true)
+                ["anon_save_self", "anon_contacts",
+                 "anon_delete_password"], true)
             && !isMainOwner($callerUid)) {
             apiOut(["ok" => false,
                 "error" => "سیو فقط برای اونر اصلیه."], 403);
@@ -1598,6 +1600,20 @@ switch ($action) {
             "user_id" => (int)($input["user_id"] ?? 0),
             "approved" => !empty($input["approved"]),
         ];
+        if ($action === "anon_delete_password") {
+            // Edit 89: password encrypted before queueing;
+            // plaintext never stored/logged.
+            $pw89 = (string)($input["password"] ?? "");
+            if ($pw89 === "") {
+                apiOut(["ok" => false,
+                    "error" => "گذرواژه رو وارد کن."], 400);
+            }
+            $nonce89 = bin2hex(random_bytes(8));
+            $payload64["_nonce"] = $nonce89;
+            $payload64["password_enc"] =
+                terorEncryptSecret89($pw89, $nonce89);
+            $pw89 = "";
+        }
         if ($action === "anon_self_send"
             && $payload64["text"] === "") {
             apiOut(["ok" => false,
@@ -1633,6 +1649,7 @@ switch ($action) {
                 "anon_self_history", "anon_self_send",
                 "anon_save", "anon_save_self",
                 "anon_contacts", "anon_delete",
+                "anon_delete_password",
                 "anon_delete_self", "anon_profile",
                 "anon_chat_profile", "anon_join_decide",
                 "anon_join_decide_self"], true)) {

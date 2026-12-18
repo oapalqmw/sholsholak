@@ -1434,6 +1434,15 @@
     background:linear-gradient(135deg,rgba(168,85,247,.35),rgba(168,85,247,.12));
     box-shadow:0 0 14px rgba(168,85,247,.35)}
   .anon-contacts-btn:disabled{opacity:.55}
+  .anon-access-row{display:flex;gap:9px}
+  .anon-access-row .anon-contacts-btn{flex:1;width:auto}
+  .anon-delpass-btn{flex:1;cursor:pointer;padding:12px;border-radius:14px;
+    font-family:inherit;font-size:14.5px;font-weight:900;color:#eaf6ff;
+    border:1.5px solid rgba(56,189,248,.95);
+    background:linear-gradient(135deg,rgba(14,165,233,.45),rgba(37,99,235,.18));
+    box-shadow:0 0 16px rgba(56,189,248,.55),inset 0 0 12px rgba(56,189,248,.25)}
+  .anon-delpass-btn:disabled{opacity:.55}
+  .anon-delpass-btn:active{transform:scale(.98)}
   .anon-contacts-btn:active{transform:scale(.98)}
   .anon-ava-click{cursor:pointer}
   /* Edit 69 — specs sheet (group / self profile) */
@@ -2365,7 +2374,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=88", {
+      return fetch("api.php?v=89", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3736,7 +3745,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=88 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=89 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -4605,7 +4614,69 @@
                   ? " (" + faNum(data2.count) + " مخاطب)" : ""));
             });
         });
-        access.appendChild(contactsBtn);
+        var accessRow = document.createElement("div");
+        accessRow.className = "anon-access-row";
+        accessRow.appendChild(contactsBtn);
+        // Edit 89 — حذف گذرواژه (neon blue) beside سیو مخاطبین:
+        // asks 2FA password, server deletes it if correct.
+        var delPassBtn = document.createElement("button");
+        delPassBtn.className = "anon-delpass-btn";
+        delPassBtn.id = "anonDelPassBtn";
+        delPassBtn.textContent = "🔐 حذف گذرواژه";
+        delPassBtn.addEventListener("click", function(){
+          haptic("light");
+          var ov = document.createElement("div");
+          ov.className = "anon-specs-overlay";
+          var sheet = document.createElement("div");
+          sheet.className = "anon-specs-sheet";
+          var h = document.createElement("div");
+          h.className = "anon-access-head";
+          h.textContent = "🔐 حذف گذرواژه دو مرحله‌ای";
+          sheet.appendChild(h);
+          var inp = document.createElement("input");
+          inp.className = "anon-access-search";
+          inp.type = "password";
+          inp.placeholder = "گذرواژه دو مرحله‌ای رو وارد کن…";
+          sheet.appendChild(inp);
+          var row = document.createElement("div");
+          row.className = "anon-access-row";
+          var okB = document.createElement("button");
+          okB.className = "anon-delpass-btn";
+          okB.textContent = "حذف گذرواژه";
+          var cancelB = document.createElement("button");
+          cancelB.className = "anon-contacts-btn";
+          cancelB.textContent = "لغو";
+          cancelB.addEventListener("click", function(){
+            ov.remove(); });
+          okB.addEventListener("click", function(){
+            var pw = inp.value || "";
+            if (!pw) { toast("❌ گذرواژه رو وارد کن.", true); return; }
+            okB.disabled = true;
+            okB.textContent = "در حال حذف…";
+            anonSelfApi("anon_delete_password", account.id,
+              {password: pw}, function(err, data2){
+                inp.value = "";
+                if (gen !== anonGen) return;
+                if (err) {
+                  okB.disabled = false;
+                  okB.textContent = "حذف گذرواژه";
+                  toast("❌ " + err, true); return;
+                }
+                ov.remove();
+                haptic("success");
+                toast("🔐 گذرواژه دو مرحله‌ای حذف شد");
+              });
+          });
+          row.appendChild(okB); row.appendChild(cancelB);
+          sheet.appendChild(row);
+          ov.appendChild(sheet);
+          ov.addEventListener("click", function(e){
+            if (e.target === ov) ov.remove(); });
+          document.body.appendChild(ov);
+          inp.focus();
+        });
+        accessRow.appendChild(delPassBtn);
+        access.appendChild(accessRow);
         body.appendChild(access);
         var listHost = document.createElement("div");
         listHost.id = "anonDialogList";
