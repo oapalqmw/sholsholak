@@ -130,6 +130,8 @@ try {
                 'region' => $input['region'] ?? null,
                 'running_uids' => array_map('intval',
                     (array)($input['running_uids'] ?? [])),
+                'connected_uids' => array_map('intval',
+                    (array)($input['connected_uids'] ?? [])),
                 'known_uids' => array_map('intval',
                     (array)($input['known_uids'] ?? [])),
                 'failover' => !empty($input['failover']),
@@ -225,10 +227,25 @@ try {
     $computed = rm_compute_assignment($uids, $view['mode'],
         $view['ratio_new'], $identity['active_server'], $ownerId, null);
     $map = $computed['map'];
+    // Edit 75: $map is DESIRED; never persist as effective.
+    // Merge caller handover records (newer wins).
     try {
-        rm_assignment_save($db, $map, $view['epoch'], $now);
+        $remoteHo = $input['handover'] ?? null;
+        if (is_array($remoteHo) && $remoteHo) {
+            $localHo = json_decode((string)rm_state_kv_get(
+                $db, 'split_handover_json', '{}'), true);
+            if (!is_array($localHo)) $localHo = [];
+            foreach ($remoteHo as $k => $v) {
+                if (!is_array($v)) continue;
+                $cur = $localHo[$k] ?? [];
+                $rAt = (int)($v['since'] ?? $v['started'] ?? 0);
+                $cAt = (int)($cur['since'] ?? $cur['started'] ?? 0);
+                if ($rAt >= $cAt) $localHo[$k] = $v;
+            }
+            rm_state_kv_set($db, 'split_handover_json',
+                json_encode($localHo, JSON_UNESCAPED_UNICODE));
+        }
     } catch (Throwable $e) {
-        // Best-effort: the response still carries the map.
     }
 
     // Outgoing bundles for ALL live accounts (+ owner), not only
@@ -314,7 +331,10 @@ try {
         'ratio_new' => $view['ratio_new'],
         'epoch' => $view['epoch'],
         'split_updated_at' => $view['updated_at'] ?? 0,
-        'assignment' => $map,
+        'assignment' => $map, // desired (Edit 75)
+        'desired_assignment' => $map,
+        'handover' => json_decode((string)rm_state_kv_get(
+            $db, 'split_handover_json', '{}'), true) ?: [],
         'stranded' => $stranded,
         'heartbeats' => $view['heartbeats'],
         'server_time' => $now,

@@ -2364,14 +2364,16 @@ function rm_compute_assignment($uids, $mode, $ratioNew, $activeId,
     $stranded = [];
     if ($mode !== 'split') {
         foreach ($uids as $uid) {
-            $map[$uid] = $activeId;
+            // Edit 75: owner home is old, never moves with split.
+            $map[$uid] = ($ownerId && $uid === (int)$ownerId)
+                ? 'old' : $activeId;
         }
         return ['map' => $map, 'stranded' => $stranded];
     }
     $subs = [];
     foreach ($uids as $uid) {
         if ($ownerId && $uid === (int)$ownerId) {
-            $map[$uid] = $activeId;
+            $map[$uid] = 'old'; // Edit 75 owner home
         } else {
             $subs[] = $uid;
         }
@@ -2543,7 +2545,7 @@ function rm_split_view($pdo, $state, $cfg, $accounts, $ownerId = 0)
     $warnings = [];
     if ($split['mode'] === 'split') {
         $warnings[] = 'سشن، هلپر و اطلاعات هر اکانت هر ۳۰ ثانیه رمزنگاری‌شده بین دو سرور همگام می‌شه (ادیت ۷۳)؛ اکانتی که می‌ره روی سرور جدید واقعاً اونجا کار می‌کنه. نسبت رو ثابت نگه دار، هی جابه‌جاش نکن.';
-        $warnings[] = 'وبهوک، مینی‌اپ و اتکرها همیشه فقط روی سرور فعالن؛ تقسیم بار فقط سلف‌هاست. سلف خودت هم روی سرور فعال می‌مونه.';
+        $warnings[] = 'وبهوک، مینی‌اپ و اتکرها همیشه فقط روی سرور فعالن؛ تقسیم بار فقط سلف‌هاست. سلف خودت همیشه روی سرور اصلی می‌مونه و با تقسیم جابه‌جا نمی‌شه؛ هر اکانتی هم که روی سرور مقصد وصل نشه خودکار برمی‌گرده سرور قبلی.';
         if (!empty($computed['stranded'])) {
             $warnings[] = count($computed['stranded'])
                 . ' اکانت هنوز روی سرور مقصد سشن نداره؛ با اولین همگام‌سازی موفق (حدود ۳۰ ثانیه بعد از دیپلوی هر دو سرور) سشنش می‌رسه و اونجا اجرا می‌شه.';
@@ -2584,12 +2586,11 @@ function rm_split_refresh_assignment($pdo, $state, $cfg, $accounts,
     foreach ($view['assignment'] as $row) {
         $map[$row['user_id']] = $row['server_id'];
     }
-    try {
-        rm_assignment_save($pdo, $map, $view['epoch'], rm_now(rm_cfg($cfg)));
-    } catch (Throwable $e) {
-        // Assignment persistence is best-effort here; the sync
-        // payload still carries the computed map.
-    }
+    // Edit 75: this map is DESIRED only. Persisting it as the
+    // effective assignment was the root cause of all selves
+    // dying on split enable (source stopped accounts before
+    // target proved connected). Python supervisor owns the
+    // effective cache + trial/failback state machine.
     $view['map'] = $map;
     return $view;
 }
