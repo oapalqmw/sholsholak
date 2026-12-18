@@ -745,6 +745,21 @@ def set_state(key, value, path=None):
 
 
 
+def get_join_gap(path=None):
+    """Edit 74: user-chosen forced-join gap 3-20s, default 10."""
+    try:
+        return max(3, min(20, int(float(
+            get_state("join_gap_seconds", "10", path=path) or 10))))
+    except (TypeError, ValueError):
+        return 10
+
+
+def set_join_gap(seconds, path=None):
+    gap = max(3, min(20, int(seconds)))
+    set_state("join_gap_seconds", str(gap), path=path)
+    return gap
+
+
 # Edit 57 — global feature switches (main-owner kill-switches):
 # every panel option + mini-app control option, stored in the
 # MAIN db so one tap disables the feature for ALL users.
@@ -1181,8 +1196,14 @@ def split_config():
         epoch = int(_main_state_get("split_epoch", "0") or 0)
     except (TypeError, ValueError):
         epoch = 0
+    try:
+        updated = int(_main_state_get("split_updated_at", "0") or 0)
+    except (TypeError, ValueError):
+        updated = 0
     return {"mode": "split" if mode == "split" else "off",
-            "ratio_new": max(0, min(100, ratio)), "epoch": epoch}
+            "explicit": mode == "split",
+            "ratio_new": max(0, min(100, ratio)), "epoch": epoch,
+            "updated_at": updated}
 
 
 def compute_assignment(uids, mode, ratio_new, active_id,
@@ -1659,6 +1680,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
         "known_uids": known,
         "failover": bool(state.get("failover")),
         "epoch_seen": cfg["epoch"],
+        "split": cfg,
         "bundles_enc": _sync_encrypt(
             token, json.dumps(bundles, ensure_ascii=False)),
     }
@@ -1784,15 +1806,23 @@ def refresh_split(running_uids, live_uids, state):
             if isinstance(hb, dict):
                 _main_state_set("server_hb_" + sid,
                                 json.dumps(hb, ensure_ascii=False))
-        if not identity["is_active_server"]:
+        _r_at = int(data73.get("split_updated_at") or 0)
+        _r_epoch = int(data73.get("epoch") or 0)
+        if (not identity["is_active_server"]
+                or _r_at > cfg.get("updated_at", 0)
+                or (_r_at == cfg.get("updated_at", 0)
+                    and _r_epoch > cfg.get("epoch", 0))):
             cfg = {"mode": data73.get("mode") or "off",
+                   "explicit": bool(data73.get("explicit")),
                    "ratio_new": int(data73.get("ratio_new") or 50),
-                   "epoch": int(data73.get("epoch") or 0)}
+                   "epoch": _r_epoch, "updated_at": _r_at}
             _main_state_set("split_mode", cfg["mode"])
             _main_state_set("split_explicit",
                             "1" if data73.get("explicit") else "0")
             _main_state_set("split_ratio_new", str(cfg["ratio_new"]))
             _main_state_set("split_epoch", str(cfg["epoch"]))
+            _main_state_set("split_updated_at",
+                            str(cfg.get("updated_at", 0)))
             assignment = {int(u): sid for u, sid in
                           (data73.get("assignment") or {}).items()}
             if assignment:
@@ -17121,7 +17151,10 @@ class SelfBot:
         transport = _AutoclickerTransport(self)
         engine = autoclicker54.AutoclickerEngine(
             transport, on_update=edit_checklist,
-            run_id=reg_token)
+            run_id=reg_token,
+            join_gap_base=float(get_join_gap()),
+            join_ledger_load=transport.join_ledger_load,
+            join_ledger_save=transport.join_ledger_save)
         self._autoclicker_engine = engine
         self._autoclicker_transport = transport
         snapshot = engine.snapshot()

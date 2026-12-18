@@ -930,14 +930,28 @@ def render_page(uid, page, state, extra=None, db_path=None):
         ]
         return text, kb
     if page == "autoclicker":
+        gap74 = M.get_join_gap(path=db_path)
         text = ("<b>🤖 شناسایی جوین اجباری:</b>\n\n"
                 "<code>شناسایی جوین اجباری</code>\n\n"
                 "روی پیام یا لینک ربات جوین اجباری ریپلای کن و دستور "
-                "رو بزن، یا از اینجا لینکش رو بده.")
-        kb = [
-            [btn("شناسایی جوین اجباری", "hac:start", "primary")],
-            [btn("↩️ بازگشت", "hm:menu", "danger")],
-        ]
+                "رو بزن، یا از اینجا لینکش رو بده.\n\n"
+                "⏱ فاصله‌ی جوین شدن چنل‌ها: <b>%d ثانیه</b> "
+                "(از ۳ تا ۲۰ ثانیه، پیش‌فرض ۱۰؛ کمتر = سریع‌تر ولی "
+                "ریسک لیمیت بیشتر)" % gap74)
+        kb = [[btn("شناسایی جوین اجباری", "hac:start", "primary")]]
+        row = []
+        for g in (3, 5, 7, 10, 13, 16, 20):
+            row.append(btn(("✅ " if g == gap74 else "")
+                           + "%d ثانیه" % g,
+                           "hac:gap:%d" % g,
+                           "success" if g == gap74 else "primary"))
+            if len(row) == 4:
+                kb.append(row); row = []
+        if row:
+            kb.append(row)
+        kb.append([btn("➖ ۱ ثانیه", "hac:gap:-1", "danger"),
+                   btn("➕ ۱ ثانیه", "hac:gap:+1", "success")])
+        kb.append([btn("↩️ بازگشت", "hm:menu", "danger")])
         return text, kb
     if page == "group":
         # Edit 54 — a button for EVERY group command. Guard
@@ -2751,6 +2765,14 @@ def handle_callback(uid, token, cb, db_path=None):
                 "<b>🤖 شناسایی جوین اجباری:</b>\n\n"
                 "لینک ربات رو به همین پیام ریپلای کن.",
                 back_keyboard_to("hm:autoclicker"), db_path=db_path,
+                chat_id=chat_id, message_id=msg_id))
+        if data.startswith("hac:gap:"):
+            raw = data[len("hac:gap:"):]
+            cur = M.get_join_gap(path=db_path)
+            nxt = cur + int(raw) if raw[:1] in "+-" else int(raw)
+            M.set_join_gap(nxt, path=db_path)
+            return finish_edit(show_page(
+                token, uid, "autoclicker", db_path=db_path,
                 chat_id=chat_id, message_id=msg_id))
         if data in ("hac:continue", "hac:leave"):
             M.queue_helper_action(

@@ -218,7 +218,7 @@ warmed account around 15-30 joins/day and a fresh one at 3-5,
 and retrying before a FloodWait expires makes limits worse.
 Those numbers are heuristics, not official limits, so the
 default is deliberately slow: the gap after a join attempt
-escalates 18s, 25s, 32s, ... (+7s each subsequent join, capped
+escalates from the user-chosen base (default 10s, 3-20s; +7s each subsequent join, capped
 at 60s) plus 0-5s jitter, measured from the previous attempt
 (so time spent answering a prompt counts).  Leaves pace too
 (12s, 17s, ... capped at 45s + jitter; bounded cleanup).
@@ -1440,7 +1440,7 @@ class AutoclickerEngine:
                  gate_wait=6.0, gate_retry=15.0,
                  rng=None, join_daily_cap=20,
                  join_ledger_load=None, join_ledger_save=None,
-                 join_gap_base=18.0, join_gap_step=7.0,
+                 join_gap_base=10.0, join_gap_step=7.0,
                  join_gap_max=60.0, join_jitter=5.0,
                  leave_gap_base=12.0, leave_gap_step=5.0,
                  leave_gap_max=45.0, leave_jitter=5.0,
@@ -1917,7 +1917,7 @@ class AutoclickerEngine:
         """Pace the next join attempt.  Returns False when
         this channel must be skipped (owner chose skip over
         waiting out a recorded cooldown).  Pacing mode waits
-        until last_attempt + escalating gap (18s +7s per
+        until last_attempt + escalating gap (base 10s default +7s per
         subsequent join today, cap 60s, + jitter); explicit
         mode keeps the legacy fixed between-channel sleep."""
         await self._ensure_ledger()
@@ -2718,7 +2718,7 @@ class AutoclickerEngine:
             return left_count
 
     async def _join_channels(self, channels):
-        """Join paced apart (Edit 73: escalating 18s+7s gap
+        """Join paced apart (Edit 73/74: escalating base+7s gap
         capped 60s + jitter and a rolling-24h cap by default;
         legacy fixed 3s/5s gaps when explicitly configured);
         diagnose + ask Ali on every limit/failure, apply the
