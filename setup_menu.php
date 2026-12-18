@@ -25,13 +25,13 @@ $result = bot("setChatMenuButton", [
         // page, so a new query string forces it to fetch the new
         // version instead of the cached one. Bump on every mini-app
         // change that must reach users immediately.
-        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/?v=78"],
+        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/?v=79"],
     ]),
 ]);
 
 echo json_encode([
     "ok" => !empty($result["ok"]),
     "menu_button" => "miniapp",
-    "url" => "https://sholsholak-production.up.railway.app/miniapp/?v=78",
+    "url" => "https://sholsholak-production.up.railway.app/miniapp/?v=79",
     "telegram_says" => $result,
 ], JSON_UNESCAPED_UNICODE);
