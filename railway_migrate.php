@@ -2226,7 +2226,7 @@ if (!defined('RM_PEER_STALE_SEC')) {
 // other service never redeployed (the «users still on new»
 // confusion after switching back to old).
 if (!defined('RM_SYNC_V')) {
-    define('RM_SYNC_V', 78);
+    define('RM_SYNC_V', 81);
 }
 
 /* Edit 77 — ONE canonical label per server, used by every
@@ -2260,7 +2260,10 @@ function rm_server_identity($state, $cfg = [])
     $id = strtolower(trim((string)($cfg['server_id']
         ?? (getenv('TEROR_SERVER_ID') ?: ''))));
     if ($id !== 'old' && $id !== 'new') {
-        if ($own !== '' && $newDomain !== '' && $own === $newDomain) {
+        if ($own !== '' && $newDomain !== '' && $own === $newDomain
+                && $newDomain !== $oldDomain) {
+            // Edit 81: stale copy recording old domain as
+            // state['domain'] must not make old identify as new.
             $id = 'new';
         } elseif ($own !== '' && $oldDomain !== '' && $own === $oldDomain) {
             $id = 'old';
@@ -2438,9 +2441,11 @@ function rm_compute_assignment($uids, $mode, $ratioNew, $activeId,
     $stranded = [];
     if ($mode !== 'split') {
         foreach ($uids as $uid) {
-            // Edit 75: owner home is old, never moves with split.
-            $map[$uid] = ($ownerId && $uid === (int)$ownerId)
-                ? 'old' : $activeId;
+            // Edit 81: align with Python compute_assignment —
+            // split OFF = ALL on old (peer standby). PHP used
+            // activeId here, so the two sides disagreed on
+            // desired and double-ran / stood down wrongly.
+            $map[$uid] = 'old';
         }
         return ['map' => $map, 'stranded' => $stranded];
     }
@@ -3602,6 +3607,27 @@ function rm_bundle_apply_section($targetPdo, $sectionData, $allowlist, $uid)
             if (($spec['scope'] ?? '') === 'login'
                 && in_array('id', $localCols, true)) {
                 $row['id'] = 1;
+            }
+            if ($table === 'helper_panel_state'
+                && in_array('panel_photo_file_id', $localCols, true)) {
+                // Edit 81: local panel photo runtime state wins
+                // over a peer bundle (mid-summon overwrite).
+                try {
+                    $cur81 = $targetPdo->prepare(
+                        'SELECT panel_photo_file_id, '
+                        . 'panel_photo_pending FROM '
+                        . 'helper_panel_state WHERE user_id = ?');
+                    $cur81->execute([(int)$uid]);
+                    $curRow81 = $cur81->fetch(PDO::FETCH_ASSOC);
+                    if ($curRow81
+                        && !empty($curRow81['panel_photo_file_id'])) {
+                        $row['panel_photo_file_id'] =
+                            $curRow81['panel_photo_file_id'];
+                        $row['panel_photo_pending'] =
+                            $curRow81['panel_photo_pending'] ?? 0;
+                    }
+                } catch (Throwable $e) {
+                }
             }
             $cols = [];
             $vals = [];

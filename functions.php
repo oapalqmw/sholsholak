@@ -9193,8 +9193,9 @@ function terorServerIdentity()
     $own = $clean(getenv('RAILWAY_PUBLIC_DOMAIN') ?: '');
     $id = strtolower(trim((string)(getenv('TEROR_SERVER_ID') ?: '')));
     if ($id !== 'old' && $id !== 'new') {
-        if ($own !== '' && $newDomain !== '' && $own === $newDomain) {
-            $id = 'new';
+        if ($own !== '' && $newDomain !== '' && $own === $newDomain
+                && $newDomain !== $oldDomain) {
+            $id = 'new'; // Edit 81 stale-domain guard
         } else {
             $id = 'old';
         }

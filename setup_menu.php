@@ -17,6 +17,12 @@ header("Content-Type: application/json; charset=utf-8");
 require_once __DIR__ . "/config.php";
 require_once __DIR__ . "/functions.php";
 
+// Edit 81: menu button must point at THIS service's domain
+// (webhook-active server), not a hardcoded old domain —
+// otherwise the mini app opens the standby server's stale DB.
+$ownDomain81 = getenv("RAILWAY_PUBLIC_DOMAIN")
+    ?: "sholsholak-production.up.railway.app";
+$miniUrl81 = "https://" . $ownDomain81 . "/miniapp/?v=81";
 $result = bot("setChatMenuButton", [
     "menu_button" => json_encode([
         "type" => "web_app",
@@ -25,13 +31,13 @@ $result = bot("setChatMenuButton", [
         // page, so a new query string forces it to fetch the new
         // version instead of the cached one. Bump on every mini-app
         // change that must reach users immediately.
-        "web_app" => ["url" => "https://sholsholak-production.up.railway.app/miniapp/?v=80"],
+        "web_app" => ["url" => $miniUrl81],
     ]),
 ]);
 
 echo json_encode([
     "ok" => !empty($result["ok"]),
     "menu_button" => "miniapp",
-    "url" => "https://sholsholak-production.up.railway.app/miniapp/?v=80",
+    "url" => $miniUrl81,
     "telegram_says" => $result,
 ], JSON_UNESCAPED_UNICODE);
