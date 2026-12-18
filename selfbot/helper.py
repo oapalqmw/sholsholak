@@ -106,7 +106,7 @@ LOG_TAG = "[helper]"
 LONG_POLL_TIMEOUT = 30
 API_TIMEOUT = 15
 # How often the supervisor re-reads the self_helper rows.
-RESCAN_SECONDS = 30
+RESCAN_SECONDS = 5  # Edit 89: new helper picked up in 5s, not 30
 # Processed update_ids are kept this long (they only matter for the
 # redelivery window after a restart or a lost offset).
 SEEN_PRUNE_SECONDS = 24 * 3600
@@ -3418,7 +3418,7 @@ async def poll_token(key, uid, token, db_path):
         # and retry — the rescan keeps the task, so a fixed token
         # is picked up without a restart.
         while True:
-            await asyncio.sleep(TOKEN_ERROR_SLEEP)
+            await asyncio.sleep(15)  # Edit 89: new-user takeover retry fast
             if await take_over(key, uid, token):
                 break
     try:

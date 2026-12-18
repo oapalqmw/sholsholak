@@ -2234,7 +2234,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 88,
+        "action": "server_sync", "v": 2, "sync_v": 89,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -3714,7 +3714,14 @@ def get_helper(user_id=None, path=None):
             r = c.execute(
                 "SELECT * FROM self_helper WHERE user_id = ?", (uid,)
             ).fetchone()
-            return dict(r) if r else None
+            if r:
+                return dict(r)
+        # Edit 89: a NEW user's helper row can land in the MAIN
+        # db (sync/bundle) while their self reads its own db —
+        # summon said no_helper and پنل broke for new users.
+        if path is None and os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
+            return get_helper(uid, path=MAIN_DB_PATH)
+        return None
     except Exception as e:
         log("helper read failed:", e)
         return None
@@ -10173,9 +10180,15 @@ class SelfBot:
                 photo_ready = False
             log("panel: no inline result — webhook cleared, "
                 "retrying text panel")
-            await asyncio.sleep(1.0)
-            clicked, token = await self._summon_inline(
-                event.chat_id, "پنل", "panel", hint=hint)
+            # Edit 89: a NEW helper may not be polled yet
+            # (rescan/takeover) — retry a few times over ~6s
+            # instead of one 1s retry then text fallback.
+            for _try89 in range(3):
+                await asyncio.sleep(2.0)
+                clicked, token = await self._summon_inline(
+                    event.chat_id, "پنل", "panel", hint=hint)
+                if clicked is not False:
+                    break
         if clicked is False:
             if not self._panel_last_fail:
                 self._panel_last_fail = "error"
@@ -10983,6 +10996,49 @@ class SelfBot:
         return {"ok": True, "saved": saved,
                 "count": len(msgs)}
 
+    async def _anon_delete_password(self, payload):
+        """Edit 89 — حذف گذرواژه: remove 2FA if password correct.
+        Password arrives encrypted (HMAC keystream, bot token),
+        is never logged/stored, payload row scrubbed by caller."""
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        enc = str((payload or {}).get("password_enc") or "")
+        nonce = str((payload or {}).get("_nonce") or "")
+        token = os.environ.get("BOT_TOKEN", "") or ""
+        try:
+            import base64, hashlib, hmac as _hm
+            raw = base64.b64decode(enc)
+            ct, mac = raw[:-32], raw[-32:]
+            key = hashlib.sha256(token.encode()).digest()
+            if not _hm.compare_digest(mac, _hm.new(key, nonce.encode()+ct, hashlib.sha256).digest()):
+                return {"error": "گذرواژه نرسید — دوباره تلاش کن."}
+            ks = b""
+            i = 0
+            while len(ks) < len(ct):
+                ks += _hm.new(key, nonce.encode()+bytes([i]), hashlib.sha256).digest(); i += 1
+            password = bytes(a ^ b for a, b in zip(ct, ks)).decode()
+        except Exception:
+            return {"error": "گذرواژه نرسید — دوباره تلاش کن."}
+        if not password:
+            return {"error": "گذرواژه رو وارد کن."}
+        try:
+            ok = await asyncio.wait_for(
+                self.client.edit_2fa(current_password=password,
+                                     new_password=None), timeout=30)
+        except Exception as e:
+            name = type(e).__name__ + str(e)
+            if "PASSWORD_HASH_INVALID" in name or "PasswordHashInvalid" in name:
+                return {"error": "گذرواژه اشتباهه."}
+            if "Flood" in name:
+                return {"error": "تلگرام محدود کرده — یکم دیگه دوباره تلاش کن."}
+            log("delete 2fa failed:", type(e).__name__)
+            return {"error": "حذف گذرواژه نشد — دوباره تلاش کن."}
+        finally:
+            password = ""
+        if ok is False:
+            return {"error": "گذرواژه اشتباهه یا گذرواژه‌ای تنظیم نشده."}
+        return {"ok": True}
+
     async def _anon_contacts(self, payload):
         if not self.client or not self.me:
             return {"error": "سلف این اکانت وصل نیست."}
@@ -11338,6 +11394,7 @@ class SelfBot:
             if name in ("anon_dialogs", "anon_self_history",
                         "anon_self_send", "anon_save",
                         "anon_contacts", "anon_delete",
+                        "anon_delete_password",
                         "anon_profile", "anon_chat_profile",
                         "anon_join_decide"):
                 # Edit 64 — چت ناشناس self-account chat.
@@ -11349,6 +11406,8 @@ class SelfBot:
                     data = await self._anon_save(payload)
                 elif name == "anon_contacts":
                     data = await self._anon_contacts(payload)
+                elif name == "anon_delete_password":
+                    data = await self._anon_delete_password(payload)
                 elif name == "anon_delete":
                     data = await self._anon_delete(payload)
                 elif name == "anon_profile":
@@ -15442,6 +15501,10 @@ class SelfBot:
         set_state("panel_instances", "{}")
         set_state("helper_on", "1")
         set_helper_row(token, bot_id, username, self.owner_id)
+        # Edit 89: init panel state row for the new user now,
+        # so first پنل never races a missing row.
+        set_panel_state(self.owner_id, page="menu", panel_kind="text",
+                        panel_photo_file_id="", panel_photo_pending=0)
         await self._notify(
             event,
             # Edit 41 — the panel summons the helper into the chat
@@ -15861,6 +15924,12 @@ class SelfBot:
             except Exception:
                 pass
         finally:
+            if action == "mini_anon_delete_password":
+                try:
+                    with db() as c:
+                        c.execute("UPDATE helper_actions SET payload='{}' WHERE id=?", (row.get("id"),))
+                except Exception:
+                    pass
             ids = getattr(self, "_action_row_ids", None)
             if ids is not None:
                 ids.discard((row or {}).get("id"))
@@ -15953,6 +16022,7 @@ class SelfBot:
                     "mini_anon_dialogs", "mini_anon_self_history",
                     "mini_anon_self_send", "mini_anon_save",
                     "mini_anon_contacts", "mini_anon_delete",
+                    "mini_anon_delete_password",
                     "mini_anon_profile", "mini_anon_chat_profile",
                     "mini_anon_join_decide"):
                 log("helper action %s ignored: self is off" % action)
