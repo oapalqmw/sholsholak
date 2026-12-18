@@ -1664,7 +1664,14 @@ def login_pinned_here(uid, identity=None, path=None):
     identity = identity or server_identity(path=path)
     if not identity["has_peer"]:
         return True
-    return account_assigned_here(uid, identity, path)
+    # Edit 85: login is pinned to the ACTIVE (webhook/mini-app)
+    # server, NOT the split assignment. The mini app writes
+    # code_requested into the active server's DB; pinning to the
+    # assigned peer meant nobody consumed it (peer DB lagged by
+    # sync, process_up read stale) — «در حال راه‌اندازیه» forever.
+    # After login the session replicates and assignment/lease
+    # hands the account to its split server.
+    return bool(identity["is_active_server"])
 
 
 def known_session_uids(uids):
@@ -2154,7 +2161,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 84,
+        "action": "server_sync", "v": 2, "sync_v": 85,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -19287,6 +19294,20 @@ class SelfBot:
                             run_here70.add(uid70)
                     elif target70 == ident70["this_server"]:
                         run_here70.add(uid70)
+                # Edit 85: pending login runs HERE if this is the
+                # active server, even if split assigns peer.
+                if ident70["is_active_server"]:
+                    for uid70 in list(active - run_here70):
+                        try:
+                            _lr = get_login_row(user_db_path(uid70)) or {}
+                        except Exception:
+                            _lr = {}
+                        if (_lr.get("state") or "") in (
+                                "code_requested", "code_sent",
+                                "verifying", "needs_password",
+                                "verifying_password",
+                                "session_requested"):
+                            run_here70.add(uid70)
                 stopped70 = active - run_here70
                 if stopped70:
                     log("supervisor: split — %d account(s) belong "
