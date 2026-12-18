@@ -808,6 +808,28 @@ function rm_http($cfg, $method, $url, $headers = [], $body = null)
             'body' => (string)($r['body'] ?? ''),
         ];
     }
+    if (!function_exists('curl_init')) {
+        // Edit 76: no-curl fallback (streams) — missing extension
+        // must never fatal a sync/provisioning call.
+        $ctx = stream_context_create(['http' => [
+            'method' => $method,
+            'header' => implode("\r\n", $headers),
+            'content' => $body ?? '',
+            'timeout' => max(3, (int)($cfg['http_timeout_sec'] ?? 15)),
+            'ignore_errors' => true,
+        ]]);
+        $resp = @file_get_contents($url, false, $ctx);
+        $status = 0;
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) {
+                $status = (int)$m[1];
+            }
+        }
+        if ($resp === false && $status === 0) {
+            throw new RuntimeException('network error: stream failed');
+        }
+        return ['status' => $status, 'body' => (string)$resp];
+    }
     $ch = curl_init($url);
     curl_setopt_array($ch, [
         CURLOPT_CUSTOMREQUEST => $method,
@@ -3088,6 +3110,40 @@ function rm_bundle_collect($pdo, $uid, $dbDir, $ownerId = 0)
             if ($data !== null) {
                 $user[$table] = $data;
             }
+        }
+    }
+    // Edit 76: mirror helper both sections + shared API creds
+    // into subscriber self_login (peer readers differ).
+    $mh = $main['self_helper']['rows'] ?? [];
+    $uh = $user['self_helper']['rows'] ?? [];
+    if ($mh && !$uh && isset($main['self_helper'])) {
+        $user['self_helper'] = $main['self_helper'];
+    } elseif ($uh && !$mh && isset($user['self_helper'])) {
+        $main['self_helper'] = $user['self_helper'];
+    }
+    if ($ownerId && (int)$uid !== (int)$ownerId) {
+        try {
+            $lr = $pdo->query(
+                'SELECT api_id, api_hash FROM self_login WHERE id=1')
+                ->fetch(PDO::FETCH_ASSOC);
+            if ($lr && ($lr['api_id'] ?? '') && ($lr['api_hash'] ?? '')) {
+                if (!isset($user['self_login'])) {
+                    $user['self_login'] = [
+                        'sql' => 'CREATE TABLE IF NOT EXISTS '
+                            . 'self_login (id INTEGER PRIMARY KEY, '
+                            . 'api_id TEXT, api_hash TEXT, '
+                            . 'session_string TEXT)',
+                        'rows' => [['id' => 1]]];
+                }
+                foreach ($user['self_login']['rows'] as &$r) {
+                    if (empty($r['api_id']) || empty($r['api_hash'])) {
+                        $r['api_id'] = $lr['api_id'];
+                        $r['api_hash'] = $lr['api_hash'];
+                    }
+                }
+                unset($r);
+            }
+        } catch (Throwable $e) {
         }
     }
     return ['main' => $main, 'user' => $user];

@@ -1,7 +1,7 @@
 <?php
 /*
 ====================
-TEROR — server_sync v2 endpoint (Edit 73)
+TEROR — server_sync v2 endpoint (Edit 76 bulletproof)
 ====================
 
 Dedicated lightweight peer-sync endpoint: POST /server_sync.php
@@ -42,18 +42,49 @@ known_on is passed as null and stranded only reports accounts
 whose assigned side still has no bundle/session after this sync.
 */
 
+// Edit 76: ALWAYS JSON, even on fatal/parse error in an included
+// file or a missing extension (peer answered HTML -> client
+// JSONDecodeError forever, zero selves on new server).
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+error_reporting(E_ALL);
+ob_start();
+$GLOBALS['sync_sent'] = false;
+register_shutdown_function(function () {
+    if (!empty($GLOBALS['sync_sent'])) return;
+    $err = error_get_last();
+    while (ob_get_level() > 0) ob_end_clean();
+    if (!headers_sent()) {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        http_response_code(500);
+    }
+    echo json_encode(['ok' => false, 'sync_v' => 76,
+        'error' => 'sync fatal',
+        'error_type' => $err ? (int)$err['type'] : 0]);
+});
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate');
 
 function sync_out($data, $code = 200)
 {
+    $GLOBALS['sync_sent'] = true;
+    while (ob_get_level() > 0) ob_end_clean();
     http_response_code($code);
-    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    $json = json_encode($data, JSON_UNESCAPED_UNICODE);
+    echo $json === false
+        ? '{"ok":false,"sync_v":76,"error":"encode failed"}' : $json;
     exit;
 }
 
+if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    // Manual health check: proves new code + route are live.
+    sync_out(['ok' => true, 'sync_v' => 76,
+              'endpoint' => 'server_sync', 'time' => time()]);
+}
 if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
-    sync_out(['ok' => false, 'error' => 'POST only'], 405);
+    sync_out(['ok' => false, 'sync_v' => 76,
+              'error' => 'POST only'], 405);
 }
 if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 16 * 1024 * 1024) {
     sync_out(['ok' => false, 'error' => 'body too large'], 413);
@@ -68,8 +99,14 @@ if (!is_array($input)
     sync_out(['ok' => false, 'error' => 'bad request'], 400);
 }
 
-require_once __DIR__ . '/config.php';
-require_once __DIR__ . '/railway_migrate.php';
+try {
+    require_once __DIR__ . '/config.php';
+    require_once __DIR__ . '/railway_migrate.php';
+} catch (Throwable $e) {
+    error_log('server_sync include failed: ' . get_class($e));
+    sync_out(['ok' => false, 'sync_v' => 76,
+              'error' => 'sync include failed'], 500);
+}
 
 $token = getenv('BOT_TOKEN') ?: (defined('TOKEN') ? TOKEN : '');
 $ownerId = defined('OWNER_ID') ? (int)OWNER_ID : 0;
@@ -92,6 +129,7 @@ if ($caller === '') {
 try {
     $dbPath = getenv('DB_PATH') ?: (__DIR__ . '/attack.db');
     $dbDir = dirname($dbPath);
+    if (!is_dir($dbDir)) @mkdir($dbDir, 0775, true);
     $db = new PDO('sqlite:' . $dbPath);
     $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
@@ -323,7 +361,7 @@ try {
         JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     sync_out([
         'ok' => true,
-        'sync_v' => 2,
+        'sync_v' => 76,
         'auth' => $auth,
         'identity' => $identity,
         'mode' => $view['mode'],

@@ -82,6 +82,11 @@ if ($uri === "/miniapp/" || $uri === "/miniapp/index.html"
         return true;
     }
 }
+// Edit 76: explicit sync route (never fall through to index/HTML).
+if ($uri === "/server_sync.php" || $uri === "/server_sync") {
+    require __DIR__ . "/server_sync.php";
+    return true;
+}
 if ($uri === false || $uri === null) {
     $uri = "/";
 }
