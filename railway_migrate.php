@@ -2226,7 +2226,7 @@ if (!defined('RM_PEER_STALE_SEC')) {
 // other service never redeployed (the «users still on new»
 // confusion after switching back to old).
 if (!defined('RM_SYNC_V')) {
-    define('RM_SYNC_V', 82);
+    define('RM_SYNC_V', 83);
 }
 
 /* Edit 77 — ONE canonical label per server, used by every
@@ -3607,6 +3607,18 @@ function rm_bundle_apply_section($targetPdo, $sectionData, $allowlist, $uid)
             if (($spec['scope'] ?? '') === 'login'
                 && in_array('id', $localCols, true)) {
                 $row['id'] = 1;
+            }
+            if ($table === 'self_login'
+                && in_array('login_seq', $localCols, true)) {
+                try {
+                    $cur83 = $targetPdo->query(
+                        'SELECT login_seq FROM self_login WHERE id=1')
+                        ->fetchColumn();
+                    if ((int)$cur83 > (int)($row['login_seq'] ?? 0)) {
+                        continue;
+                    }
+                } catch (Throwable $e) {
+                }
             }
             if ($table === 'helper_panel_state'
                 && in_array('panel_photo_file_id', $localCols, true)) {

@@ -3629,7 +3629,42 @@ function ensureSelfbotSchema($pdo)
     // The gdrive_tokens table DDL stays only so existing DBs /
     // backups keep their shape — nothing reads or writes it.
     $pdo->exec("CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)");
-    // Edit 53 — ورود با سشن: the pasted Telethon session string
+    
+// Edit 83 — «پاکسازی اطلاعات اکانت‌ها» (main owner only):
+// wipe sessions + login state of ALL accounts (owner + subs)
+// for a clean re-login. Subscriptions (selfbot_accounts),
+// helpers (self_helper) and API creds are KEPT. login_seq
+// jumps +1000 so a peer bundle can never resurrect a wiped
+// session/state over the reset.
+function resetAllAccountsLogin()
+{
+    $main = $GLOBALS["db"];
+    $uids = [(int)OWNER_ID];
+    try {
+        foreach ($main->query("SELECT user_id FROM selfbot_accounts")->fetchAll(PDO::FETCH_COLUMN) as $u) {
+            $uids[] = (int)$u;
+        }
+    } catch (Exception $e) {
+    }
+    $done = 0;
+    foreach (array_unique($uids) as $u) {
+        try {
+            $pdo = ($u === (int)OWNER_ID) ? $main
+                : new PDO("sqlite:" . selfUserDbPath($u));
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            ensureSelfbotSchema($pdo);
+            try { $pdo->exec("ALTER TABLE self_login ADD COLUMN login_seq INTEGER DEFAULT 0"); } catch (Exception $e) {}
+            $pdo->exec("DELETE FROM self_accounts");
+            $pdo->prepare("INSERT OR IGNORE INTO self_login (id, state, updated_at) VALUES (1, 'idle', ?)")->execute([time()]);
+            $pdo->prepare("UPDATE self_login SET phone='', phone_code_hash='', code='', password='', session_string='', state='idle', error='', login_seq=COALESCE(login_seq,0)+1000, updated_at=? WHERE id=1")->execute([time()]);
+            try { $pdo->exec("UPDATE selfbot_status SET connected=0"); } catch (Exception $e) {}
+            $done++;
+        } catch (Exception $e) {
+        }
+    }
+    return $done;
+}
+// Edit 53 — ورود با سشن: the pasted Telethon session string
     // waits in self_login.session_string until the Python process
     // consumes state='session_requested' (it clears the column).
     // CREATE TABLE IF NOT EXISTS never adds it to a pre-Edit-53
@@ -3871,6 +3906,8 @@ function selfLoginSet($state, $fields = [])
             $cols[] = $k . " = ?";
             $vals[] = (string)$v;
         }
+        try { $db->exec("ALTER TABLE self_login ADD COLUMN login_seq INTEGER DEFAULT 0"); } catch (Exception $e) {}
+        $cols[] = "login_seq = COALESCE(login_seq,0) + 1";
         $cols[] = "updated_at = ?";
         $vals[] = time();
         $db->prepare("UPDATE self_login SET " . implode(", ", $cols) . " WHERE id = 1")->execute($vals);
