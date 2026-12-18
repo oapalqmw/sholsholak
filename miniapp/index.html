@@ -136,7 +136,7 @@
     position:sticky;top:0;z-index:20;
     display:flex;align-items:center;justify-content:space-between;
     padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
-    background:rgba(var(--bg-rgb),.75);
+    background:rgba(var(--bg-rgb),.97);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
     border-bottom:1px solid rgba(var(--acc),.18);
   }
   /* Edit 28 (Ali): the profile area is a glass pill now, and the
@@ -1014,10 +1014,12 @@
   /* ---------- toast ---------- */
   #toast{
     position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;z-index:90;
-    transform:translate(-50%,80px);opacity:0;
+    transform:translate(-50%,calc(100% + 40px));opacity:0;
     background:rgba(30,11,61,.95);border:1px solid rgba(var(--acc),.5);
     color:var(--text);font-size:14px;font-weight:700;
-    padding:12px 20px;border-radius:99px;white-space:nowrap;
+    padding:12px 20px;border-radius:18px;white-space:normal;
+    width:max-content;max-width:calc(100vw - 32px);box-sizing:border-box;
+    text-align:center;line-height:1.8;overflow-wrap:anywhere;
     box-shadow:0 10px 30px rgba(0,0,0,.55),0 0 20px rgba(var(--acc),.35);
     transition:transform .35s cubic-bezier(.32,.9,.35,1),opacity .3s;
     pointer-events:none;
@@ -2355,7 +2357,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=73", { // Edit 70 cache-buster
+    return fetch("api.php?v=74", { // Edit 70 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3696,7 +3698,11 @@
             + (a.stranded ? " ⚠️ سشن روی مقصد نیست؛ روی فعال مونده" : "");
         });
         splitList.textContent = rows70.length
-          ? "واگذاری اکانت‌ها:\n" + rows70.join("\n") : "";
+          ? "واگذاری اکانت‌ها:\n"
+            + (split70.mode === "split" ? ""
+              : "(تقسیم خاموشه — همه روی سرور فعالن، نسبت "
+                + split70.ratio_new + "٪ فقط وقتی روشنش کنی اعمال می‌شه)\n")
+            + rows70.join("\n") : "";
       }
       switchRow.textContent = "🔀 سوییچ بین دو سرور — فعال: "
         + (res.active_target === "new" ? "سرور جدید ✅" : "سرور فعلی ✅")

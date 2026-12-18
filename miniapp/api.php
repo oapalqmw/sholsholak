@@ -1850,14 +1850,8 @@ switch ($action) {
             // railway case is). Only meaningful once a peer
             // exists; without one, refuse honestly instead of
             // pretending accounts moved.
-            $ident70 = rm_server_identity($state62, $cfg62);
-            if (!$ident70["is_active_server"]) {
-                apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
-                    "ok" => false,
-                    "error_message" => "تقسیم بار فقط از سرور فعال (" . $ident70["active_label_fa"] . ") تنظیم می‌شه؛ این صفحه روی " . $ident70["this_label_fa"] . "ه.",
-                    "message" => "تقسیم بار فقط از سرور فعال تنظیم می‌شه.",
-                ]));
-            }
+            // Edit 74: split configurable from either server;
+            // config propagates via server_sync (newest wins).
             $mode70 = (($input["mode"] ?? "") === "split")
                 ? "split" : "off";
             $ratio70 = max(0, min(100,
@@ -1884,7 +1878,7 @@ switch ($action) {
             apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
                 "message" => $mode70 === "split"
                     ? "تقسیم بار روشن شد ✅ " . $ratio70
-                        . "٪ سلف‌ها روی سرور جدید، بقیه روی سرور اصلی. سرور مقابل حداکثر تا یه دقیقه دیگه خودش رو هماهنگ می‌کنه."
+                        . "٪ سلف‌ها روی سرور جدید، بقیه روی سرور اصلی. تنظیم از هر دو سرور ممکنه و سرور مقابل حداکثر تا یه دقیقه دیگه هماهنگ می‌شه."
                     : "تقسیم بار خاموش شد؛ همه‌ی سلف‌ها روی سرور فعال اجرا می‌شن.",
             ]));
         }
