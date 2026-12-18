@@ -2513,11 +2513,11 @@ function rm_split_view($pdo, $state, $cfg, $accounts, $ownerId = 0)
     }
     $warnings = [];
     if ($split['mode'] === 'split') {
-        $warnings[] = 'هر اکانت با سشن و اطلاعات همون سروری که روش اجرا می‌شه کار می‌کنه؛ اطلاعات دو سرور با هم یکی نمی‌شن (ریپلیکیشن نداریم). نسبت رو ثابت نگه دار، هی جابه‌جاش نکن.';
+        $warnings[] = 'سشن، هلپر و اطلاعات هر اکانت هر ۳۰ ثانیه رمزنگاری‌شده بین دو سرور همگام می‌شه (ادیت ۷۳)؛ اکانتی که می‌ره روی سرور جدید واقعاً اونجا کار می‌کنه. نسبت رو ثابت نگه دار، هی جابه‌جاش نکن.';
         $warnings[] = 'وبهوک، مینی‌اپ و اتکرها همیشه فقط روی سرور فعالن؛ تقسیم بار فقط سلف‌هاست. سلف خودت هم روی سرور فعال می‌مونه.';
         if (!empty($computed['stranded'])) {
             $warnings[] = count($computed['stranded'])
-                . ' اکانت روی سرور مقصد سشن نداره (احتمالاً بعد از انتقال ساخته شده)؛ فعلاً روی سرور فعال می‌مونه تا بکاپ/دیتابیس به اون سرور برسه.';
+                . ' اکانت هنوز روی سرور مقصد سشن نداره؛ با اولین همگام‌سازی موفق (حدود ۳۰ ثانیه بعد از دیپلوی هر دو سرور) سشنش می‌رسه و اونجا اجرا می‌شه.';
         }
         $peerHb = $hb[$identity['peer_server']];
         if ($identity['has_peer'] && !($peerHb['online'] ?? false)) {
@@ -2589,4 +2589,806 @@ function rm_warmup($domain, $cfg = [], $hits = 3)
         }
     }
     return ['ok' => $ok > 0, 'hits' => $ok, 'domain' => $domain];
+}
+
+/* ------------------------------------------------------------------ */
+/* Edit 73 — server_sync v2: body-bound auth, encrypted account       */
+/* bundle replication between the two Railway volumes                 */
+/* ------------------------------------------------------------------ */
+/*
+ * Why: Edit 70 sync rode miniapp/api.php (heavy: functions.php +
+ * initData machinery) and carried no account data, so an account
+ * created/changed on one volume did not exist on the other
+ * (stranded accounts, پنل dead after switch). Edit 73 adds a
+ * dedicated lightweight endpoint (server_sync.php, repo root) and
+ * replicates per-account "bundles" both ways on every sync, so
+ * either server can run any account (split or failover) with its
+ * session/settings. Volumes are still not shared; this HTTPS sync
+ * is the replication channel. Last-writer-wins per account.
+ *
+ * ---- Auth (request signature) ----
+ * Key (unchanged from Edit 70):
+ *   key = SHA256('teror-server-sync-key:' + BOT_TOKEN)   [raw bytes]
+ * v2 message binds the encrypted bundle payload:
+ *   sig = HMAC_SHA256(key, 'teror-server-sync:' + ts + ':'
+ *                     + SHA256_HEX(bundles_enc.ct string))
+ *   - ts is decimal unix seconds; bundles_enc.ct is the base64
+ *     ciphertext STRING exactly as it appears in the JSON body
+ *     ('' when no bundles_enc is sent).
+ * v1 (legacy, accepted during transition only):
+ *   sig = HMAC_SHA256(key, 'teror-server-sync:' + ts)
+ * Timestamp window: |now - ts| <= 300s. Compare with hash_equals.
+ * The bot token / sig / body are never logged.
+ *
+ * ---- Bundle payload encryption (encrypt-then-MAC, HMAC-CTR) ----
+ * Python stdlib has no AES-GCM, so both sides implement this with
+ * hashlib/hmac (Python) and hash/hash_hmac (PHP) only:
+ *   enc_key = SHA256('teror-sync-enc:' + BOT_TOKEN)      [raw]
+ *   mac_key = SHA256('teror-sync-mac:' + BOT_TOKEN)      [raw]
+ *   nonce   = 16 random bytes (fresh per envelope)
+ *   keystream block i (i = 0,1,2,...) =
+ *             HMAC_SHA256(enc_key, nonce || uint32be(i))
+ *   ct      = plaintext XOR keystream[0:len(plaintext)]
+ *   tag     = HMAC_SHA256(mac_key, 'teror-sync-v2' || nonce || ct)
+ *   envelope = {v:2, nonce:b64(nonce), tag:b64(tag), ct:b64(ct)}
+ * Base64 is standard alphabet WITH padding. Verify tag with a
+ * constant-time compare BEFORE decrypting; any mismatch, bad
+ * base64, wrong lengths or v != 2 => reject (null), never partial
+ * plaintext. Plaintext is UTF-8 JSON: a list of account bundles
+ * (request field bundles_enc, response field bundles_enc).
+ *
+ * ---- Account bundle JSON ----
+ * {uid:int, exported_at:int, changed_at:int, fingerprint:hex64,
+ *  main:{<table>:{sql:string|null, rows:[{col:value,...}]}},
+ *  user:{<table>:{sql:string|null, rows:[...]}}}
+ * - main tables come from the main DB (attack.db), user tables
+ *   from selfbot_<uid>.db next to it; the main owner's user
+ *   tables live in the main DB itself.
+ * - sql is the CREATE TABLE text from sqlite_master so the peer
+ *   can create a missing table; apply only executes it when the
+ *   table is allowlisted, missing locally, and the sql is a
+ *   single CREATE TABLE for exactly that table.
+ * - fingerprint = SHA256_HEX of canonical JSON of
+ *   {main:{table:rows}, user:{table:rows}} (sql excluded):
+ *   object keys sorted, rows sorted by their canonical JSON
+ *   string, separators ',' and ':', UTF-8 unescaped
+ *   (Python: json.dumps(..., sort_keys=True,
+ *    separators=(',',':'), ensure_ascii=False)).
+ * - changed_at is when this exact fingerprint was first seen on
+ *   the exporting side (sync_meta table in the main DB); it is
+ *   the last-writer-wins clock. exported_at is just export time.
+ * - Apply: INSERT OR REPLACE per row, column intersection with
+ *   the local schema, allowlisted tables only, uid-scoped rows
+ *   forced to the bundle uid. Skip when the local copy is newer
+ *   (changed_at) unless forced by the webhook-active server.
+ *   Deletions do NOT propagate (upsert only) — a removed
+ *   enemy/manager row can reappear from the peer; stated, not
+ *   hidden.
+ * - Never replicated: queues/leases/poll offsets/seen/recent
+ *   (helper_actions, self_lease, helper_poll_offsets,
+ *   helper_seen_updates, selfbot_recent), the heartbeat table
+ *   selfbot_status (stale beats would lie to the mini-app), and
+ *   volatile/secret selfbot_state keys (split_*, server_hb_*,
+ *   webhook_active*, railway_api_key, ai_api_key, *_token, ...).
+ *   Sessions (self_accounts/self_login session_string) and the
+ *   helper bot token (self_helper) DO replicate — that is the
+ *   point — but only inside the encrypted envelope.
+ */
+
+if (!defined('RM_SYNC_WINDOW_SEC')) {
+    define('RM_SYNC_WINDOW_SEC', 300);
+}
+if (!defined('RM_BUNDLE_MAX_BYTES')) {
+    define('RM_BUNDLE_MAX_BYTES', 4 * 1024 * 1024);
+}
+
+/* v2 signature: binds ts + the bundles_enc.ct string. */
+function rm_sync_signature_v2($botToken, $ts, $ctB64)
+{
+    $key = hash('sha256', 'teror-server-sync-key:' . (string)$botToken, true);
+    $msg = 'teror-server-sync:' . (int)$ts . ':'
+        . hash('sha256', (string)$ctB64);
+    return hash_hmac('sha256', $msg, $key);
+}
+
+/* Returns 'v2', 'v1' (legacy accepted) or false. */
+function rm_sync_verify_v2($botToken, $ts, $sig, $ctB64, $now = null)
+{
+    if ((string)$botToken === '' || (string)$sig === '') {
+        return false;
+    }
+    $now = $now === null ? time() : (int)$now;
+    if (abs($now - (int)$ts) > RM_SYNC_WINDOW_SEC) {
+        return false;
+    }
+    $sig = strtolower(trim((string)$sig));
+    if (hash_equals(rm_sync_signature_v2($botToken, (int)$ts, $ctB64), $sig)) {
+        return 'v2';
+    }
+    if (hash_equals(rm_sync_signature($botToken, (int)$ts), $sig)) {
+        return 'v1';
+    }
+    return false;
+}
+
+function rm_sync_keystream($encKey, $nonce, $len)
+{
+    $out = '';
+    for ($i = 0; strlen($out) < $len; $i++) {
+        $out .= hash_hmac('sha256', $nonce . pack('N', $i), $encKey, true);
+    }
+    return substr($out, 0, $len);
+}
+
+/* Encrypt a string into the {v,nonce,tag,ct} envelope (see spec
+ * above). $nonce is injectable for tests only. */
+function rm_sync_encrypt($botToken, $plaintext, $nonce = null)
+{
+    $plaintext = (string)$plaintext;
+    $nonce = $nonce === null ? random_bytes(16) : (string)$nonce;
+    $encKey = hash('sha256', 'teror-sync-enc:' . (string)$botToken, true);
+    $macKey = hash('sha256', 'teror-sync-mac:' . (string)$botToken, true);
+    $ct = $plaintext === '' ? ''
+        : $plaintext ^ rm_sync_keystream($encKey, $nonce, strlen($plaintext));
+    $tag = hash_hmac('sha256', 'teror-sync-v2' . $nonce . $ct, $macKey, true);
+    return [
+        'v' => 2,
+        'nonce' => base64_encode($nonce),
+        'tag' => base64_encode($tag),
+        'ct' => base64_encode($ct),
+    ];
+}
+
+/* Decrypt an envelope; null on ANY failure (tag verified with
+ * hash_equals before a single byte is decrypted). */
+function rm_sync_decrypt($botToken, $envelope)
+{
+    if (!is_array($envelope) || (int)($envelope['v'] ?? 0) !== 2) {
+        return null;
+    }
+    $nonce = base64_decode((string)($envelope['nonce'] ?? ''), true);
+    $tag = base64_decode((string)($envelope['tag'] ?? ''), true);
+    $ct = base64_decode((string)($envelope['ct'] ?? ''), true);
+    if ($nonce === false || $tag === false || $ct === false
+        || strlen($nonce) !== 16 || strlen($tag) !== 32) {
+        return null;
+    }
+    $macKey = hash('sha256', 'teror-sync-mac:' . (string)$botToken, true);
+    $expect = hash_hmac('sha256', 'teror-sync-v2' . $nonce . $ct, $macKey, true);
+    if (!hash_equals($expect, $tag)) {
+        return null;
+    }
+    if ($ct === '') {
+        return '';
+    }
+    $encKey = hash('sha256', 'teror-sync-enc:' . (string)$botToken, true);
+    return $ct ^ rm_sync_keystream($encKey, $nonce, strlen($ct));
+}
+
+/* ---- bundle table allowlists ----
+ * scope 'uid': rows belong to the bundle uid (WHERE user_id = uid
+ *   on export, user_id forced to uid on apply);
+ * scope 'login': the single self_login row (id = 1);
+ * scope 'all': whole table (per-user DB content / global rows). */
+function rm_bundle_main_tables()
+{
+    return [
+        'selfbot_accounts' => ['scope' => 'uid', 'max_rows' => 5],
+        'self_helper' => ['scope' => 'uid', 'max_rows' => 5],
+    ];
+}
+
+function rm_bundle_user_tables()
+{
+    return [
+        'self_accounts' => ['scope' => 'uid', 'max_rows' => 5],
+        'self_login' => ['scope' => 'login', 'max_rows' => 5],
+        'self_helper' => ['scope' => 'uid', 'max_rows' => 5],
+        'selfbot_state' => ['scope' => 'all', 'max_rows' => 1000],
+        'helper_panel_state' => ['scope' => 'uid', 'max_rows' => 5],
+        'selfbot_enemies' => ['scope' => 'all', 'max_rows' => 5000],
+        'selfbot_managers' => ['scope' => 'all', 'max_rows' => 5000],
+        'global_feature_switches' => ['scope' => 'all', 'max_rows' => 500],
+    ];
+}
+
+/* selfbot_state keys that must never replicate: split/heartbeat/
+ * webhook bookkeeping (each volume's own truth), secrets, caches
+ * and per-message churn. Everything else is account settings. */
+function rm_bundle_state_key_allowed($key)
+{
+    $key = (string)$key;
+    if ($key === '') {
+        return false;
+    }
+    foreach (['split_', 'server_hb_', 'webhook_active', 'sync_',
+              'panel_result_', 'helper_delivery_file_', 'game_msg_',
+              'lease', 'poll_', 'seen_'] as $prefix) {
+        if (strpos($key, $prefix) === 0) {
+            return false;
+        }
+    }
+    if (strpos($key, 'api_key') !== false
+        || substr($key, -6) === '_token') {
+        return false;
+    }
+    return !in_array($key, [
+        'railway_api_key', 'ai_api_key', 'panel_pending_token',
+        'railway_server_info', 'railway_trial_cache',
+        'currency_cache', 'dl_ledger', 'cleanup_scan',
+        'inline_outbox', 'panel_instances', 'self_uptime_since',
+        'last_ping_at', 'last_ping_ms', 'ping_requested_at',
+        'bio_clock_last', 'clock_last_name', 'counter_state',
+        'split_failover',
+    ], true);
+}
+
+function rm_bundle_table_sql($pdo, $table)
+{
+    try {
+        $st = $pdo->prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?");
+        $st->execute([$table]);
+        $sql = $st->fetchColumn();
+        return is_string($sql) && $sql !== '' ? $sql : null;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+function rm_bundle_columns($pdo, $table)
+{
+    try {
+        $rows = $pdo->query('PRAGMA table_info("' . $table . '")')
+            ->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return [];
+    }
+    $cols = [];
+    foreach ($rows as $r) {
+        $cols[] = (string)$r['name'];
+    }
+    return $cols;
+}
+
+function rm_bundle_pk_columns($pdo, $table)
+{
+    try {
+        $rows = $pdo->query('PRAGMA table_info("' . $table . '")')
+            ->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return [];
+    }
+    $pk = [];
+    foreach ($rows as $r) {
+        if ((int)($r['pk'] ?? 0) > 0) {
+            $pk[(int)$r['pk']] = (string)$r['name'];
+        }
+    }
+    ksort($pk);
+    return array_values($pk);
+}
+
+/* Canonical JSON for fingerprints (see spec above). */
+function rm_bundle_canonical_json($value)
+{
+    if (is_array($value)) {
+        $isList = $value === []
+            || array_keys($value) === range(0, count($value) - 1);
+        if (!$isList) {
+            ksort($value, SORT_STRING);
+        }
+        $parts = [];
+        foreach ($value as $k => $v) {
+            $parts[] = $isList
+                ? rm_bundle_canonical_json($v)
+                : json_encode((string)$k,
+                      JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+                  . ':' . rm_bundle_canonical_json($v);
+        }
+        return $isList ? '[' . implode(',', $parts) . ']'
+                       : '{' . implode(',', $parts) . '}';
+    }
+    $json = json_encode($value,
+        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $json === false ? 'null' : $json;
+}
+
+function rm_bundle_fingerprint($main, $user)
+{
+    $norm = function ($tables) {
+        $out = [];
+        foreach ((array)$tables as $table => $data) {
+            $rows = [];
+            foreach ((array)($data['rows'] ?? []) as $row) {
+                if (is_array($row)) {
+                    ksort($row, SORT_STRING);
+                    $rows[] = $row;
+                }
+            }
+            usort($rows, function ($a, $b) {
+                return strcmp(rm_bundle_canonical_json($a),
+                              rm_bundle_canonical_json($b));
+            });
+            $out[(string)$table] = $rows;
+        }
+        ksort($out, SORT_STRING);
+        return $out;
+    };
+    return hash('sha256', rm_bundle_canonical_json([
+        'main' => $norm($main),
+        'user' => $norm($user),
+    ]));
+}
+
+/* ---- sync_meta: per-account replication clock (main DB) ---- */
+
+function rm_sync_meta_ddl()
+{
+    return "CREATE TABLE IF NOT EXISTS sync_meta (\n"
+        . "  user_id INTEGER PRIMARY KEY,\n"
+        . "  fingerprint TEXT NOT NULL DEFAULT '',\n"
+        . "  bundle_fingerprint TEXT NOT NULL DEFAULT '',\n"
+        . "  changed_at INTEGER NOT NULL DEFAULT 0,\n"
+        . "  exported_at INTEGER NOT NULL DEFAULT 0,\n"
+        . "  applied_at INTEGER NOT NULL DEFAULT 0,\n"
+        . "  source TEXT NOT NULL DEFAULT ''\n"
+        . ")";
+}
+
+function rm_sync_meta_get($pdo, $uid)
+{
+    try {
+        $pdo->exec(rm_sync_meta_ddl());
+        $st = $pdo->prepare(
+            'SELECT * FROM sync_meta WHERE user_id = ?');
+        $st->execute([(int)$uid]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+function rm_sync_meta_set($pdo, $uid, $fields)
+{
+    $pdo->exec(rm_sync_meta_ddl());
+    $cur = rm_sync_meta_get($pdo, $uid) ?: [];
+    $row = array_merge([
+        'fingerprint' => '', 'bundle_fingerprint' => '',
+        'changed_at' => 0, 'exported_at' => 0, 'applied_at' => 0,
+        'source' => '',
+    ], $cur, (array)$fields);
+    $pdo->prepare(
+        'INSERT INTO sync_meta (user_id, fingerprint, '
+        . 'bundle_fingerprint, changed_at, exported_at, applied_at, '
+        . 'source) VALUES (?, ?, ?, ?, ?, ?, ?) '
+        . 'ON CONFLICT(user_id) DO UPDATE SET '
+        . 'fingerprint = excluded.fingerprint, '
+        . 'bundle_fingerprint = excluded.bundle_fingerprint, '
+        . 'changed_at = excluded.changed_at, '
+        . 'exported_at = excluded.exported_at, '
+        . 'applied_at = excluded.applied_at, '
+        . 'source = excluded.source')
+        ->execute([(int)$uid, (string)$row['fingerprint'],
+            (string)$row['bundle_fingerprint'], (int)$row['changed_at'],
+            (int)$row['exported_at'], (int)$row['applied_at'],
+            (string)$row['source']]);
+}
+
+/* Per-user DB path; null for the main owner (main DB is his). */
+function rm_user_db_path($dbDir, $uid, $ownerId = 0)
+{
+    if ($ownerId && (int)$uid === (int)$ownerId) {
+        return null;
+    }
+    return rtrim((string)$dbDir, '/') . '/selfbot_' . (int)$uid . '.db';
+}
+
+function rm_bundle_open_db($path, $create)
+{
+    if (!$create && !is_file($path)) {
+        return null;
+    }
+    $pdo = new PDO('sqlite:' . $path);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $pdo->exec('PRAGMA busy_timeout = 5000');
+    return $pdo;
+}
+
+function rm_bundle_export_table($pdo, $table, $spec, $uid)
+{
+    $sql = rm_bundle_table_sql($pdo, $table);
+    if ($sql === null) {
+        return null;   // table does not exist on this side
+    }
+    $max = max(1, (int)($spec['max_rows'] ?? 1000));
+    if (($spec['scope'] ?? 'all') === 'uid') {
+        $st = $pdo->prepare('SELECT * FROM "' . $table
+            . '" WHERE user_id = ? LIMIT ' . $max);
+        $st->execute([(int)$uid]);
+    } elseif (($spec['scope'] ?? '') === 'login') {
+        $st = $pdo->query('SELECT * FROM "' . $table
+            . '" WHERE id = 1 LIMIT ' . $max);
+    } else {
+        $st = $pdo->query('SELECT * FROM "' . $table
+            . '" LIMIT ' . $max);
+    }
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    if ($table === 'selfbot_state') {
+        $rows = array_values(array_filter($rows, function ($r) {
+            return rm_bundle_state_key_allowed($r['key'] ?? '');
+        }));
+    }
+    return ['sql' => $sql, 'rows' => $rows];
+}
+
+/* Collect {main, user} table data for one account, no meta writes. */
+function rm_bundle_collect($pdo, $uid, $dbDir, $ownerId = 0)
+{
+    $main = [];
+    foreach (rm_bundle_main_tables() as $table => $spec) {
+        try {
+            $data = rm_bundle_export_table($pdo, $table, $spec, $uid);
+        } catch (Throwable $e) {
+            $data = null;
+        }
+        if ($data !== null) {
+            $main[$table] = $data;
+        }
+    }
+    $user = [];
+    $userPath = rm_user_db_path($dbDir, $uid, $ownerId);
+    $userPdo = $pdo;
+    if ($userPath !== null) {
+        try {
+            $userPdo = rm_bundle_open_db($userPath, false);
+        } catch (Throwable $e) {
+            $userPdo = null;
+        }
+    }
+    if ($userPdo !== null) {
+        foreach (rm_bundle_user_tables() as $table => $spec) {
+            try {
+                $data = rm_bundle_export_table($userPdo, $table, $spec, $uid);
+            } catch (Throwable $e) {
+                $data = null;
+            }
+            if ($data !== null) {
+                $user[$table] = $data;
+            }
+        }
+    }
+    return ['main' => $main, 'user' => $user];
+}
+
+function rm_bundle_has_rows($bundle)
+{
+    foreach (['main', 'user'] as $section) {
+        foreach ((array)($bundle[$section] ?? []) as $data) {
+            if (!empty($data['rows'])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Does this bundle carry a usable Telethon session? */
+function rm_bundle_has_session($bundle)
+{
+    foreach (['self_accounts', 'self_login'] as $table) {
+        foreach ((array)($bundle['user'][$table]['rows'] ?? []) as $row) {
+            if (is_array($row)
+                && trim((string)($row['session_string'] ?? '')) !== '') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/*
+ * Export one account bundle. $opts: owner_id, now, touch_meta
+ * (default true: a changed fingerprint stamps changed_at=now in
+ * sync_meta, an unchanged one keeps its first-seen changed_at).
+ * Returns the bundle array, or null for an invalid uid / a bundle
+ * over RM_BUNDLE_MAX_BYTES.
+ */
+function rm_export_account_bundle($pdo, $uid, $dbDir, $opts = [])
+{
+    $uid = (int)$uid;
+    if ($uid <= 0) {
+        return null;
+    }
+    $now = isset($opts['now']) ? (int)$opts['now'] : time();
+    $ownerId = (int)($opts['owner_id'] ?? 0);
+    $collected = rm_bundle_collect($pdo, $uid, $dbDir, $ownerId);
+    $fingerprint = rm_bundle_fingerprint(
+        $collected['main'], $collected['user']);
+    $meta = rm_sync_meta_get($pdo, $uid);
+    if ($meta !== null && ($meta['fingerprint'] ?? '') === $fingerprint) {
+        $changedAt = (int)$meta['changed_at'];
+    } else {
+        $changedAt = $now;
+    }
+    if (($opts['touch_meta'] ?? true)
+        && ($meta === null
+            || ($meta['fingerprint'] ?? '') !== $fingerprint)) {
+        try {
+            rm_sync_meta_set($pdo, $uid, [
+                'fingerprint' => $fingerprint,
+                'changed_at' => $changedAt,
+                'exported_at' => $now,
+                'source' => 'local',
+            ]);
+        } catch (Throwable $e) {
+            // Meta is bookkeeping; the bundle still ships.
+        }
+    }
+    $bundle = [
+        'uid' => $uid,
+        'exported_at' => $now,
+        'changed_at' => $changedAt,
+        'fingerprint' => $fingerprint,
+        'main' => $collected['main'],
+        'user' => $collected['user'],
+    ];
+    $json = json_encode($bundle,
+        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false || strlen($json) > RM_BUNDLE_MAX_BYTES) {
+        return null;
+    }
+    return $bundle;
+}
+
+/* Validate bundle-supplied CREATE TABLE sql: single statement,
+ * exactly the allowlisted table it claims to create. */
+function rm_bundle_sql_ok($sql, $table)
+{
+    if (!is_string($sql) || trim($sql) === '') {
+        return false;
+    }
+    $sql = trim($sql);
+    if (substr($sql, -1) === ';') {
+        $sql = rtrim(substr($sql, 0, -1));
+    }
+    if (strpos($sql, ';') !== false) {
+        return false;
+    }
+    return (bool)preg_match(
+        '/^CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?["\'`\[]?'
+        . preg_quote($table, '/') . '["\'`\]]?\s*\(/i', $sql);
+}
+
+/* Upsert one section's tables into $targetPdo (already in a
+ * transaction). Returns [rowsApplied, tablesApplied, rejected]. */
+function rm_bundle_apply_section($targetPdo, $sectionData, $allowlist, $uid)
+{
+    $rowsApplied = 0;
+    $tablesApplied = [];
+    $rejected = [];
+    foreach ((array)$sectionData as $table => $data) {
+        $table = (string)$table;
+        if (!isset($allowlist[$table]) || !is_array($data)) {
+            $rejected[] = $table;
+            continue;
+        }
+        $spec = $allowlist[$table];
+        if (rm_bundle_table_sql($targetPdo, $table) === null) {
+            if (!rm_bundle_sql_ok($data['sql'] ?? null, $table)) {
+                $rejected[] = $table;
+                continue;
+            }
+            $targetPdo->exec(trim((string)$data['sql']));
+        }
+        $localCols = rm_bundle_columns($targetPdo, $table);
+        $pkCols = rm_bundle_pk_columns($targetPdo, $table);
+        $maxRows = max(1, (int)($spec['max_rows'] ?? 1000));
+        $rows = array_slice((array)($data['rows'] ?? []), 0, $maxRows);
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            if ($table === 'selfbot_state'
+                && !rm_bundle_state_key_allowed($row['key'] ?? '')) {
+                continue;
+            }
+            if (($spec['scope'] ?? 'all') === 'uid'
+                && in_array('user_id', $localCols, true)) {
+                $row['user_id'] = (int)$uid;
+            }
+            if (($spec['scope'] ?? '') === 'login'
+                && in_array('id', $localCols, true)) {
+                $row['id'] = 1;
+            }
+            $cols = [];
+            $vals = [];
+            foreach ($row as $col => $val) {
+                if (!in_array((string)$col, $localCols, true)) {
+                    continue;   // column intersection only
+                }
+                if (is_bool($val)) {
+                    $val = $val ? 1 : 0;
+                }
+                if ($val !== null && !is_int($val) && !is_float($val)
+                    && !is_string($val)) {
+                    continue 2;   // non-scalar value: skip the row
+                }
+                if (is_string($val) && strlen($val) > 1048576) {
+                    continue 2;
+                }
+                $cols[] = (string)$col;
+                $vals[] = $val;
+            }
+            if ($cols === []
+                || ($pkCols !== []
+                    && array_intersect($pkCols, $cols) === [])) {
+                continue;
+            }
+            $targetPdo->prepare(
+                'INSERT OR REPLACE INTO "' . $table . '" ('
+                . implode(',', array_map(function ($c) {
+                      return '"' . $c . '"';
+                  }, $cols))
+                . ') VALUES ('
+                . implode(',', array_fill(0, count($cols), '?'))
+                . ')')->execute($vals);
+            $rowsApplied++;
+        }
+        $tablesApplied[] = $table;
+    }
+    return [$rowsApplied, $tablesApplied, $rejected];
+}
+
+/*
+ * Apply one account bundle (last-writer-wins). $opts: owner_id,
+ * now, force (only honoured by the caller when the bundle comes
+ * from the webhook-active server), source ('old'|'new'|...).
+ * Returns {uid, status: applied|skipped_same|skipped_newer|
+ * rejected, rows, tables, rejected_tables, error?}.
+ */
+function rm_apply_account_bundle($pdo, $bundle, $dbDir, $opts = [])
+{
+    $now = isset($opts['now']) ? (int)$opts['now'] : time();
+    $ownerId = (int)($opts['owner_id'] ?? 0);
+    $force = !empty($opts['force']);
+    $uidRaw = is_array($bundle) ? ($bundle['uid'] ?? null) : null;
+    $uid = is_int($uidRaw) ? $uidRaw
+        : (is_string($uidRaw) && ctype_digit($uidRaw) ? (int)$uidRaw : 0);
+    if ($uid <= 0 || !is_array($bundle['main'] ?? null)
+        || !is_array($bundle['user'] ?? null)) {
+        return ['uid' => $uid, 'status' => 'rejected', 'rows' => 0,
+                'tables' => [], 'rejected_tables' => [],
+                'error' => 'bad bundle shape'];
+    }
+    $changedAt = (int)($bundle['changed_at'] ?? 0);
+    $bundleFp = strtolower(trim((string)($bundle['fingerprint'] ?? '')));
+
+    // Local truth: current content + its first-seen clock. A local
+    // change nobody exported yet is stamped now, so an older
+    // incoming bundle cannot silently overwrite it.
+    $local = rm_bundle_collect($pdo, $uid, $dbDir, $ownerId);
+    $localFp = rm_bundle_fingerprint($local['main'], $local['user']);
+    $meta = rm_sync_meta_get($pdo, $uid);
+    $localHasRows = rm_bundle_has_rows($local);
+    if ($meta !== null && ($meta['fingerprint'] ?? '') === $localFp) {
+        $localChangedAt = (int)$meta['changed_at'];
+    } elseif (!$localHasRows) {
+        $localChangedAt = 0;
+    } elseif ($meta === null) {
+        $localChangedAt = null;   // pre-replication data, age unknown
+    } else {
+        $localChangedAt = $now;
+        try {
+            rm_sync_meta_set($pdo, $uid, [
+                'fingerprint' => $localFp,
+                'changed_at' => $now,
+                'source' => 'local',
+            ]);
+        } catch (Throwable $e) {
+        }
+    }
+
+    if (!$force) {
+        if ($bundleFp !== '' && ($bundleFp === $localFp
+            || ($meta !== null
+                && ($meta['bundle_fingerprint'] ?? '') === $bundleFp))) {
+            return ['uid' => $uid, 'status' => 'skipped_same',
+                    'rows' => 0, 'tables' => [], 'rejected_tables' => []];
+        }
+        if ($localChangedAt === null) {
+            // Existing local data with no replication clock: only
+            // the active server (force) may overwrite it.
+            return ['uid' => $uid, 'status' => 'skipped_newer',
+                    'rows' => 0, 'tables' => [], 'rejected_tables' => [],
+                    'error' => 'local data predates replication'];
+        }
+        if ($localChangedAt > $changedAt
+            || ($localChangedAt === $changedAt && $localChangedAt > 0
+                && $bundleFp !== '' && strcmp($bundleFp, $localFp) < 0)) {
+            return ['uid' => $uid, 'status' => 'skipped_newer',
+                    'rows' => 0, 'tables' => [], 'rejected_tables' => []];
+        }
+    }
+
+    $userPath = rm_user_db_path($dbDir, $uid, $ownerId);
+    $rowsApplied = 0;
+    $tablesApplied = [];
+    $rejected = [];
+    try {
+        if ($userPath === null) {
+            // Owner: user + main sections share the main DB.
+            $pdo->beginTransaction();
+            try {
+                list($r1, $t1, $x1) = rm_bundle_apply_section(
+                    $pdo, $bundle['user'], rm_bundle_user_tables(), $uid);
+                list($r2, $t2, $x2) = rm_bundle_apply_section(
+                    $pdo, $bundle['main'], rm_bundle_main_tables(), $uid);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+            $rowsApplied = $r1 + $r2;
+            $tablesApplied = array_merge($t1, $t2);
+            $rejected = array_merge($x1, $x2);
+        } else {
+            // Subscriber: user DB first, main DB (incl. sync_meta)
+            // last, so a crash mid-apply simply re-applies on the
+            // next sync (upserts are idempotent).
+            $userPdo = rm_bundle_open_db($userPath, true);
+            $userPdo->beginTransaction();
+            try {
+                list($r1, $t1, $x1) = rm_bundle_apply_section(
+                    $userPdo, $bundle['user'], rm_bundle_user_tables(), $uid);
+                $userPdo->commit();
+            } catch (Throwable $e) {
+                if ($userPdo->inTransaction()) {
+                    $userPdo->rollBack();
+                }
+                throw $e;
+            }
+            $pdo->beginTransaction();
+            try {
+                list($r2, $t2, $x2) = rm_bundle_apply_section(
+                    $pdo, $bundle['main'], rm_bundle_main_tables(), $uid);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+            $rowsApplied = $r1 + $r2;
+            $tablesApplied = array_merge($t1, $t2);
+            $rejected = array_merge($x1, $x2);
+        }
+    } catch (Throwable $e) {
+        return ['uid' => $uid, 'status' => 'rejected', 'rows' => 0,
+                'tables' => [], 'rejected_tables' => $rejected,
+                'error' => 'apply failed: ' . get_class($e)];
+    }
+
+    // Meta stores the LOCAL canonical fingerprint of what now
+    // sits on disk (peer fingerprints may canonicalise slightly
+    // differently) plus the bundle fingerprint for same-checks.
+    $after = rm_bundle_collect($pdo, $uid, $dbDir, $ownerId);
+    try {
+        rm_sync_meta_set($pdo, $uid, [
+            'fingerprint' => rm_bundle_fingerprint(
+                $after['main'], $after['user']),
+            'bundle_fingerprint' => $bundleFp,
+            'changed_at' => $changedAt > 0 ? $changedAt : $now,
+            'applied_at' => $now,
+            'source' => (string)($opts['source'] ?? 'peer'),
+        ]);
+    } catch (Throwable $e) {
+    }
+    return ['uid' => $uid, 'status' => 'applied',
+            'rows' => $rowsApplied, 'tables' => $tablesApplied,
+            'rejected_tables' => $rejected];
 }
