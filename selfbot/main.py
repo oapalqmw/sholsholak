@@ -443,6 +443,8 @@ def db(path=None):
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA wal_autocheckpoint=256")
         conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-8000")
+        conn.execute("PRAGMA temp_store=MEMORY")
     except Exception:
         pass
     return conn
@@ -2226,15 +2228,29 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
     peer_domain = identity.get("peer_domain") or ""
     if not token or not peer_domain:
         return None
+    # Edit 90 ROOT («همه‌چی سنگین شده»): every 30s tick exported
+    # + encrypted + POSTed the FULL bundle set (~214KB) and the
+    # peer applied it under write locks — panel/ping DB writes
+    # queued behind it. Delta now: skip bundles whose
+    # fingerprint matches what we last successfully sent;
+    # force a full resend every 10 min (peer-reset safety).
     bundles = []
+    _force_full90 = (time.time()
+                     - float(state.get("sync_full_at") or 0) > 600)
+    _sent_fp90 = state.setdefault("sync_sent_fp", {})
     for uid in live_uids:
         try:
-            bundles.append(sync_export_bundle(int(uid)))
+            _b90 = sync_export_bundle(int(uid))
+            if (not _force_full90
+                    and _sent_fp90.get(int(uid))
+                    == _b90.get("fingerprint")):
+                continue
+            bundles.append(_b90)
         except Exception as e:
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 89,
+        "action": "server_sync", "v": 2, "sync_v": 90,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -2292,6 +2308,11 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
                                  _safe_prefix(raw)))
                 continue
             if isinstance(data, dict) and data.get("ok"):
+                for _b90 in bundles:
+                    _sent_fp90[int(_b90.get("uid") or 0)] = \
+                        _b90.get("fingerprint")
+                if _force_full90:
+                    state["sync_full_at"] = time.time()
                 if not data.get("bundles_enc"):
                     log("server_sync: peer %s ok but no bundles "
                         "(old code? sync_v=%s) — redeploy peer"
@@ -9080,7 +9101,7 @@ class SelfBot:
                 self._panel_refresh_task = task
                 try:
                     return await asyncio.wait_for(
-                        asyncio.shield(task), timeout=4.0)
+                        asyncio.shield(task), timeout=1.2)  # Edit 90: was 4s — پنل felt dead
                 except asyncio.TimeoutError:
                     return self._panel_photo_fallback(
                         last, "fresh handoff over budget")
@@ -10184,7 +10205,7 @@ class SelfBot:
             # (rescan/takeover) — retry a few times over ~6s
             # instead of one 1s retry then text fallback.
             for _try89 in range(3):
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(0.8 if _try89 == 0 else 2.0)
                 clicked, token = await self._summon_inline(
                     event.chat_id, "پنل", "panel", hint=hint)
                 if clicked is not False:
@@ -11039,6 +11060,82 @@ class SelfBot:
             return {"error": "گذرواژه اشتباهه یا گذرواژه‌ای تنظیم نشده."}
         return {"ok": True}
 
+    async def _anon_delete_account(self, payload):
+        """Edit 90 — دیلیت (red neon, beside حذف گذرواژه):
+        delete THIS account, with or without 2FA. Password
+        (optional) arrives encrypted like حذف گذرواژه, never
+        logged/stored, payload scrubbed by caller. With 2FA:
+        password required — verified by removing 2FA first
+        (edit_2fa), then DeleteAccountRequest via
+        _delete_account_core. Wrong password = Persian error,
+        account untouched."""
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        if not (payload or {}).get("confirmed"):
+            return {"error": "حذف اکانت تأیید نشده."}
+        password = ""
+        enc = str((payload or {}).get("password_enc") or "")
+        if enc:
+            nonce = str((payload or {}).get("_nonce") or "")
+            token = os.environ.get("BOT_TOKEN", "") or ""
+            try:
+                import base64, hashlib, hmac as _hm
+                raw = base64.b64decode(enc)
+                ct, mac = raw[:-32], raw[-32:]
+                key = hashlib.sha256(token.encode()).digest()
+                if not _hm.compare_digest(mac, _hm.new(
+                        key, nonce.encode() + ct,
+                        hashlib.sha256).digest()):
+                    return {"error": "گذرواژه نرسید — دوباره تلاش کن."}
+                ks = b""
+                i = 0
+                while len(ks) < len(ct):
+                    ks += _hm.new(key, nonce.encode()
+                                  + bytes([i]),
+                                  hashlib.sha256).digest()
+                    i += 1
+                password = bytes(
+                    a ^ b for a, b in zip(ct, ks)).decode()
+            except Exception:
+                return {"error": "گذرواژه نرسید — دوباره تلاش کن."}
+        try:
+            pwd = await asyncio.wait_for(
+                self.client(GetPasswordRequest()), timeout=15)
+        except Exception:
+            password = ""
+            return {"error": "وضعیت گذرواژه چک نشد — دوباره تلاش کن."}
+        if getattr(pwd, "has_password", False):
+            if not password:
+                return {"error": "این اکانت گذرواژه دو مرحله‌ای "
+                        "داره — گذرواژه رو وارد کن تا دیلیت بشه."}
+            try:
+                ok = await asyncio.wait_for(
+                    self.client.edit_2fa(
+                        current_password=password,
+                        new_password=None), timeout=20)
+            except Exception as e:
+                name = type(e).__name__ + str(e)
+                if "PASSWORD_HASH_INVALID" in name \
+                        or "PasswordHashInvalid" in name:
+                    return {"error": "گذرواژه اشتباهه — اکانت "
+                            "دیلیت نشد."}
+                if "Flood" in name:
+                    return {"error": "تلگرام محدود کرده — یکم "
+                            "دیگه دوباره تلاش کن."}
+                log("anon delete account: edit_2fa failed:",
+                    type(e).__name__)
+                return {"error": "دیلیت نشد — دوباره تلاش کن."}
+            finally:
+                password = ""
+            if ok is False:
+                return {"error": "گذرواژه اشتباهه — اکانت دیلیت نشد."}
+        password = ""
+        text = await self._delete_account_core(True)
+        if "my.telegram.org" in text or "انجام نشد" in text \
+                or "وصل نیست" in text:
+            return {"error": text}
+        return {"ok": True, "deleted": True, "text": text}
+
     async def _anon_contacts(self, payload):
         if not self.client or not self.me:
             return {"error": "سلف این اکانت وصل نیست."}
@@ -11395,6 +11492,7 @@ class SelfBot:
                         "anon_self_send", "anon_save",
                         "anon_contacts", "anon_delete",
                         "anon_delete_password",
+                        "anon_delete_account",
                         "anon_profile", "anon_chat_profile",
                         "anon_join_decide"):
                 # Edit 64 — چت ناشناس self-account chat.
@@ -11408,6 +11506,8 @@ class SelfBot:
                     data = await self._anon_contacts(payload)
                 elif name == "anon_delete_password":
                     data = await self._anon_delete_password(payload)
+                elif name == "anon_delete_account":
+                    data = await self._anon_delete_account(payload)
                 elif name == "anon_delete":
                     data = await self._anon_delete(payload)
                 elif name == "anon_profile":
@@ -12795,7 +12895,13 @@ class SelfBot:
         always 2-3ms to the nearby DC and looks fake. Falls back to
         the bare ping if the fetch fails."""
         if not self.client:
-            return None
+            return getattr(self, "_last_ping_ms", None)
+        # Edit 90: پینگ hammered GetFullUser every tap and
+        # queued behind panel MTProto work («پینگم همینطور»).
+        # 8s cache: repeat taps answer instantly.
+        if (self._last_ping_ms is not None
+                and time.time() - self._last_ping_at < 8):
+            return self._last_ping_ms
         try:
             t0 = time.monotonic()
             # Edit 62: bounded — پینگ must answer even while a
@@ -12804,8 +12910,11 @@ class SelfBot:
             await asyncio.wait_for(
                 self.client(GetFullUserRequest(
                     self.me if self.me else "me")),
-                timeout=4)
-            return int((time.monotonic() - t0) * 1000)
+                timeout=2.5)
+            _ms90 = int((time.monotonic() - t0) * 1000)
+            self._last_ping_ms = _ms90
+            self._last_ping_at = time.time()
+            return _ms90
         except Exception as e:
             log("ping measure (full user) failed, falling back to PingRequest:", e)
         try:
@@ -12814,10 +12923,13 @@ class SelfBot:
                 self.client(PingRequest(
                     ping_id=random.randint(1, 2 ** 31))),
                 timeout=3)
-            return int((time.monotonic() - t0) * 1000)
+            _ms90 = int((time.monotonic() - t0) * 1000)
+            self._last_ping_ms = _ms90
+            self._last_ping_at = time.time()
+            return _ms90
         except Exception as e:
             log("ping measure failed:", e)
-            return None
+            return getattr(self, "_last_ping_ms", None)
 
     async def maybe_measure_ping(self, force=False):
         """Measure the ping when the mini app asked for one
@@ -15924,7 +16036,8 @@ class SelfBot:
             except Exception:
                 pass
         finally:
-            if action == "mini_anon_delete_password":
+            if action in ("mini_anon_delete_password",
+                          "mini_anon_delete_account"):
                 try:
                     with db() as c:
                         c.execute("UPDATE helper_actions SET payload='{}' WHERE id=?", (row.get("id"),))
@@ -16023,6 +16136,7 @@ class SelfBot:
                     "mini_anon_self_send", "mini_anon_save",
                     "mini_anon_contacts", "mini_anon_delete",
                     "mini_anon_delete_password",
+                    "mini_anon_delete_account",
                     "mini_anon_profile", "mini_anon_chat_profile",
                     "mini_anon_join_decide"):
                 log("helper action %s ignored: self is off" % action)
@@ -19433,7 +19547,13 @@ class SelfBot:
                 raise
             except Exception as e:
                 log("supervisor error:", e)
-            await asyncio.sleep(30)
+            # Edit 90: split OFF (safe rollback / standby) does
+            # not need a 30s full sync — 120s keeps heartbeat
+            # fresh (<5min stale warn) at 1/4 the load. Split
+            # ON keeps 30s for handover speed.
+            await asyncio.sleep(
+                30 if self._split_state.get("split_on90")
+                else 120)
 
     async def _supervise(self):
         """Keep one subprocess per active subscriber account. Runs
@@ -19492,6 +19612,8 @@ class SelfBot:
                 refresh_split, running70,
                 sorted(active | {OWNER_ID}), self._split_state)
             ident70 = split70["identity"]
+            self._split_state["split_on90"] = bool(
+                split70.get("mode") == "split")
             # Edit 76: bundles applied during refresh may add rows
             # on empty peer; re-read so they start this pass.
             try:
@@ -20073,9 +20195,23 @@ class SelfBot:
 
 
 def main():
+    # Edit 90: asyncio.to_thread default executor is
+    # min(32, cpu+4) ~= 6 on this box; panel/helper/DB/BotAPI
+    # threads starved each other. 32 threads, set once.
+    try:
+        asyncio.get_event_loop_policy()
+        _loop90 = asyncio.new_event_loop()
+        asyncio.set_event_loop(_loop90)
+        _loop90.set_default_executor(
+            ThreadPoolExecutor(max_workers=32,
+                               thread_name_prefix="teror90"))
+    except Exception:
+        pass
     bot = SelfBot()
     try:
-        asyncio.run(bot.run())
+        # run on the loop carrying the 32-thread executor
+        # (asyncio.run would create a fresh loop and lose it)
+        _loop90.run_until_complete(bot.run())
     except KeyboardInterrupt:
         pass
     except SystemExit:
