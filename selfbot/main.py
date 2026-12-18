@@ -1801,6 +1801,7 @@ SYNC_USER_TABLES = ("self_accounts", "self_login", "self_helper",
                     "global_feature_switches")
 _SYNC_STATE_SKIP = ("split_", "server_", "webhook_", "sync_",
                     "lease", "heartbeat", "panel_result_",
+                    "panel_pending_token", "inline_outbox",
                     "railway_server_info")
 
 
@@ -2233,7 +2234,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 87,
+        "action": "server_sync", "v": 2, "sync_v": 88,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -10076,6 +10077,25 @@ class SelfBot:
         self._panel_last_fail = ""
         helper = get_helper(self.owner_id)
         username = (helper or {}).get("username") or ""
+        if not username and (helper or {}).get("token"):
+            # Edit 88: a synced/reset helper row can carry the
+            # token with an EMPTY username — polling works but
+            # summon declared no_helper and پنل never came.
+            # Resolve via getMe and persist it.
+            try:
+                me = await asyncio.wait_for(asyncio.to_thread(
+                    _helper_bot_api, helper["token"], "getMe", {}),
+                    timeout=10)
+                username = str(((me or {}).get("result") or {})
+                               .get("username") or "")
+                if username:
+                    set_helper_row(helper["token"],
+                                   helper.get("bot_id"), username,
+                                   user_id=self.owner_id)
+                    log("panel: helper username resolved @%s"
+                        % username)
+            except Exception as e:
+                log("panel: helper username resolve failed:", e)
         if not username:
             self._panel_last_fail = "no_helper"
             return False
@@ -10131,6 +10151,31 @@ class SelfBot:
                 hint = None
         clicked, token = await self._summon_inline(
             event.chat_id, "پنل", "panel", hint=hint)
+        if clicked is False and self._panel_last_fail == "no_result" \
+                and (helper or {}).get("token"):
+            # Edit 88: no inline result = helper not answering:
+            # its webhook may still point at the new server
+            # (proxy) so getUpdates on old never sees the
+            # query, or the cached panel photo file_id is
+            # stale and Telegram rejects the answer. Clear
+            # webhook + stale photo, retry ONCE as text.
+            try:
+                await asyncio.wait_for(asyncio.to_thread(
+                    _helper_bot_api, helper["token"],
+                    "deleteWebhook", {"drop_pending_updates": False}),
+                    timeout=10)
+            except Exception:
+                pass
+            if photo_ready:
+                set_panel_state(self.owner_id,
+                                panel_photo_file_id="",
+                                panel_photo_pending=0)
+                photo_ready = False
+            log("panel: no inline result — webhook cleared, "
+                "retrying text panel")
+            await asyncio.sleep(1.0)
+            clicked, token = await self._summon_inline(
+                event.chat_id, "پنل", "panel", hint=hint)
         if clicked is False:
             if not self._panel_last_fail:
                 self._panel_last_fail = "error"
