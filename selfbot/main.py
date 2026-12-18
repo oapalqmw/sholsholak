@@ -1238,6 +1238,14 @@ SPLIT_HEARTBEAT_FRESH_SEC = 120
 # server; only confirmed failover (old unreachable) runs him
 # elsewhere.
 OWNER_HOME_SERVER = "old"
+# Edit 92 FULL ROLLBACK: single server (old) only. Split/sync/
+# proxy/standby machinery below is DISABLED, not merely off:
+# identity never reports a peer, no bundle exchange ever runs,
+# no account/helper/login is ever gated to another server.
+# (Panel broke ~every minute while the 120s sync tick applied
+# peer bundles over local panel/helper state; attacker/miniapp
+# suffered the proxy hop + diverging DB copies.)
+SINGLE_SERVER92 = True
 SPLIT_TRIAL_SEC = 120
 SPLIT_FAILBACK_COOLDOWN_SEC = 300
 SPLIT_CONNECTED_GRACE_SEC = 180
@@ -1287,6 +1295,29 @@ def migration_state(path=None):
 
 
 def server_identity(state=None, path=None):
+    # Edit 92: ALWAYS single old server, whatever env/state say
+    # (TEROR_SERVER_ID=new, stale migration copy, webhook cache).
+    _own92 = _clean_domain(os.environ.get("RAILWAY_PUBLIC_DOMAIN", ""))
+    _st92 = state if isinstance(state, dict) else {}
+    _old92 = _own92 or _clean_domain(
+        os.environ.get("TEROR_OLD_DOMAIN", "")) or _clean_domain(
+        _st92.get("old_domain"))
+    return {
+        "this_server": "old",
+        "this_label_fa": "سرور اصلی (قبلی)",
+        "this_domain": _old92,
+        "active_server": "old",
+        "active_label_fa": "سرور اصلی (قبلی)",
+        "is_active_server": True,
+        "peer_server": "new",
+        "peer_domain": "",
+        "old_domain": _old92,
+        "new_domain": "",
+        "has_peer": False,
+        "region": (os.environ.get("RAILWAY_REPLICA_REGION", "")
+                   or os.environ.get("RAILWAY_REGION", "") or None),
+        "single_server92": True,
+    }
     state = migration_state(path) if state is None else state
     # Edit 80: env domains win over a stale migration-state copy;
     # TEROR_SERVER_ID (set on the new service) is authoritative.
@@ -1359,6 +1390,10 @@ def server_identity(state=None, path=None):
 
 
 def split_config():
+    # Edit 92: split can never turn on again from stored state.
+    return {"mode": "off", "explicit": False, "explicit87": False,
+            "ratio_new": 0, "epoch": 0, "updated_at": 0,
+            "single_server92": True}
     mode = _main_state_get("split_mode", "off")
     # Edit 72: split only when Ali EXPLICITLY enabled it via
     # تنظیمات ریلوی (split_explicit=1, set by railway_split_set).
@@ -1398,6 +1433,8 @@ def compute_assignment(uids, mode, ratio_new, active_id,
     """Identical partition to rm_compute_assignment (PHP)."""
     uids = sorted({int(u) for u in uids})
     assignment, stranded = {}, []
+    # Edit 92: every account home = old, even if called split.
+    return {u: OWNER_HOME_SERVER for u in uids}, stranded
     if mode != "split":
         # Edit 80: split OFF = peer is standby sync-only; every
         # account's home is the old server (owner included), so
@@ -1678,6 +1715,7 @@ def account_assigned_here(uid, identity=None, path=None):
     """May THIS instance run account uid? No peer / no cached
     assignment yet = yes (single-server behaviour unchanged).
     Failover (peer confirmed down) = yes for everyone."""
+    return True  # Edit 92 single server: run here, always.
     identity = identity or server_identity(path=path)
     if not identity["has_peer"]:
         return True
@@ -1715,6 +1753,7 @@ def peer_running_uid(uid, hb, now=None):
     (<=90s) AND uid in peer running/connected = peer owns the
     session right now; connecting here too = AUTH_KEY_DUPLICATED
     = Telegram revokes the session (accounts logged out)."""
+    return False  # Edit 92: no peer, no lease gate.
     now = time.time() if now is None else now
     if not isinstance(hb, dict):
         return False
@@ -1730,6 +1769,7 @@ def login_pinned_here(uid, identity=None, path=None):
     the account's assigned server. Both polling the replicated
     self_login row raced send_code/sign_in with different
     clients/hashes, so entered codes never worked."""
+    return True  # Edit 92 single server: login here, always.
     identity = identity or server_identity(path=path)
     if not identity["has_peer"]:
         return True
@@ -2034,6 +2074,8 @@ def _sync_apply_tables(conn, tables, allow):
 
 
 def sync_apply_bundle(bundle, main_path=None, user_path=None):
+    # Edit 92: peer bundles NEVER apply over local state again.
+    return 0
     """Apply a peer bundle; returns rows applied (0 = skipped as
     stale/identical). Never logs values."""
     if not isinstance(bundle, dict):
@@ -2155,6 +2197,7 @@ def _resolve_webhook_active(identity):
     Cached 60s in selfbot_state; on success also self-heals the
     local railway_migration copy's active flag. Returns
     'old'/'new'/None (probe failed / domain unknown)."""
+    return "old"  # Edit 92: no webhook probe, single server.
     now = time.time()
     try:
         cached = _main_state_get("webhook_active_server", "")
@@ -2224,6 +2267,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
     on 404 (peer still on old code). Returns response dict/None;
     logs the real HTTP status (the old bare 'HTTPError' hid
     401-vs-404 for a day)."""
+    return None  # Edit 92: sync exchange disabled.
     token = os.environ.get("BOT_TOKEN", "") or ""
     peer_domain = identity.get("peer_domain") or ""
     if not token or not peer_domain:
@@ -2250,7 +2294,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 91,
+        "action": "server_sync", "v": 2, "sync_v": 92,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -2392,6 +2436,22 @@ def refresh_split(running_uids, live_uids, state):
     only after SPLIT_FAILOVER_AFTER_SEC unseen AND health probe
     failing — a partition can still double-run, see the UI note.
     """
+    # Edit 92: local-only tick. No peer exchange, no bundle
+    # apply, no webhook probe, no assignment gating — the
+    # 120s sync tick overwriting panel/helper state is gone.
+    state["failover"] = False
+    try:
+        _main_state_set("split_failover", "0")
+        _main_state_set("split_mode", "off")
+        _main_state_set("split_explicit", "0")
+        _main_state_set("split_explicit87", "0")
+    except Exception:
+        pass
+    _ident92 = server_identity()
+    _assign92 = {int(u): "old" for u in live_uids}
+    return {"identity": _ident92, "mode": "off",
+            "assignment": _assign92, "desired": _assign92,
+            "failover": False, "peer_ok": True}
     identity = server_identity()
     if identity["has_peer"]:
         # Edit 71: resolve active from Telegram's webhook before
@@ -19584,9 +19644,7 @@ class SelfBot:
             # not need a 30s full sync — 120s keeps heartbeat
             # fresh (<5min stale warn) at 1/4 the load. Split
             # ON keeps 30s for handover speed.
-            await asyncio.sleep(
-                30 if self._split_state.get("split_on90")
-                else 120)
+            await asyncio.sleep(30)  # Edit 92 single server
 
     async def _supervise(self):
         """Keep one subprocess per active subscriber account. Runs

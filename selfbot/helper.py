@@ -387,6 +387,9 @@ _STOOD_DOWN70 = [None]
 
 
 def _gate_assigned_helpers(out, main_db):
+    # Edit 92 single server: poll every helper here, always.
+    _STOOD_DOWN70[0] = frozenset()
+    return out
     try:
         ident = M.server_identity(path=main_db)
         if not ident["has_peer"]:
