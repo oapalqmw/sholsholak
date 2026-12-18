@@ -202,6 +202,7 @@ from telethon.tl.functions.messages import (  # noqa: E402
     DeleteMessagesRequest as MessageDeleteMessagesRequest,
     GetMessagesRequest as MessageGetMessagesRequest,
     DeleteHistoryRequest,
+    ForwardMessagesRequest,
     SetTypingRequest,
     UpdatePinnedMessageRequest,
 )
@@ -232,6 +233,7 @@ from telethon.tl.types import (  # noqa: E402
     InputPrivacyValueDisallowContacts,
     InputPeerChannel,
     InputPeerChat,
+    InputPeerSelf,
     InputPeerUser,
     InputPrivacyValueDisallowUsers,
     InputUser,
@@ -2303,7 +2305,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 93,
+        "action": "server_sync", "v": 2, "sync_v": 94,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8376,14 +8378,65 @@ class _AutoclickerTransport:
         await msg.click(text=button_text)
 
     async def save_media(self, msg):
-        """Autoclicker files go to Saved Messages (its spec)."""
-        try:
-            sent = await self.bot.client.forward_messages(
-                "me", msg)
-            self.bot._mark_own(sent)
+        """Autoclicker files go to Saved Messages (its spec).
+
+        Edit 94 («فوروارد بات اصلا بسته نیست، خودم میتونم فور
+        کنم توی پیوی — اینم باید بتونه نه که سه ساعت دانلود
+        کنه»): ONE forward attempt used to fall straight into a
+        full download+reupload of a multi-GB episode, and the
+        failure prompt then falsely claimed the bot had closed
+        forwarding. Instant server-side paths first, each logged:
+        forward_messages -> msg.forward_to -> raw
+        ForwardMessagesRequest -> send_file with the message's
+        own media reference (Telegram copies it server-side, no
+        download). Download+reupload is the LAST resort only."""
+        client = self.bot.client
+        caption = getattr(msg, "text", "") or None
+
+        async def _try(label, coro):
+            try:
+                sent = await asyncio.wait_for(coro, timeout=30)
+            except Exception as e:
+                log("autoclicker save %s failed: %s" % (label, e))
+                return False
+            if sent:
+                self.bot._mark_own(sent)
+                log("autoclicker save ok via %s" % label)
+                return True
+            log("autoclicker save %s returned nothing" % label)
+            return False
+
+        if await _try("forward",
+                      client.forward_messages("me", msg)):
             return True
-        except Exception as e:
-            log("autoclicker forward-to-saved failed:", e)
+        forward_to = getattr(msg, "forward_to", None)
+        if callable(forward_to) and await _try(
+                "forward_to", forward_to("me")):
+            return True
+        # Raw forward: explicit from_peer (the bot PV peer the
+        # message carries) — the high-level helper can fail to
+        # resolve the source peer for history-fetched messages
+        # while Telegram itself forwards them fine (Ali forwards
+        # the same file manually in the PV).
+        from_peer = getattr(msg, "input_chat", None) \
+            or getattr(msg, "_input_chat", None) \
+            or getattr(msg, "peer_id", None)
+        msg_id = int(getattr(msg, "id", 0) or 0)
+        if from_peer is not None and msg_id:
+            async def _raw_forward():
+                return await client(ForwardMessagesRequest(
+                    from_peer=from_peer, id=[msg_id],
+                    to_peer=InputPeerSelf(),
+                    random_id=[random.getrandbits(63)]))
+            if await _try("raw_forward", _raw_forward()):
+                return True
+        media = getattr(msg, "media", None)
+        if media is not None and await _try(
+                "media_ref",
+                client.send_file("me", media, caption=caption)):
+            return True
+        log("autoclicker save: instant paths failed, "
+            "downloading as last resort")
         path = ""
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
@@ -9146,12 +9199,32 @@ class SelfBot:
             return False
         log("panel photo: %s; summoning last known photo" % why)
         try:
-            set_panel_state(self.owner_id,
-                            panel_photo_file_id=last_file_id,
-                            panel_photo_pending=0)
+            # Edit 94: never overwrite a FRESHER stored photo
+            # with the stale fallback id — the background
+            # refresh may have landed between our read and this
+            # write, and clobbering it froze the panel clock on
+            # the old minute summon after summon.
+            current = str(get_panel_state(self.owner_id).get(
+                "panel_photo_file_id") or "")
+            if not current or current == last_file_id:
+                set_panel_state(self.owner_id,
+                                panel_photo_file_id=last_file_id,
+                                panel_photo_pending=0)
+            else:
+                self._remember_panel_file_id(current)
         except Exception:
             pass
         return True
+
+    def _stamp_panel_photo_minute(self):
+        """Edit 94: record which minute the stored panel photo
+        was composed in, so the summon knows whether the drawn
+        clock is current (instant) or stale (wait for fresh)."""
+        try:
+            set_state("panel_photo_minute",
+                      str(int(time.time() // 60)))
+        except Exception:
+            pass
 
     async def _panel_photo_handoff(self, username,
                                    _background=False, fresh=False):
@@ -9177,16 +9250,47 @@ class SelfBot:
                 str(get_panel_state(self.owner_id).get(
                     "panel_photo_file_id") or ""))
             if last:
-                # Edit 93: summon cached photo IMMEDIATELY (0 wait);
-                # fresh compose/handoff runs in background for the
-                # next پنل. Waiting up to 1.2s every summon (hash
-                # changes each minute) made panel open late.
+                # Edit 94 («ساعت عکس پنل و ساعت پروفایل اصلا
+                # اپدیت نمیشه، فقط پنل جدید میاد»): Edit 93's
+                # always-instant cached summon froze the drawn
+                # clock — every پنل showed the OLD minute and the
+                # background refresh only ever helped a NEXT
+                # panel. Now: the cached photo's compose minute
+                # is stamped (panel_photo_minute); same minute =
+                # instant summon (Edit 93 speed kept), a NEW
+                # minute = wait (bounded, shielded) for the fresh
+                # photo so THIS panel shows the current clock.
+                # If the fresh handoff blows the budget the cached
+                # photo summons anyway and the SAME panel message
+                # is edited in place when the fresh photo lands
+                # (_panel_update_in_place, hooked after summon).
                 if getattr(self, "_panel_refresh_task", None) is None \
                         or self._panel_refresh_task.done():
                     self._panel_refresh_task = asyncio.create_task(
                         self._panel_photo_handoff_slow(username))
+                try:
+                    photo_minute = int(get_state(
+                        "panel_photo_minute", "0") or 0)
+                except (TypeError, ValueError):
+                    photo_minute = 0
+                if photo_minute == int(time.time() // 60):
+                    return self._panel_photo_fallback(
+                        last, "cached same-minute, refresh in bg")
+                try:
+                    fresh_ok = await asyncio.wait_for(
+                        asyncio.shield(self._panel_refresh_task),
+                        timeout=5.0)
+                except Exception:
+                    fresh_ok = False
+                if fresh_ok:
+                    now_id = str(get_panel_state(
+                        self.owner_id).get(
+                            "panel_photo_file_id") or "")
+                    if now_id and now_id != last:
+                        self._remember_panel_file_id(now_id)
+                        return True
                 return self._panel_photo_fallback(
-                    last, "cached instant, refresh in background")
+                    last, "fresh photo late, in-place update armed")
         return await self._panel_photo_handoff_slow(username)
 
     async def _panel_photo_handoff_slow(self, username):
@@ -9312,6 +9416,7 @@ class SelfBot:
                     self.owner_id,
                     panel_photo_file_id=cached[0],
                     panel_photo_pending=0)
+                self._stamp_panel_photo_minute()
                 return True
             # Unique per summon: concurrent composes/sends/deletes
             # can never clobber each other (Edit 62).
@@ -9372,6 +9477,7 @@ class SelfBot:
                               or "")
                 if file_id and file_id != last_file_id:
                     self._remember_panel_file_id(file_id)
+                    self._stamp_panel_photo_minute()
                     self._panel_photo_cache[state_hash] = (
                         file_id, time.time())
                     if len(self._panel_photo_cache) > 8:
@@ -10298,10 +10404,98 @@ class SelfBot:
             "photo" if photo_ready else "text",
             "home" if photo_ready else "menu",
             event.chat_id, clicked, token)
+        if photo_ready:
+            # Edit 94: if the background fresh-photo refresh is
+            # still running (stale-minute summon that blew the
+            # wait budget), edit THIS panel's photo in place
+            # when it lands — the clock updates on the panel Ali
+            # is looking at, not only on the next پنل.
+            try:
+                asyncio.create_task(
+                    self._panel_update_in_place(token))
+            except Exception:
+                pass
         log("helper summon: panel clicked into chat %s via @%s (%s)"
             % (event.chat_id, username,
                "photo" if photo_ready else "text"))
         return True
+
+    async def _panel_update_in_place(self, token=""):
+        """Edit 94 — when the background fresh panel photo lands
+        after a stale-minute summon, swap THIS panel message's
+        photo via the helper's editMessageMedia (same caption +
+        home keyboard, so nothing else moves). Only while the
+        recorded panel is still this photo home — if Ali already
+        tapped into the menu or closed it, the fresh photo simply
+        serves the next summon. Never raises."""
+        try:
+            task = getattr(self, "_panel_refresh_task", None)
+            if task is None or task.done():
+                return
+            shown_id = str(get_panel_state(self.owner_id).get(
+                "panel_photo_file_id") or "")
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task), timeout=20.0)
+            except Exception:
+                return
+            state = get_panel_state(self.owner_id)
+            fresh_id = str(state.get("panel_photo_file_id") or "")
+            if not fresh_id or fresh_id == shown_id:
+                return
+            if (state.get("panel_kind") or "") != "photo" \
+                    or (state.get("page") or "") != "home":
+                return
+            self._stamp_panel_photo_minute()
+            suffix = (":" + token) if token else ""
+            keyboard = [
+                [{"text": "گزینه ها",
+                  "callback_data": "hm:menu" + suffix,
+                  "style": "success"}],
+                [{"text": "مینی اپ",
+                  "url": "https://t.me/teror6449bot?startapp=self",
+                  "style": "primary"}],
+                [{"text": "بستن پنل",
+                  "callback_data": "ha:close" + suffix,
+                  "style": "danger"}],
+            ]
+            media = {"type": "photo", "media": fresh_id,
+                     "caption": "<b>⚡ پنل باز شد</b>",
+                     "parse_mode": "HTML"}
+            inline_id = str(state.get("inline_message_id") or "")
+            chat_id = int(state.get("panel_chat_id") or 0)
+            message_id = int(state.get("panel_message_id") or 0)
+            attempts = []
+            if inline_id:
+                attempts.append({"inline_message_id": inline_id})
+            if chat_id and message_id:
+                attempts.append({"chat_id": chat_id,
+                                 "message_id": message_id})
+            for target in attempts:
+                data = dict(target)
+                data["media"] = media
+                data["reply_markup"] = {
+                    "inline_keyboard": keyboard}
+                try:
+                    res = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self.helper_api,
+                            "editMessageMedia", data),
+                        timeout=10)
+                except Exception as e:
+                    log("panel in-place update failed:", e)
+                    continue
+                if res and res.get("ok"):
+                    log("panel photo updated in place "
+                        "(fresh clock)")
+                    return
+                desc = str((res or {}).get("description") or "")
+                if "not modified" in desc.lower():
+                    return
+                log("panel in-place update rejected: %s"
+                    % (desc or res))
+        except Exception as e:
+            log("panel in-place update failed:", e)
 
     async def _panel_text_fallback(self, event):
         """Edit 77 — پنل NEVER ends in silence. The text panel

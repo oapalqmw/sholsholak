@@ -2077,7 +2077,10 @@ class AutoclickerEngine:
         explicit leave_delay keeps the legacy fixed sleep."""
         if not self._leave_pacing:
             if batch_index:
-                await self._sleep(self.leave_delay)
+                if interactive:
+                    await self._sleep(self.leave_delay)
+                else:
+                    await self.clock.sleep(self.leave_delay)
             return
         if not self._last_leave_ts:
             return
@@ -2098,7 +2101,14 @@ class AutoclickerEngine:
             "فاصله‌ی امن لفت: %d ثانیه صبر بعد لفت از %s"
             % (int(math.ceil(wait)), label),
             phase="leaving")
-        await self._sleep(wait)
+        if interactive:
+            await self._sleep(wait)
+        else:
+            # Edit 94: cleanup leaves (لغو/لفت دادن teardown)
+            # must finish every channel — the cancel-aware
+            # _sleep raised _Cancelled mid-loop and stranded
+            # the remaining channels joined.
+            await self.clock.sleep(wait)
 
     # -- public control ------------------------------------------------
     def cancel(self):
@@ -2524,7 +2534,10 @@ class AutoclickerEngine:
                 ok = False
                 detail = "سیو فایل خطا داد: %s" % exc
             else:
-                detail = "ربات فوروارد رو بسته و دانلود هم نشد."
+                # Edit 94: never claim forwarding is closed —
+                # Ali forwards the same file manually in the PV;
+                # the save paths (forward/copy/download) failed.
+                detail = "فوروارد و دانلود هر دو نشد."
             if ok:
                 if save_key:
                     self._saved_ids.add(save_key)
@@ -4683,12 +4696,21 @@ class AutoclickerEngine:
                     self._report.append("📌 چنل‌ها موندن")
             await self._emit("done")
         except _Cancelled:
+            # Edit 94 (Ali: «وقتی روی لغو زده میشه کار همون لفت
+            # دادنو بکنه، دونه دونه از چنلا لفت بده»): لغو now
+            # does exactly what لفت دادن does — leaves every
+            # joined channel one by one with progress. ROOT of
+            # the old behaviour: _cancelled stayed set, so the
+            # leave pacing _sleep raised _Cancelled again after
+            # the FIRST channel and the rest stayed joined.
+            # Clear the flag so the leave loop runs to the end.
             self.status = "cancelled"
             self._prompt = None
             self._problem = None
             self._choices = []
+            self._cancelled = False
             await self._emit("cancelled")
-            await self._leave_channels(ask=False)
+            await self._leave_channels(ask=False, progress=True)
             await self._emit("cancelled")
         except _LeaveRequested:
             # Edit 69 «لفت دادن» recovery choice: leave every
