@@ -269,6 +269,24 @@ SPAM_REST_SECONDS = 2.0
 # The poll is one indexed SELECT per process (owner + subscribers)
 # on the local SQLite file — 0.5s is still negligible load.
 HELPER_ACTION_POLL_SECONDS = 0.5
+# Edit 70 — پنل must ALWAYS answer. Root cause of Ali's
+# «پنل 3 بار زدم نیومد، پینگ کار کرد»: پنل is the only command
+# serialized behind a per-account summon lock + a per-chat
+# task chain, and several legs inside it were UNBOUNDED
+# Telethon calls (get_input_chat, get_entity in
+# _resolve_chat_entity, get_messages in _record_panel /
+# _delete_panel_message). One hung leg (or a hung panel
+# menu/home swap holding the lock) ate that پنل AND every
+# later پنل queued behind it, with no deadline and no
+# fallback — while پینگ, which takes no lock and answers via
+# the bounded helper-inline path, worked between them. Now:
+# every leg is bounded, the whole summon has a deadline, the
+# lock wait is bounded and a stale lock holder is cancelled,
+# and any timeout returns False so dispatch sends the text
+# panel instead of silence.
+PANEL_SUMMON_TIMEOUT = 30.0   # whole typed-پنل summon
+PANEL_LOCK_WAIT = 12.0        # waiting for the summon lock
+PANEL_LEG_TIMEOUT = 5.0       # one Telethon leg inside it
 PANEL_SPAM_MIN_COUNT = 5  # a panel spam sends 5..1000 messages
 PANEL_SPAM_MAX_COUNT = 1000
 CACHE_MAX_ROWS = 300  # recent cache: at most 500 messages / 7 days
@@ -1034,6 +1052,433 @@ def railway_server_info_lines(path=None):
     if not lines:
         return []
     return ["", "<b>🖥 مشخصات سرور جدید:</b>"] + lines
+
+
+
+# ---- Edit 70: two servers — identity, load split, sync, failover ----
+# Both Railway services keep running after a transfer. Webhook +
+# mini-app + attacker are single-active (state['active']); self
+# accounts are partitioned by the assignment table so no account
+# runs on both. Volumes are NOT shared, so the non-active
+# supervisor polls the active instance's server_sync endpoint
+# (HMAC from the shared bot token) and caches the assignment
+# locally; the active supervisor computes it from the split config
+# the main owner sets in تنظیمات ریلوی. Mirror of the PHP side in
+# railway_migrate.php — keep the hash/ranking identical.
+SPLIT_FAILOVER_AFTER_SEC = 300
+SPLIT_HEARTBEAT_FRESH_SEC = 120
+
+
+def _clean_domain(d):
+    d = re.sub(r"^https?://", "", str(d or "").strip())
+    d = d.split("/")[0]
+    return re.sub(r":\d+$", "", d).rstrip(".")
+
+
+def _main_state_get(key, default="", path=None):
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            c.execute("CREATE TABLE IF NOT EXISTS selfbot_state"
+                      "(key TEXT PRIMARY KEY, value TEXT)")
+            r = c.execute("SELECT value FROM selfbot_state "
+                          "WHERE key = ?", (key,)).fetchone()
+            return r[0] if r else default
+    except Exception:
+        return default
+
+
+def _main_state_set(key, value):
+    try:
+        with db(MAIN_DB_PATH) as c:
+            c.execute("CREATE TABLE IF NOT EXISTS selfbot_state"
+                      "(key TEXT PRIMARY KEY, value TEXT)")
+            c.execute("INSERT INTO selfbot_state (key, value) "
+                      "VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
+                      "SET value = excluded.value",
+                      (str(key), str(value)))
+    except Exception as e:
+        log("split state write failed:", e)
+
+
+def migration_state(path=None):
+    """The railway_migration row from the LOCAL main DB copy."""
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            r = c.execute("SELECT state_json FROM railway_migration "
+                          "WHERE id = 1").fetchone()
+            state = json.loads(r[0]) if r and r[0] else None
+            return state if isinstance(state, dict) else {}
+    except Exception:
+        return {}
+
+
+def server_identity(state=None, path=None):
+    state = migration_state(path) if state is None else state
+    old_domain = _clean_domain(state.get("old_domain"))
+    new_domain = _clean_domain(state.get("domain"))
+    own = _clean_domain(os.environ.get("RAILWAY_PUBLIC_DOMAIN", ""))
+    sid = (os.environ.get("TEROR_SERVER_ID", "") or "").strip().lower()
+    if sid not in ("old", "new"):
+        sid = "new" if own and new_domain and own == new_domain else "old"
+    active = "new" if state.get("active") == "new" else "old"
+    peer = "old" if sid == "new" else "new"
+    return {
+        "this_server": sid,
+        "this_label_fa": "سرور جدید" if sid == "new"
+        else "سرور اصلی (قبلی)",
+        "this_domain": own or (new_domain if sid == "new" else old_domain),
+        "active_server": active,
+        "active_label_fa": "سرور جدید" if active == "new"
+        else "سرور اصلی (قبلی)",
+        "is_active_server": sid == active,
+        "peer_server": peer,
+        "peer_domain": old_domain if peer == "old" else new_domain,
+        "old_domain": old_domain,
+        "new_domain": new_domain,
+        # TEROR_SERVER_ID=new alone proves a peer exists (the
+        # original), even if this volume's migration-state copy
+        # predates the domain being recorded — otherwise the new
+        # server would think it is single and double-run.
+        "has_peer": bool(new_domain) or sid == "new",
+        "region": (os.environ.get("RAILWAY_REPLICA_REGION", "")
+                   or os.environ.get("RAILWAY_REGION", "") or None),
+    }
+
+
+def split_config():
+    mode = _main_state_get("split_mode", "off")
+    try:
+        ratio = int(_main_state_get("split_ratio_new", "50") or 50)
+    except (TypeError, ValueError):
+        ratio = 50
+    try:
+        epoch = int(_main_state_get("split_epoch", "0") or 0)
+    except (TypeError, ValueError):
+        epoch = 0
+    return {"mode": "split" if mode == "split" else "off",
+            "ratio_new": max(0, min(100, ratio)), "epoch": epoch}
+
+
+def compute_assignment(uids, mode, ratio_new, active_id,
+                       owner_id=OWNER_ID, known_on=None):
+    """Identical partition to rm_compute_assignment (PHP)."""
+    uids = sorted({int(u) for u in uids})
+    assignment, stranded = {}, []
+    if mode != "split":
+        return {u: active_id for u in uids}, stranded
+    subs = []
+    for u in uids:
+        if owner_id and u == int(owner_id):
+            assignment[u] = active_id
+        else:
+            subs.append(u)
+    subs.sort(key=lambda u: hashlib.sha256(
+        ("teror-split:%d" % u).encode()).hexdigest())
+    k = int(round(len(subs) * max(0, min(100, int(ratio_new))) / 100.0))
+    for i, u in enumerate(subs):
+        target = "new" if i < k else "old"
+        if known_on and target in known_on \
+                and u not in known_on[target]:
+            stranded.append(u)
+            target = active_id
+        assignment[u] = target
+    return assignment, stranded
+
+
+def assignment_cache_save(assignment, epoch):
+    try:
+        with db(MAIN_DB_PATH) as c:
+            c.execute("CREATE TABLE IF NOT EXISTS server_assignment"
+                      "(user_id INTEGER PRIMARY KEY, "
+                      "server_id TEXT NOT NULL, "
+                      "epoch INTEGER NOT NULL DEFAULT 0, "
+                      "updated_at INTEGER NOT NULL DEFAULT 0)")
+            c.execute("DELETE FROM server_assignment")
+            c.executemany(
+                "INSERT INTO server_assignment "
+                "(user_id, server_id, epoch, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                [(int(u), "new" if sid == "new" else "old",
+                  int(epoch), int(time.time()))
+                 for u, sid in assignment.items()])
+    except Exception as e:
+        log("assignment cache save failed:", e)
+
+
+def assignment_cache_load(path=None):
+    try:
+        with db(path or MAIN_DB_PATH) as c:
+            rows = c.execute("SELECT user_id, server_id "
+                             "FROM server_assignment").fetchall()
+            return {int(r[0]): r[1] for r in rows}
+    except Exception:
+        return {}
+
+
+def account_assigned_here(uid, identity=None, path=None):
+    """May THIS instance run account uid? No peer / no cached
+    assignment yet = yes (single-server behaviour unchanged).
+    Failover (peer confirmed down) = yes for everyone."""
+    identity = identity or server_identity(path=path)
+    if not identity["has_peer"]:
+        return True
+    if _main_state_get("split_failover", "0", path) == "1":
+        return True
+    assignment = assignment_cache_load(path)
+    if int(uid) not in assignment:
+        # Unknown account: only the active server adopts it (it
+        # was created there via the mini-app); the peer waits for
+        # the next sync instead of double-running it.
+        return identity["is_active_server"]
+    return assignment[int(uid)] == identity["this_server"]
+
+
+def known_session_uids(uids):
+    """Which of these accounts hold a session copy on THIS volume."""
+    known = []
+    for uid in uids:
+        uid = int(uid)
+        path = MAIN_DB_PATH if uid == OWNER_ID else user_db_path(uid)
+        if not os.path.exists(path):
+            continue
+        try:
+            with db(path) as c:
+                r = c.execute(
+                    "SELECT session_string FROM self_accounts "
+                    "WHERE session_string != '' "
+                    "AND session_string IS NOT NULL LIMIT 1").fetchone()
+                if r and r[0]:
+                    known.append(uid)
+        except Exception:
+            continue
+    return known
+
+
+def _sync_signature(bot_token, ts):
+    key = hashlib.sha256(
+        ("teror-server-sync-key:" + str(bot_token)).encode()).digest()
+    return hmac.new(key, ("teror-server-sync:%d" % int(ts)).encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _peer_health_ok(domain, timeout=5):
+    """Any HTTP answer = alive; only a transport failure counts
+    as down (a 404/500 still proves the peer process exists)."""
+    if not domain:
+        return False
+    try:
+        req = urllib.request.Request(
+            "https://" + domain + "/",
+            headers={"User-Agent": "teror-server-sync"})
+        with urllib.request.urlopen(req, timeout=timeout):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:
+        return False
+
+
+def refresh_split(running_uids, live_uids, state):
+    """One supervisor split tick (blocking; call via to_thread).
+
+    state: the supervisor's mutable dict {last_peer_ok, failover,
+    started_at}. Returns {identity, mode, assignment, failover,
+    peer_ok}. On the active server: compute + persist assignment,
+    write own heartbeat, peer_ok = peer heartbeat fresh. On the
+    peer: sync from the active server, cache everything; a failed
+    sync keeps the last-known partition (never guesses). Failover
+    only after SPLIT_FAILOVER_AFTER_SEC unseen AND health probe
+    failing — a partition can still double-run, see the UI note.
+    """
+    identity = server_identity()
+    now = time.time()
+    state.setdefault("started_at", now)
+    state.setdefault("last_peer_ok", state["started_at"])
+    peer_ok = True
+    assignment = assignment_cache_load()
+    cfg = split_config()
+    if not identity["has_peer"]:
+        state["failover"] = False
+        _main_state_set("split_failover", "0")
+        return {"identity": identity, "mode": "off",
+                "assignment": {int(u): identity["this_server"]
+                               for u in live_uids},
+                "failover": False, "peer_ok": True}
+    known = known_session_uids(live_uids)
+    if identity["is_active_server"]:
+        # Peer heartbeat (written by server_sync) tells us which
+        # accounts the peer can actually run.
+        known_on = {}
+        try:
+            hb = json.loads(_main_state_get(
+                "server_hb_" + identity["peer_server"], "") or "null")
+        except Exception:
+            hb = None
+        if isinstance(hb, dict):
+            if isinstance(hb.get("known_uids"), list):
+                known_on[identity["peer_server"]] = [
+                    int(u) for u in hb["known_uids"]]
+            peer_ok = (now - float(hb.get("at") or 0)
+                       <= SPLIT_HEARTBEAT_FRESH_SEC)
+        else:
+            peer_ok = False
+        assignment, _stranded = compute_assignment(
+            live_uids, cfg["mode"], cfg["ratio_new"],
+            identity["active_server"], known_on=known_on or None)
+        assignment_cache_save(assignment, cfg["epoch"])
+        _main_state_set("server_hb_" + identity["this_server"],
+                        json.dumps({
+                            "server_id": identity["this_server"],
+                            "at": int(now),
+                            "domain": identity["this_domain"],
+                            "region": identity["region"],
+                            "running_uids": [int(u) for u in running_uids],
+                            "known_uids": known,
+                            "failover": bool(state.get("failover")),
+                            "epoch_seen": cfg["epoch"],
+                        }, ensure_ascii=False))
+    else:
+        peer_ok = False
+        token = os.environ.get("BOT_TOKEN", "") or ""
+        active_domain = (identity["new_domain"]
+                         if identity["active_server"] == "new"
+                         else identity["old_domain"])
+        if token and active_domain:
+            ts = int(now)
+            body = json.dumps({
+                "action": "server_sync", "ts": ts,
+                "sig": _sync_signature(token, ts),
+                "server_id": identity["this_server"],
+                "domain": identity["this_domain"],
+                "region": identity["region"],
+                "running_uids": [int(u) for u in running_uids],
+                "known_uids": known,
+                "failover": bool(state.get("failover")),
+                "epoch_seen": cfg["epoch"],
+            }).encode()
+            try:
+                req = urllib.request.Request(
+                    "https://" + active_domain + "/miniapp/api.php",
+                    data=body,
+                    headers={"Content-Type": "application/json",
+                             "User-Agent": "teror-server-sync"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode(
+                        "utf-8", "replace"))
+                if data.get("ok"):
+                    peer_ok = True
+                    cfg = {"mode": data.get("mode") or "off",
+                           "ratio_new": int(data.get("ratio_new") or 50),
+                           "epoch": int(data.get("epoch") or 0)}
+                    _main_state_set("split_mode", cfg["mode"])
+                    _main_state_set("split_ratio_new",
+                                    str(cfg["ratio_new"]))
+                    _main_state_set("split_epoch", str(cfg["epoch"]))
+                    assignment = {
+                        int(u): sid for u, sid in
+                        (data.get("assignment") or {}).items()}
+                    assignment_cache_save(assignment, cfg["epoch"])
+                    # The active server's view of the pair (incl.
+                    # our own heartbeat echo) for مشخصات.
+                    for sid, hb in (data.get("heartbeats")
+                                    or {}).items():
+                        if isinstance(hb, dict):
+                            _main_state_set("server_hb_" + sid,
+                                            json.dumps(
+                                                hb, ensure_ascii=False))
+                    # Keep the local migration-state copy's active
+                    # flag honest if the webhook moved while we
+                    # were the peer.
+                    remote = data.get("identity") or {}
+                    if remote.get("active_server") in ("old", "new"):
+                        st = migration_state()
+                        if st.get("active") != remote["active_server"]:
+                            st["active"] = remote["active_server"]
+                            try:
+                                with db(MAIN_DB_PATH) as c:
+                                    c.execute(
+                                        "CREATE TABLE IF NOT EXISTS "
+                                        "railway_migration (id INTEGER "
+                                        "PRIMARY KEY CHECK (id = 1), "
+                                        "state_json TEXT NOT NULL, "
+                                        "updated_at INTEGER NOT NULL)")
+                                    c.execute(
+                                        "INSERT INTO railway_migration "
+                                        "(id, state_json, updated_at) "
+                                        "VALUES (1, ?, ?) ON CONFLICT(id) "
+                                        "DO UPDATE SET state_json = "
+                                        "excluded.state_json, "
+                                        "updated_at = excluded.updated_at",
+                                        (json.dumps(st, ensure_ascii=False),
+                                         int(now)))
+                            except Exception as e:
+                                log("migration state sync failed:", e)
+            except Exception as e:
+                log("server_sync failed (keeping last assignment):",
+                    e.__class__.__name__)
+    if peer_ok:
+        state["last_peer_ok"] = now
+        if state.get("failover"):
+            log("split: peer is back — leaving failover, "
+                "returning to the assignment partition")
+        state["failover"] = False
+    elif cfg["mode"] == "split" and not state.get("failover") \
+            and now - state.get("last_peer_ok", now) \
+            > SPLIT_FAILOVER_AFTER_SEC \
+            and not _peer_health_ok(identity["peer_domain"]):
+        state["failover"] = True
+        log("split: peer unreachable for >%ds and health probe "
+            "failed — FAILOVER: running all accounts here"
+            % SPLIT_FAILOVER_AFTER_SEC)
+    _main_state_set("split_failover",
+                    "1" if state.get("failover") else "0")
+    return {"identity": identity, "mode": cfg["mode"],
+            "assignment": assignment,
+            "failover": bool(state.get("failover")),
+            "peer_ok": peer_ok}
+
+
+def server_specs_lines(owner_view=False):
+    """Edit 70 مشخصات: which server THIS account runs on, which
+    holds webhook/mini-app/attacker, split + peer state. Always
+    shown (single server = one honest line)."""
+    identity = server_identity()
+    lines = ["", "<b>🖥 سرور:</b>",
+             "این سلف روی: <b>%s</b>" % identity["this_label_fa"]]
+    # Domain/region are infra detail: owners/admins only (the
+    # mini-app domain is not public). Everyone gets the label.
+    if owner_view and identity["this_domain"]:
+        lines.append("🌐 دامنه این سرور: <code>%s</code>"
+                     % html.escape(identity["this_domain"]))
+    if owner_view and identity["region"]:
+        lines.append("📍 ریجن: <b>%s</b>"
+                     % html.escape(str(identity["region"])))
+    if not identity["has_peer"]:
+        lines.append("سرور دومی وجود نداره؛ همه‌چیز روی همین سروره.")
+        return lines
+    lines.append("وبهوک + مینی‌اپ + اتکر روی: <b>%s</b>"
+                 % identity["active_label_fa"])
+    cfg = split_config()
+    if cfg["mode"] == "split":
+        lines.append("⚖️ تقسیم بار: <b>%d٪</b> سلف‌ها روی سرور جدید، "
+                     "بقیه روی سرور اصلی" % cfg["ratio_new"])
+    else:
+        lines.append("⚖️ تقسیم بار: خاموش (همه‌ی سلف‌ها روی سرور فعال)")
+    if _main_state_get("split_failover", "0") == "1":
+        lines.append("🚨 سرور مقابل در دسترس نیست؛ این سرور موقتاً "
+                     "همه‌ی اکانت‌ها رو اجرا می‌کنه (فیل‌اوور).")
+    else:
+        try:
+            hb = json.loads(_main_state_get(
+                "server_hb_" + identity["peer_server"], "") or "null")
+        except Exception:
+            hb = None
+        if isinstance(hb, dict) and hb.get("at"):
+            age = max(0, int(time.time() - float(hb["at"])))
+            lines.append("سرور مقابل: %s (آخرین ضربان %d ثانیه پیش)"
+                         % ("آنلاین ✅" if age <= SPLIT_HEARTBEAT_FRESH_SEC
+                            else "آفلاین/بی‌ضربان ⚠️", age))
+    return lines
 
 
 def video_link_is_on(path=None):
@@ -6924,6 +7369,11 @@ class SelfBot:
         # Self-maker supervisor (Ali's instance only): uid -> Popen.
         self._child_procs = {}
         self._child_started_at = {}  # Edit 51 — watchdog grace
+        # Edit 70 — two-server split state (supervisor only).
+        self._split_state = {"started_at": time.time(),
+                             "last_peer_ok": time.time(),
+                             "failover": False}
+        self._split_logged = "" 
         # Last measured ping (ms) and when it was measured.
         self._last_ping_at = 0.0
         # Process start time (for the uptime line in مشخصات).
@@ -6979,6 +7429,10 @@ class SelfBot:
         # assistant message ids + no-key notice throttle, and
         # concurrent helper-action tasks (panel swaps serialized).
         self._panel_summon_lock = None   # asyncio.Lock, lazy
+        # Edit 70 — who holds the summon lock (for cancelling a
+        # stale holder instead of eating every later پنل).
+        self._summon_lock_holder = None  # Task or None
+        self._summon_lock_since = 0.0
         self._last_panel_file_id = ""
         self._ai_assistant = None
         self._ai_msg_ids = set()
@@ -7094,6 +7548,23 @@ class SelfBot:
             return False
 
     async def connect_with_session(self):
+        # Edit 70: never connect an account assigned to the OTHER
+        # server (the partition is what stops double-running the
+        # same session on both Railway services; the lease only
+        # works inside one volume). Failover overrides.
+        try:
+            if not account_assigned_here(self.owner_id):
+                ident70 = server_identity()
+                msg70 = ("split: account %s is assigned to %s; "
+                         "not connecting here (%s)"
+                         % (self.owner_id, ident70["peer_server"],
+                            ident70["this_server"]))
+                if self._split_logged != msg70:
+                    log(msg70)
+                    self._split_logged = msg70
+                return False
+        except Exception as e:
+            log("split assignment check failed:", e)
         sess = get_session()
         if not sess:
             return False
@@ -7171,7 +7642,30 @@ class SelfBot:
         # a previous (dead) client must not skip registering them.
         self.handler_registered = False
         self.register_watcher()
+        # Edit 70 panel warmup: on a fresh server/deploy the first
+        # پنل paid every cold cost at once (emoji atlas decode,
+        # profile photo, currency, ping) and read as «پنل روی
+        # سرور جدید کنده». Warm them in the background right after
+        # connect so the first summon is already hot.
+        if not getattr(self, "_panel_warmed", False):
+            self._panel_warmed = True
+            try:
+                asyncio.create_task(self._panel_warmup())
+            except Exception:
+                pass
         return True
+
+    async def _panel_warmup(self):
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(_emoji_atlas), timeout=20)
+        except Exception:
+            pass
+        try:
+            await self._panel_bg_refresh()
+        except Exception:
+            pass
+        log("panel warmup done (atlas/profile/currency/ping)")
 
     async def _auth_failed(self):
         """Edit 49 — an auth/authorization failure at connect time:
@@ -7654,7 +8148,11 @@ class SelfBot:
             return "me"
         if cid > 0 and self.client is not None:
             try:
-                return await self.client.get_entity(cid)
+                # Edit 70: bounded — an unbounded get_entity
+                # inside the summon lock ate every later پنل.
+                return await asyncio.wait_for(
+                    self.client.get_entity(cid),
+                    timeout=PANEL_LEG_TIMEOUT)
             except Exception as e:
                 log("panel: chat entity resolve failed:", e)
         return cid
@@ -7703,7 +8201,11 @@ class SelfBot:
         bot_id = int(helper.get("bot_id") or 0)
         try:
             entity = await self._resolve_chat_entity(chat_id)
-            msgs = await self.client.get_messages(entity, limit=10)
+            # Edit 70: bounded — _record_panel runs inside the
+            # summon lock; a hung lookup ate every later پنل.
+            msgs = await asyncio.wait_for(
+                self.client.get_messages(entity, limit=10),
+                timeout=PANEL_LEG_TIMEOUT)
         except Exception as e:
             log("panel: message lookup after click failed:", e)
             return 0
@@ -8016,7 +8518,12 @@ class SelfBot:
         if prev is not None and not prev.done():
             async def _chained(prev=prev, event=event):
                 try:
-                    await prev
+                    # Edit 70: never queue behind a hung summon
+                    # forever — the prev summon has its own
+                    # deadline, and this wait is bounded too.
+                    await asyncio.wait_for(
+                        asyncio.shield(prev),
+                        timeout=PANEL_SUMMON_TIMEOUT)
                 except Exception:
                     pass
                 return await self._summon_locked(event)
@@ -8025,7 +8532,17 @@ class SelfBot:
             task = asyncio.ensure_future(self._summon_locked(event))
         self._panel_summon_tasks[chat_id] = task
         try:
-            return await task
+            # Edit 70: overall deadline. A hung leg used to eat
+            # this پنل and every later one queued behind it
+            # (پینگ worked — it takes no lock). On timeout the
+            # summon task is cancelled (releasing the lock) and
+            # False makes dispatch send the text panel.
+            return await asyncio.wait_for(
+                task, timeout=PANEL_SUMMON_TIMEOUT)
+        except asyncio.TimeoutError:
+            log("helper summon: پنل timed out after %ss, "
+                "text fallback" % PANEL_SUMMON_TIMEOUT)
+            return False
         finally:
             if self._panel_summon_tasks.get(chat_id) is task:
                 self._panel_summon_tasks.pop(chat_id, None)
@@ -8035,9 +8552,55 @@ class SelfBot:
             self._panel_summon_lock = asyncio.Lock()
         return self._panel_summon_lock
 
+    async def _acquire_summon_lock(self):
+        """Edit 70 — bounded summon-lock acquire. Returns True
+        when held (caller MUST _release_summon_lock). A holder
+        older than PANEL_LOCK_WAIT is stale/hung (a swap or
+        summon stuck in an unbounded leg): cancel it and retry
+        once, so one wedged panel action can never eat every
+        later پنل. False = still locked; caller falls back
+        (text panel / keep current panel), never silence."""
+        lock = self._get_summon_lock()
+        for attempt in range(2):
+            try:
+                await asyncio.wait_for(
+                    lock.acquire(), timeout=PANEL_LOCK_WAIT)
+            except asyncio.TimeoutError:
+                holder = getattr(self, "_summon_lock_holder",
+                                 None)
+                age = time.time() - float(getattr(
+                    self, "_summon_lock_since", 0) or 0)
+                if attempt == 0 and holder is not None \
+                        and not holder.done() \
+                        and holder is not asyncio.current_task():
+                    log("helper summon: cancelling stale lock "
+                        "holder (held %ss)" % int(age))
+                    holder.cancel()
+                    continue
+                log("helper summon: lock still held after %ss"
+                    % PANEL_LOCK_WAIT)
+                return False
+            self._summon_lock_holder = asyncio.current_task()
+            self._summon_lock_since = time.time()
+            return True
+        return False
+
+    def _release_summon_lock(self):
+        if getattr(self, "_summon_lock_holder", None) \
+                is asyncio.current_task():
+            self._summon_lock_holder = None
+            self._summon_lock_since = 0.0
+        lock = self._get_summon_lock()
+        if lock.locked():
+            lock.release()
+
     async def _summon_locked(self, event):
-        async with self._get_summon_lock():
+        if not await self._acquire_summon_lock():
+            return False
+        try:
             return await self._summon_helper_panel_once(event)
+        finally:
+            self._release_summon_lock()
 
     async def _summon_helper_panel_once(self, event):
         """Edit 41 — summon the helper bot's panel into THIS chat
@@ -8066,7 +8629,10 @@ class SelfBot:
         get_input = getattr(event, "get_input_chat", None)
         if get_input is not None:
             try:
-                hint = await get_input()
+                # Edit 70: bounded — this leg had no timeout
+                # and sat inside the summon lock.
+                hint = await asyncio.wait_for(
+                    get_input(), timeout=PANEL_LEG_TIMEOUT)
             except Exception:
                 hint = None
         clicked, token = await self._summon_inline(
@@ -8106,7 +8672,11 @@ class SelfBot:
 
         async def _gone():
             try:
-                got = await self.client.get_messages(entity, ids=msg_id)
+                # Edit 70: bounded legs — a hung delete/verify
+                # wedged the panel swap family behind it.
+                got = await asyncio.wait_for(
+                    self.client.get_messages(entity, ids=msg_id),
+                    timeout=PANEL_LEG_TIMEOUT)
             except Exception:
                 return None  # cannot tell
             if got is None:
@@ -8117,7 +8687,9 @@ class SelfBot:
 
         for attempt in range(2):
             try:
-                await self.client.delete_messages(entity, [msg_id])
+                await asyncio.wait_for(
+                    self.client.delete_messages(entity, [msg_id]),
+                    timeout=PANEL_LEG_TIMEOUT)
             except Exception as e:
                 log("panel delete failed (attempt %d):" % (attempt + 1), e)
             gone = await _gone()
@@ -8355,11 +8927,21 @@ class SelfBot:
             if kind == "pv" and int(getattr(ent, "id", 0) or 0) \
                     == int(self.me.id):
                 title = "پیام‌های ذخیره‌شده"
+            # Edit 70 — اونر/ادمین گپ و چنل tabs: role straight
+            # from the dialog entity (creator / admin_rights on
+            # channels+megagroups; basic groups resolved below).
+            role70 = ""
+            if kind in ("group", "channel"):
+                if getattr(ent, "creator", False):
+                    role70 = "creator"
+                elif getattr(ent, "admin_rights", None):
+                    role70 = "admin"
             row = {
                 "id": int(d.id),
                 "title": str(title or ("ID: %s" % d.id)),
                 "username": getattr(ent, "username", None) or "",
                 "kind": kind,
+                "role": role70,
                 "unread": int(getattr(d, "unread_count", 0) or 0),
                 "members": getattr(ent, "participants_count",
                                    None),
@@ -8375,6 +8957,28 @@ class SelfBot:
              bots if kind == "bot" else
              channels if kind == "channel"
              else groups).append(row)
+        # Edit 70 — basic groups carry no creator/admin_rights
+        # on the entity: ask get_permissions for just those
+        # (bounded, failures keep role="").
+        basic70 = [r for r in groups if not r["role"]
+                   and r["id"] > -1000000000000]
+        if basic70:
+            sem70 = asyncio.Semaphore(8)
+
+            async def _role70(row70):
+                async with sem70:
+                    try:
+                        perm = await asyncio.wait_for(
+                            self.client.get_permissions(
+                                row70["id"], self.me), timeout=6)
+                        if getattr(perm, "is_creator", False):
+                            row70["role"] = "creator"
+                        elif getattr(perm, "is_admin", False):
+                            row70["role"] = "admin"
+                    except Exception:
+                        pass
+            await asyncio.gather(
+                *[_role70(r) for r in basic70[:200]])
         return {"pv": pv, "bots": bots, "groups": groups,
                 "channels": channels,
                 "counts": {"pv": len(pv), "bots": len(bots),
@@ -8457,6 +9061,19 @@ class SelfBot:
             "sticker_video": bool(sticker) and str(
                 getattr(sticker, "mime_type", ""))
             .endswith("webm"),
+            # Edit 70 — link entities (text_link hidden URLs
+            # included) so the UI blues + click-copies them;
+            # offsets are UTF-16, matching JS string indexes.
+            "entities": [
+                {"type": ("text_link" if getattr(e, "url", "")
+                          else "mention" if "Mention" in
+                          type(e).__name__ else "url"),
+                 "offset": int(getattr(e, "offset", 0) or 0),
+                 "length": int(getattr(e, "length", 0) or 0),
+                 "url": getattr(e, "url", "") or ""}
+                for e in (getattr(m, "entities", None) or [])
+                if "Url" in type(e).__name__
+                or "Mention" in type(e).__name__],
             "forward_from_name": fwd_name if fwd else "",
             "forward_from_id": fwd_id if fwd else 0,
             "is_forwarded": bool(fwd),
@@ -8774,23 +9391,78 @@ class SelfBot:
         token = os.environ.get("BOT_TOKEN", "") or ""
         if not token:
             return {"error": "ربات اصلی در دسترس نیست."}
+        # Edit 70 ROOT CAUSE of «مخاطبین کمتر شدن»: GetContacts
+        # returns ONLY the saved address-book contacts — people
+        # the account chats with but never saved (the bulk of
+        # its پیوی‌ها) were silently missing. Full list now =
+        # saved contacts ∪ every PV dialog user (deduped by
+        # id, bots/deleted/self/service excluded from dialogs).
+        by_id = {}
+
+        def _add70(u, saved):
+            uid = int(getattr(u, "id", 0) or 0)
+            if not uid or uid == int(self.me.id):
+                return
+            cur = by_id.get(uid)
+            if cur is not None:
+                cur["saved"] = cur["saved"] or saved
+                for k in ("name", "phone", "username"):
+                    if not cur[k]:
+                        cur[k] = _field70(u, k)
+                return
+            by_id[uid] = {
+                "id": uid, "saved": saved,
+                "name": _field70(u, "name"),
+                "phone": _field70(u, "phone"),
+                "username": _field70(u, "username")}
+
+        def _field70(u, k):
+            if k == "name":
+                return " ".join(x for x in [
+                    getattr(u, "first_name", "") or "",
+                    getattr(u, "last_name", "") or ""] if x)
+            return getattr(u, k, "") or ""
+
         res = await self.client(GetContactsRequest(hash=0))
-        users = list(getattr(res, "users", []) or [])
+        for u in list(getattr(res, "users", []) or []):
+            _add70(u, True)
+        # Saved ids whose user object was not in res.users.
+        for c in list(getattr(res, "contacts", []) or []):
+            cid = int(getattr(c, "user_id", 0) or 0)
+            if cid and cid not in by_id:
+                try:
+                    _add70(await self.client.get_entity(cid), True)
+                except Exception:
+                    pass
+        saved_n = len(by_id)
+        async for d in self.client.iter_dialogs():
+            ent = d.entity
+            if not getattr(d, "is_user", False):
+                continue
+            if getattr(ent, "bot", False) or getattr(
+                    ent, "deleted", False):
+                continue
+            if int(getattr(ent, "id", 0) or 0) == 777000:
+                continue
+            _add70(ent, False)
+        rows = sorted(by_id.values(),
+                      key=lambda r: (not r["saved"],
+                                     r["name"].lower()))
         lines = []
-        for u in users:
-            name = " ".join(x for x in [
-                getattr(u, "first_name", "") or "",
-                getattr(u, "last_name", "") or ""] if x) \
-                or "بدون نام"
-            phone = getattr(u, "phone", "") or ""
-            uname = getattr(u, "username", "") or ""
-            lines.append("%s — %s%s" % (
-                name, ("+" + phone) if phone else "بدون شماره",
-                (" @" + uname) if uname else ""))
+        for r in rows:
+            lines.append("%s — %s%s (ID: %d)%s" % (
+                r["name"] or "بدون نام",
+                ("+" + r["phone"]) if r["phone"]
+                else "بدون شماره",
+                (" @" + r["username"]) if r["username"] else "",
+                r["id"],
+                "" if r["saved"] else " [از چت‌ها]"))
         # Edit 69: contacts delivered as a .txt FILE, caption
         # naming the account, via the owner's helper bot.
-        body = ("بکاپ مخاطبین\nاز اکانت: %s\nتعداد: %d مخاطب\n\n"
-                % (self._anon_account_label(), len(lines))
+        body = ("بکاپ مخاطبین\nاز اکانت: %s\nتعداد: %d مخاطب"
+                " (ذخیره‌شده: %d، از چت‌ها: %d)\n\n"
+                % (self._anon_account_label(), len(lines),
+                   saved_n, len(lines) - saved_n)
                 + "\n".join(lines))
         sent = 0
         tmp = None
@@ -8817,7 +9489,7 @@ class SelfBot:
             except Exception:
                 pass
         return {"ok": True, "count": len(lines),
-                "sent": sent}
+                "saved_count": saved_n, "sent": sent}
 
     async def _anon_delete(self, payload):
         """Edit 69: delete selected OWN messages in a self chat."""
@@ -8865,6 +9537,181 @@ class SelfBot:
             "verified": bool(getattr(me, "verified", False)),
         }}
 
+    # ----- Edit 70: chat profile box + join requests -----
+    async def _anon_join_requests(self, ent):
+        """Pending join requests (درخواست‌های عضویت) for a
+        group/channel this account admins. [] when not admin
+        or none. Paginated via offset_date/offset_user."""
+        from telethon.tl.functions.messages import (
+            GetChatInviteImportersRequest)
+        from telethon.tl.types import InputUserEmpty
+        out, seen = [], set()
+        offset_date, offset_user = None, InputUserEmpty()
+        for _page in range(10):
+            res = await asyncio.wait_for(self.client(
+                GetChatInviteImportersRequest(
+                    peer=ent, offset_date=offset_date,
+                    offset_user=offset_user, limit=100,
+                    requested=True)), timeout=15)
+            users = {int(u.id): u for u in
+                     (getattr(res, "users", []) or [])}
+            importers = list(getattr(res, "importers", []) or [])
+            for imp in importers:
+                uid = int(getattr(imp, "user_id", 0) or 0)
+                if not uid or uid in seen:
+                    continue
+                seen.add(uid)
+                u = users.get(uid)
+                name = " ".join(x for x in [
+                    getattr(u, "first_name", "") or "",
+                    getattr(u, "last_name", "") or ""] if x) \
+                    if u else ""
+                if u is not None and getattr(u, "photo", None):
+                    self._anon_schedule(
+                        self._anon_dl_photo(u, uid))
+                out.append({
+                    "user_id": uid,
+                    "title": name or ("ID: %d" % uid),
+                    "username": (getattr(u, "username", "")
+                                 or "") if u else "",
+                    "photo": self._anon_photo_url(uid)
+                    if u is not None and getattr(
+                        u, "photo", None) else None,
+                    "date": int(imp.date.timestamp())
+                    if getattr(imp, "date", None) else 0,
+                })
+            if len(importers) < 100:
+                break
+            last = importers[-1]
+            offset_date = getattr(last, "date", None)
+            lu = users.get(int(getattr(last, "user_id", 0) or 0))
+            if lu is None or offset_date is None:
+                break
+            offset_user = await self.client.get_input_entity(lu)
+        return out
+
+    async def _anon_chat_profile(self, payload):
+        """Edit 70: profile box for the open chat (user/bot/
+        group/channel): specs + pending join requests."""
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        chat_id = int(payload.get("chat_id") or 0)
+        if not chat_id:
+            return {"error": "چت انتخاب نشده."}
+        ent = await self.client.get_entity(chat_id)
+        is_user = hasattr(ent, "first_name")
+        title = " ".join(x for x in [
+            getattr(ent, "first_name", "") or "",
+            getattr(ent, "last_name", "") or ""] if x) \
+            or getattr(ent, "title", "") or ""
+        if is_user and int(ent.id) == int(self.me.id):
+            title = "پیام‌های ذخیره‌شده"
+        role = ""
+        if getattr(ent, "creator", False):
+            role = "creator"
+        elif getattr(ent, "admin_rights", None):
+            role = "admin"
+        prof = {
+            "id": int(chat_id),
+            "user_id": int(getattr(ent, "id", 0) or 0),
+            "kind": ("bot" if getattr(ent, "bot", False)
+                     else "pv") if is_user else (
+                "channel" if getattr(ent, "broadcast", False)
+                else "group"),
+            "title": title,
+            "username": getattr(ent, "username", "") or "",
+            "members": getattr(ent, "participants_count", None),
+            "role": role,
+            "role_label": ("اونر" if role == "creator"
+                           else "ادمین" if role == "admin"
+                           else ""),
+            "photo": self._anon_photo_url(chat_id)
+            if getattr(ent, "photo", None) else None,
+            "bio": "", "phone": "", "description": "",
+            "premium": bool(getattr(ent, "premium", False)),
+            "verified": bool(getattr(ent, "verified", False)),
+            "join_requests": [], "join_count": 0,
+        }
+        if getattr(ent, "photo", None):
+            self._anon_schedule(
+                self._anon_dl_photo(ent, int(chat_id)))
+        try:
+            if is_user:
+                full = await asyncio.wait_for(self.client(
+                    GetFullUserRequest(ent)), timeout=10)
+                fu = getattr(full, "full_user", None)
+                prof["bio"] = getattr(fu, "about", "") or ""
+                prof["common_chats"] = getattr(
+                    fu, "common_chats_count", None)
+                phone = getattr(ent, "phone", "") or ""
+                prof["phone"] = ("+" + phone) if phone else ""
+            elif hasattr(ent, "megagroup") or hasattr(
+                    ent, "broadcast"):
+                from telethon.tl.functions.channels import (
+                    GetFullChannelRequest)
+                full = await asyncio.wait_for(self.client(
+                    GetFullChannelRequest(ent)), timeout=10)
+                fc = getattr(full, "full_chat", None)
+                prof["description"] = getattr(
+                    fc, "about", "") or ""
+                prof["members"] = getattr(
+                    fc, "participants_count", None) \
+                    or prof["members"]
+                prof["admins"] = getattr(fc, "admins_count", None)
+                prof["online"] = getattr(fc, "online_count", None)
+            else:
+                from telethon.tl.functions.messages import (
+                    GetFullChatRequest)
+                full = await asyncio.wait_for(self.client(
+                    GetFullChatRequest(int(ent.id))), timeout=10)
+                fc = getattr(full, "full_chat", None)
+                prof["description"] = getattr(
+                    fc, "about", "") or ""
+                parts = getattr(getattr(fc, "participants", None),
+                                "participants", None) or []
+                prof["members"] = len(parts) or prof["members"]
+                if not role:
+                    for part in parts:
+                        if int(getattr(part, "user_id", 0) or 0) \
+                                == int(self.me.id):
+                            tn = type(part).__name__
+                            if "Creator" in tn:
+                                prof["role"] = role = "creator"
+                            elif "Admin" in tn:
+                                prof["role"] = role = "admin"
+                            prof["role_label"] = (
+                                "اونر" if role == "creator"
+                                else "ادمین" if role else "")
+        except Exception:
+            pass
+        if prof["kind"] in ("group", "channel") and role:
+            try:
+                prof["join_requests"] = \
+                    await self._anon_join_requests(ent)
+                prof["join_count"] = len(prof["join_requests"])
+            except Exception:
+                prof["join_requests"] = []
+        return {"ok": True, "profile": prof}
+
+    async def _anon_join_decide(self, payload):
+        """Edit 70: قبول/رد درخواست عضویت (self side)."""
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        chat_id = int(payload.get("chat_id") or 0)
+        user_id = int(payload.get("user_id") or 0)
+        approved = bool(payload.get("approved"))
+        if not chat_id or not user_id:
+            return {"error": "درخواست نامعتبره."}
+        from telethon.tl.functions.messages import (
+            HideChatJoinRequestRequest)
+        ent = await self.client.get_entity(chat_id)
+        await asyncio.wait_for(self.client(
+            HideChatJoinRequestRequest(
+                peer=ent, user_id=user_id,
+                approved=approved)), timeout=15)
+        return {"ok": True, "user_id": user_id,
+                "approved": approved}
+
     async def _exec_mini_action(self, name, payload):
         """Mini-app action -> nonce-matched result in
         panel_result_<name> (JSON {nonce, ts, text, data}).
@@ -8893,7 +9740,8 @@ class SelfBot:
             if name in ("anon_dialogs", "anon_self_history",
                         "anon_self_send", "anon_save",
                         "anon_contacts", "anon_delete",
-                        "anon_profile"):
+                        "anon_profile", "anon_chat_profile",
+                        "anon_join_decide"):
                 # Edit 64 — چت ناشناس self-account chat.
                 if name == "anon_dialogs":
                     data = await self._anon_dialogs()
@@ -8907,6 +9755,10 @@ class SelfBot:
                     data = await self._anon_delete(payload)
                 elif name == "anon_profile":
                     data = await self._anon_profile(payload)
+                elif name == "anon_chat_profile":
+                    data = await self._anon_chat_profile(payload)
+                elif name == "anon_join_decide":
+                    data = await self._anon_join_decide(payload)
                 else:
                     data = await self._anon_send(payload)
                 done(data.get("error") or "", data)
@@ -9314,7 +10166,12 @@ class SelfBot:
             log("panel_menu: in-place edit failed, summoning")
         # Edit 62: same summon lock as typed پنل — a swap racing
         # a summon overwrote the single-slot token/photo state.
-        async with self._get_summon_lock():
+        # Edit 70: bounded acquire (stale holder cancelled) —
+        # a wedged swap must not eat every later پنل.
+        if not await self._acquire_summon_lock():
+            log("panel_menu: summon lock busy, keeping panel")
+            return
+        try:
             clicked, token = await self._summon_inline(
                 chat_id, "گزینه ها", "menu")
             if clicked is False:
@@ -9322,6 +10179,8 @@ class SelfBot:
                 return
             await self._record_panel(
                 "menu", "menu", chat_id, clicked, token)
+        finally:
+            self._release_summon_lock()
         log("panel_menu: options menu summoned into chat %s" % chat_id)
 
     async def _exec_action_panel_home(self, payload):
@@ -9345,7 +10204,10 @@ class SelfBot:
             log("panel_home: menu not deleted, NOT summoning the "
                 "photo next to it")
             return
-        async with self._get_summon_lock():
+        if not await self._acquire_summon_lock():
+            log("panel_home: summon lock busy, keeping panel")
+            return
+        try:
             photo_ready = await self._panel_photo_handoff(
                 username, fresh=True)
             clicked, token = await self._summon_inline(
@@ -9357,6 +10219,8 @@ class SelfBot:
                 "photo" if photo_ready else "text",
                 "home" if photo_ready else "menu",
                 chat_id, clicked, token)
+        finally:
+            self._release_summon_lock()
         log("panel_home: photo home summoned into chat %s (%s)"
             % (chat_id, "photo" if photo_ready else "text"))
 
@@ -9785,6 +10649,8 @@ class SelfBot:
         # Edit 62 — after a Railway transfer the migration's
         # railway_server_info shows the NEW server here; absent
         # state = no lines, current behaviour untouched.
+        lines += server_specs_lines(
+            owner_view=is_owner_or_admin(self.owner_id))
         lines += railway_server_info_lines()
         if not is_owner_or_admin(self.owner_id):
             return "\n".join(lines)
@@ -11177,34 +12043,79 @@ class SelfBot:
         task.add_done_callback(_done)
         return task
 
+    async def _gfw_progress(self, event, text):
+        """Edit 70 — progress notice for AI tools: the command
+        message itself is edited to «⏳ در حال …» (own message,
+        same chat, no helper round-trip). The result then replaces
+        it: text results via _notify (helper sends + deletes this
+        message, or edits it in place), file results delete it
+        after the file lands. Failure to edit is not fatal."""
+        try:
+            await event.message.edit(
+                "<b>%s</b>" % html.escape(text), parse_mode="html")
+        except Exception as e:
+            log("gfw progress edit failed:", e)
+
+    async def _gfw_progress_done(self, event):
+        """File result landed: remove the «در حال …» command
+        message; if delete fails, leave «انجام شد» instead of a
+        stale progress notice."""
+        try:
+            self._note_self_deleted(
+                getattr(event, "chat_id", 0) or 0,
+                getattr(event.message, "id", 0))
+            await event.message.delete()
+        except Exception:
+            await self._notify(event, "انجام شد")
+
     async def _gfw_tool(self, event, text):
         """Edit 69 — gfwdev tools, reply-based like the panel
         structure: متن به گفتار [متن] / کوتاه کن [لینک] /
         ریپلای + صوت به متن|بهبود کیفیت|حذف پس زمینه.
         Licenses ONLY from env (gfw_ai); missing -> clear error
-        edited into the command message."""
+        edited into the command message.
+        Edit 70 — «تبدیل متن به گفتار …» (the full name Ali typed)
+        and the other full-name forms work too; every tool first
+        edits the command to «⏳ در حال …» and the result/error
+        replaces that notice (never a stale progress message)."""
         t = (text or "").strip()
         kind = arg = None
-        for prefix, k in (("متن به گفتار", "tts"),
+        # Longest prefix first so «تبدیل متن به گفتار» wins.
+        for prefix, k in (("تبدیل متن به گفتار", "tts"),
+                          ("متن به گفتار", "tts"),
                           ("کوتاه کن", "short")):
             if t == prefix or t.startswith(prefix + " "):
                 kind, arg = k, t[len(prefix):].strip()
                 break
-        if kind is None and t in ("صوت به متن", "بهبود کیفیت",
-                                  "حذف پس زمینه",
-                                  "حذف پس‌زمینه"):
-            kind = {"صوت به متن": "stt",
-                    "بهبود کیفیت": "enhance"}.get(t, "bg")
+        if kind is None:
+            kind = {
+                "صوت به متن": "stt",
+                "تبدیل صوت به متن": "stt",
+                "گفتار به متن": "stt",
+                "تبدیل گفتار به متن": "stt",
+                "بهبود کیفیت": "enhance",
+                "افزایش کیفیت": "enhance",
+                "حذف پس زمینه": "bg",
+                "حذف پس‌زمینه": "bg",
+            }.get(t)
         if kind is None:
             return False
         chat_id = getattr(event, "chat_id", None)
         tmp_in = tmp_out = None
+        progress = {
+            "tts": "⏳ در حال تبدیل متن به گفتار…",
+            "stt": "⏳ در حال تبدیل صوت به متن…",
+            "enhance": "⏳ در حال بهبود کیفیت عکس…",
+            "bg": "⏳ در حال حذف پس‌زمینه…",
+            "short": "⏳ در حال کوتاه کردن لینک…",
+        }[kind]
         try:
             if kind == "tts":
                 if not arg:
                     await self._notify(
                         event, "متن رو بعدش بنویس: متن به گفتار سلام")
                     return True
+                await self._gfw_progress(event, progress)
                 fd, tmp_out = tempfile.mkstemp(suffix=".mp3")
                 os.close(fd)
                 await asyncio.to_thread(
@@ -11213,13 +12124,16 @@ class SelfBot:
                     chat_id, tmp_out, voice_note=True,
                     reply_to=event.message.id)
                 self._mark_own(sent)
+                await self._gfw_progress_done(event)
             elif kind == "short":
                 if not arg:
                     await self._notify(
                         event, "لینک رو بعدش بنویس: کوتاه کن https://…")
                     return True
+                await self._gfw_progress(event, progress)
                 short = await asyncio.to_thread(
                     _gfw69.shorten, arg.split()[0])
+                # _notify replaces the progress notice.
                 await self._notify(event, short)
             else:
                 reply = await event.get_reply_message()
@@ -11228,7 +12142,18 @@ class SelfBot:
                     await self._notify(
                         event, "روی ویس/عکس ریپلای کن و دوباره بزن")
                     return True
-                fd, tmp_in = tempfile.mkstemp(prefix="gfw_in_")
+                await self._gfw_progress(event, progress)
+                # Keep the real extension (.ogg voice, .jpg photo):
+                # an extension-less upload made STT return gibberish
+                # (gfw_ai also sniffs magic bytes as a backstop).
+                ext = ""
+                if getattr(reply, "file", None) and getattr(
+                        reply.file, "ext", None):
+                    cand = str(reply.file.ext).lower()
+                    if re.match(r"^\.[a-z0-9]{2,5}$", cand):
+                        ext = cand
+                fd, tmp_in = tempfile.mkstemp(
+                    prefix="gfw_in_", suffix=ext)
                 os.close(fd)
                 os.remove(tmp_in)
                 got = await asyncio.wait_for(
@@ -11238,11 +12163,19 @@ class SelfBot:
                     return True
                 tmp_in = got
                 if kind == "stt":
+                    # Edit 70: Persian forced — auto-detect on a
+                    # Persian voice gave gibberish.
                     res = await asyncio.to_thread(
-                        _gfw69.stt, tmp_in)
-                    await self._reply(
-                        event, "📝 " + (res.get("text") or "—"),
-                        parse_mode=None)
+                        _gfw69.stt, tmp_in,
+                        language="fa", model="base")
+                    transcript = "📝 " + (res.get("text") or "—")
+                    if len(transcript) <= 3900:
+                        # Replaces the progress notice.
+                        await self._notify(event, transcript)
+                    else:
+                        await self._reply(
+                            event, transcript, parse_mode=None)
+                        await self._gfw_progress_done(event)
                 else:
                     fd, tmp_out = tempfile.mkstemp(suffix=".png")
                     os.close(fd)
@@ -11254,7 +12187,9 @@ class SelfBot:
                         reply_to=event.message.id,
                         force_document=(kind == "bg"))
                     self._mark_own(sent)
+                    await self._gfw_progress_done(event)
         except _gfw69.GfwError as e:
+            # Replaces the progress notice with the clean error.
             await self._notify(event, str(e))
         except Exception as e:
             log("gfw tool failed:", e.__class__.__name__)
@@ -13419,7 +14354,9 @@ class SelfBot:
                     "counter", "delete_account",
                     "mini_anon_dialogs", "mini_anon_self_history",
                     "mini_anon_self_send", "mini_anon_save",
-                    "mini_anon_contacts"):
+                    "mini_anon_contacts", "mini_anon_delete",
+                    "mini_anon_profile", "mini_anon_chat_profile",
+                    "mini_anon_join_decide"):
                 log("helper action %s ignored: self is off" % action)
             elif action == "spam_start":
                 await self._exec_action_spam_start(payload, row)
@@ -16794,6 +17731,52 @@ class SelfBot:
         except Exception as e:
             log("supervisor: accounts read failed, skipping pass:", e)
             return
+        # Edit 70 — two-server assignment: refresh the split
+        # (sync with the peer / compute locally), then run ONLY
+        # the accounts assigned to this server. Unassigned
+        # children are terminated by the loop below; the owner's
+        # own self disconnects if it belongs to the peer (it is
+        # pinned to the webhook-active server). Failover (peer
+        # confirmed down) runs everything here.
+        try:
+            running70 = list(self._child_procs.keys())
+            if self.me:
+                running70.append(OWNER_ID)
+            split70 = await asyncio.to_thread(
+                refresh_split, running70,
+                sorted(active | {OWNER_ID}), self._split_state)
+            ident70 = split70["identity"]
+            if ident70["has_peer"] and not split70["failover"]:
+                assignment70 = split70["assignment"] or {}
+                run_here70 = set()
+                for uid70 in active:
+                    target70 = assignment70.get(uid70)
+                    if target70 is None:
+                        if ident70["is_active_server"]:
+                            run_here70.add(uid70)
+                    elif target70 == ident70["this_server"]:
+                        run_here70.add(uid70)
+                stopped70 = active - run_here70
+                if stopped70:
+                    log("supervisor: split — %d account(s) belong "
+                        "to %s, not running here (%s)"
+                        % (len(stopped70), ident70["peer_server"],
+                           ident70["this_server"]))
+                active = run_here70
+                if not account_assigned_here(OWNER_ID, ident70) \
+                        and self.me and self.client:
+                    log("split: owner self belongs to the active "
+                        "server; disconnecting here (supervisor "
+                        "keeps running assigned accounts)")
+                    try:
+                        await self.client.disconnect()
+                    except Exception:
+                        pass
+                    self.client = None
+                    self.me = None
+                    self.handler_registered = False
+        except Exception as e:
+            log("supervisor: split refresh failed:", e)
         now = time.time()
         for uid, proc in list(self._child_procs.items()):
             if proc.poll() is not None:

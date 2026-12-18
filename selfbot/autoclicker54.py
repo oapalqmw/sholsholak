@@ -194,6 +194,23 @@ excluded; multi-part text saves until quiet like an album).
 Every recovery ask with joined channels also offers
 «لفت دادن»: leave them all and end stopped/clean.
 
+Edit 70 (dual uploaders: nested link beats save-anything)
+----------------------------------------------------------
+Edit 69's save-anything broke the two-uploader flow: after
+the gate, the first bot sends an AD POST (photo + caption
+«برای تماشا وارد لینک زیر شوید
+https://t.me/<second_bot>?start=get_...») and the media
+branch saved that poster as «1 فایل سیو شد» before the
+nested-link candidate was ever checked — the second uploader
+was never started.  Priority is now explicit everywhere a
+save can happen (gate burst, live collect, deadline history
+sweep): a followable nested bot link (``t.me/<bot>?start=``
+in caption/text/buttons, not visited/tried, within depth)
+is followed FIRST and only the final delivery is saved.
+Plain text/link delivery with NO nested link still saves
+exactly as Edit 69, and media arriving after something was
+already saved this round (album) is never hijacked.
+
 Messages are duck-typed Telethon messages (``.id``, ``.text``,
 ``.entities``, ``.reply_markup.rows[].buttons[]`` with
 ``.text``/``.url``, ``.media``, ``.grouped_id``, ``.date``) or
@@ -1961,7 +1978,13 @@ class AutoclickerEngine:
     async def _save_media_in(self, msgs):
         saved_now = 0
         for msg in msgs or []:
-            if _msg_media(msg) and await self._save_one(msg):
+            # Edit 70 defense in depth: a media post carrying a
+            # followable nested link is the dual-uploader ad
+            # post — bulk saves (gate burst / history sweep)
+            # must never save it; callers follow the link first.
+            if _msg_media(msg) \
+                    and self._nested_candidate([msg]) is None \
+                    and await self._save_one(msg):
                 saved_now += 1
         return saved_now
 
@@ -2601,14 +2624,42 @@ class AutoclickerEngine:
             resend = choice == "retry_start"
 
     # -- delivery candidate following (Edit 55) ------------------------------
+    @staticmethod
+    def _candidate_key(cand):
+        return (cand["kind"], cand["bot"].lower(), cand["param"],
+                _btn_norm(cand["button_text"]),
+                _msg_id(cand["msg"]))
+
+    def _nested_candidate(self, msgs):
+        """Edit 70 — the first FOLLOWABLE nested-bot candidate
+        in ``msgs``, or None.  This outranks saving: a media
+        post whose caption carries ``t.me/<bot>?start=...``
+        (the dual-uploader ad post) is a signpost to the
+        second uploader, never the delivery.  Already-visited
+        / already-tried links and links past the depth cap do
+        NOT preempt a save (a final file whose caption links
+        back to an earlier bot in the chain is saved, not
+        looped into)."""
+        if self.depth >= self.max_depth:
+            return None
+        for cand in rank_delivery_candidates(
+                msgs, self.bot, self.start_param):
+            if cand["kind"] != "nested":
+                continue
+            if (cand["bot"].lower(), cand["param"]) \
+                    in self._visited:
+                continue
+            if self._candidate_key(cand) \
+                    in self._tried_candidates:
+                continue
+            return cand
+        return None
+
     async def _follow_candidate(self, cand):
         """Follow a ranked delivery candidate.  Returns 'nested'
         (bot/param/depth already set), 'collect' (delivery
         callback clicked / Ali said wait), or 'restart'."""
-        key = (cand["kind"], cand["bot"].lower(), cand["param"],
-               _btn_norm(cand["button_text"]),
-               _msg_id(cand["msg"]))
-        self._tried_candidates.add(key)
+        self._tried_candidates.add(self._candidate_key(cand))
         if cand["kind"] == "callback":
             text = cand["button_text"]
             # Edit 69: «دریافت فایل» via the delivery-candidate
@@ -2703,6 +2754,15 @@ class AutoclickerEngine:
         self._visited.add((bot.lower(), param))
         self.chain.append((bot, param))
         self.depth += 1
+        # Edit 70: we were sent to this bot FOR the delivery —
+        # its plain text/media counts as the final delivery
+        # even with no gate click on this level (the dual-
+        # uploader second bot often just sends the file/text).
+        # Gate-seen ids are per-chat; reset so the previous
+        # bot's ids cannot exclude this bot's messages.
+        self._awaiting_delivery = True
+        self._gate_seen_ids = set()
+        self._text_delivered = False
         label = cand["button_text"] or ("@" + bot)
         await self._step(
             3, "done",
@@ -2774,7 +2834,13 @@ class AutoclickerEngine:
             # An already-handled box (history merge) must not be
             # re-read as channels/candidates on later episodes.
             msgs = [m for m in msgs if not is_download_box(m)]
-            if any(_msg_media(m) for m in msgs):
+            # Edit 70: nested link > save-anything.  A burst
+            # carrying a followable t.me/<bot>?start= link (the
+            # ad post) goes through join/confirm/candidate
+            # below and follows the second uploader; its poster
+            # photo is NOT saved as the delivery.
+            if any(_msg_media(m) for m in msgs) \
+                    and self._nested_candidate(msgs) is None:
                 await self._step(6, "running", "در حال سیو فایل...",
                                  phase="saving")
                 await self._save_media_in(msgs)
@@ -2790,6 +2856,28 @@ class AutoclickerEngine:
             # join target, never a nested delivery bot.
             join_bots = find_join_bot_targets(msgs)
             joined_this_gate = False
+            if not channels and candidate is None \
+                    and confirm_msg is None \
+                    and strong_msg is None and not join_bots \
+                    and (self.depth > 0
+                         or self._awaiting_delivery):
+                # Edit 70: nested level / delivery awaited and
+                # the burst is plain text with no nested link,
+                # no channels, no buttons — that IS the final
+                # delivery (Edit 69 text saving, gate-burst
+                # form).  Save it instead of asking
+                # «چنل پیدا نشد».
+                plain = [m for m in msgs
+                         if self._is_plain_delivery_text(m)]
+                if plain:
+                    await self._step(
+                        6, "running", "در حال سیو فایل...",
+                        phase="saving")
+                    for m in plain:
+                        await self._save_one(m)
+                    if self._round_saved:
+                        self._text_delivered = True
+                        return "saved"
             if channels:
                 await self._step(
                     1, "done", "%d چنل: %s" % (
@@ -3073,6 +3161,10 @@ class AutoclickerEngine:
             return False
         if is_download_box(msg):
             return False
+        # Edit 70: a join demand («عضو چنل شو t.me/<chan>», no
+        # buttons) is flow control, never the delivery.
+        if extract_channels([msg], bot=self.bot):
+            return False
         return True
 
     async def _collect_file(self):
@@ -3122,6 +3214,30 @@ class AutoclickerEngine:
                 # History sweep: album items may have arrived
                 # while we were clicking.
                 history = await self._history_msgs()
+                if not self._round_saved:
+                    # Edit 70: an ad post missed live (arrived
+                    # while clicking) must be FOLLOWED, not
+                    # swept into Saved Messages as the delivery.
+                    # Messages already seen at the gate click are
+                    # excluded — only the post-gate signpost
+                    # counts, exactly like the text sweep below.
+                    fresh = [m for m in history
+                             if not self._awaiting_delivery
+                             or _msg_id(m)
+                             not in self._gate_seen_ids]
+                    nested = self._nested_candidate(fresh)
+                    if nested is not None:
+                        outcome = await self._follow_candidate(
+                            nested)
+                        if outcome in ("nested", "restart"):
+                            return outcome
+                        deadline = self.clock.now() \
+                            + self.file_timeout
+                        timer_deadline = None
+                        await self._step(
+                            6, "running", "منتظر فایل...",
+                            phase="collecting")
+                        continue
                 swept = await self._save_media_in(history)
                 if not swept and not self._round_saved \
                         and self._awaiting_delivery:
@@ -3261,6 +3377,28 @@ class AutoclickerEngine:
             if not self._round_saved:
                 # Edit 56: box (maybe poster+caption) -> picker.
                 self._check_episode_box([msg])
+            if _msg_media(msg) and not self._round_saved:
+                # Edit 70 ROOT CAUSE (Ali screenshot): the first
+                # uploader's ad post — photo + «برای تماشا وارد
+                # لینک زیر شوید t.me/<bot2>?start=get_...» —
+                # hit the media branch below and was saved as
+                # «1 فایل سیو شد»; the nested candidate branch
+                # further down never ran.  A followable nested
+                # link in the caption/buttons is followed FIRST;
+                # only the second uploader's final delivery is
+                # saved.  (Once something IS saved this round —
+                # album in progress — media is never hijacked.)
+                nested = self._nested_candidate([msg])
+                if nested is not None:
+                    outcome = await self._follow_candidate(nested)
+                    if outcome in ("nested", "restart"):
+                        return outcome
+                    deadline = self.clock.now() \
+                        + self.file_timeout
+                    await self._step(
+                        6, "running", "منتظر فایل...",
+                        phase="collecting")
+                    continue
             if _msg_media(msg):
                 # Save IMMEDIATELY: album items are deleted when
                 # the timer fires, collecting first loses them.

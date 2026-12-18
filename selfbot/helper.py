@@ -22,6 +22,10 @@ How it works:
   (main db + every selfbot_<uid>.db on disk; subscribers only
   while their subscription is active, the same gate as PHP
   selfDbFor) and starts/stops one asyncio poll task per token.
+  Edit 70: with two servers, discovery is gated by the
+  supervisor's assignment cache (_gate_assigned_helpers) — a
+  token is polled only by the instance running that account's
+  self, never by both.
 - On taking over a token it verifies with getMe and clears that
   token's webhook (setWebhook url "") so Telegram stops
   delivering to the old PHP endpoint. ست هلپر (in the self) now
@@ -363,7 +367,79 @@ def discover_helpers(main_db=None):
                 continue
             # Own-db row wins over any stale main-db row.
             out[uid] = dict(row, db_path=path)
-    return out
+    return _gate_assigned_helpers(out, main_db)
+
+
+# Edit 70 integration — two servers: a helper token must be
+# long-polled by exactly ONE instance, the one whose volume runs
+# that account's self (helper_actions/panel state are consumed
+# from THAT volume's DBs). Both instances polling one token =
+# getUpdates 409 fights + double-handled callbacks. The gate is
+# the supervisor's own assignment cache (server_assignment +
+# split_failover in the main DB, written by main.refresh_split /
+# server_sync): poll only accounts account_assigned_here() allows
+# — the owner is pinned to the webhook-active server by the
+# partition, split subscribers follow their self, failover runs
+# everything. The 30s rescan then stops/starts poll tasks as the
+# assignment moves (sync_tokens). Last stood-down set, so the log
+# line fires on change only, not every rescan.
+_STOOD_DOWN70 = [None]
+
+
+def _gate_assigned_helpers(out, main_db):
+    try:
+        ident = M.server_identity(path=main_db)
+        if not ident["has_peer"]:
+            _STOOD_DOWN70[0] = frozenset()
+            return out
+        failover = M._main_state_get(
+            "split_failover", "0", main_db) == "1"
+        if failover:
+            _STOOD_DOWN70[0] = frozenset()
+            return out
+        if not M.assignment_cache_load(main_db):
+            # Two-server install but the supervisor has not cached
+            # an assignment yet (first seconds after deploy, or it
+            # is down): stand down ALL helpers rather than guess —
+            # the peer may already hold its partition, and a panel
+            # delayed one rescan beats a double-polled token. With
+            # no supervisor there is no self to consume actions
+            # anyway.
+            stood = frozenset(out)
+            if stood != _STOOD_DOWN70[0]:
+                log("split: no assignment cached yet on %s; "
+                    "helpers standing down (%d)"
+                    % (ident["this_server"], len(stood)))
+                _STOOD_DOWN70[0] = stood
+            return {}
+        kept = {}
+        stood = []
+        for uid, row in out.items():
+            if M.account_assigned_here(uid, ident, path=main_db):
+                kept[uid] = row
+            else:
+                stood.append(uid)
+        stood = frozenset(stood)
+        if stood != _STOOD_DOWN70[0]:
+            if stood:
+                log("split: %d helper(s) assigned to %s; not "
+                    "polling here (%s)"
+                    % (len(stood), ident["peer_server"],
+                       ident["this_server"]))
+            _STOOD_DOWN70[0] = stood
+        return kept
+    except Exception as e:
+        # Never let the gate kill discovery on a single-server
+        # install; on a two-server install a broken gate read
+        # would double-poll, so fail closed only when a peer is
+        # known to exist.
+        log("split helper gate failed:", e)
+        try:
+            if M.server_identity(path=main_db)["has_peer"]:
+                return {}
+        except Exception:
+            pass
+        return out
 
 
 # ---------- toggles (port of PHP selfSetToggle, incl. linkage) ----------
@@ -1163,7 +1239,7 @@ def render_page(uid, page, state, extra=None, db_path=None):
         _how69 = {
             "ai_tts": ("🎙 <b>تبدیل متن به گفتار</b>\n\n"
                        "تو چت بنویس:\n"
-                       "<code>متن به گفتار سلام دنیا</code>\n"
+                       "<code>متن به گفتار سلام</code>\n"
                        "ویسش همون‌جا فرستاده میشه (تا ۵۰۰ حرف)."),
             "ai_stt": ("📝 <b>تبدیل صوت به متن</b>\n\n"
                        "روی ویس/آهنگ ریپلای کن و بنویس:\n"

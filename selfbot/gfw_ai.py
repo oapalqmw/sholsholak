@@ -22,9 +22,16 @@ API (همه sync هستن و در صورت خطا ``GfwError`` با پیام ف�
     remove_background(in_path, out_path)   -> مسیر فایل خروجی
     shorten(url, alias=None)               -> لینک کوتاه (str)
 
-نکته TTS: مسیر دقیق endpoint توی مستندات قطعی نبود؛ اول
-``/v1/tts/synthesize`` امتحان می‌شه و فقط اگه 404 برگردونه،
-``/tts`` هم امتحان می‌شه.
+نکته TTS (Edit 70): بخش TTS مستندات (api.gfwdev.ir/docs) فقط
+پارامترها رو میده (input ‏۱ تا ۵۰۰، language ‏fa/en/auto، voice،
+speed ‏۰٫۵ تا ۲٫۰، response_format ‏mp3/wav) و URL اندپوینت توی
+متن صفحه نیست؛ POST به ``/v1/tts/synthesize`` هم روی گوشی علی
+405 ‏nginx برگردوند (مسیر به بک‌اند پروکسی نمی‌شه). پس چند مسیر
+هم‌سبک بقیه سرویس‌های /v1 به ترتیب امتحان می‌شن و فقط روی
+404/405 (یعنی «این مسیر نیست») میریم سراغ بعدی؛ روی 401/400/429
+همون‌جا وایمیستیم. آخرین چاره GET روی همون مسیر با api_key
+کوئریه (سبک قدیمی خود gfwdev، مثل /youtube). بدنه HTML خطا
+(صفحه nginx) هیچ‌وقت به کاربر نشون داده نمی‌شه.
 """
 
 import base64
@@ -32,7 +39,9 @@ import binascii
 import json
 import mimetypes
 import os
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -59,8 +68,19 @@ ENV_IMAGE = "GFWDEV_IMAGE_LICENSE"
 ENV_BG = "GFWDEV_BG_LICENSE"
 ENV_SHORT = "GFWDEV_SHORT_LICENSE"
 
-# مسیرها (TTS دوتا داره: اصلی + جایگزین در صورت 404)
-_TTS_PATHS = ("/v1/tts/synthesize", "/tts")
+# مسیرها — مستندات 2026-12-18: STT ‏POST /v1/stt/transcribe،
+# enhance ‏POST /v1/image-enhancement/enhance، حذف پس‌زمینه
+# POST /v1/background-remover/remove، کوتاه‌کننده
+# POST /v1/shortener/create (همه multipart/JSON + هدر X-API-Key).
+# TTS: URL توی متن داک نیست و /v1/tts/synthesize ‏405 nginx داد؛
+# کاندیداها به ترتیب امتحان می‌شن (فقط fallback روی 404/405).
+_TTS_PATHS = (
+    "/v1/tts/generate",
+    "/tts",
+    "/v1/text-to-speech/synthesize",
+    "/v1/tts/synthesize",
+)
+_TTS_GET_PATH = "/v1/tts/synthesize"
 _STT_PATH = "/v1/stt/transcribe"
 _ENHANCE_PATH = "/v1/image-enhancement/enhance"
 _BG_PATH = "/v1/background-remover/remove"
@@ -85,8 +105,17 @@ class GfwError(Exception):
 # ---------------------------------------------------------------------------
 
 def _license(env_name, service_fa):
-    """لایسنس رو از env می‌خونه؛ اگه نبود خطای فارسی واضح می‌ده."""
+    """لایسنس رو از env می‌خونه؛ اگه نبود خطای فارسی واضح می‌ده.
+
+    Edit 70 integration: fall back to the single GFWDEV_LICENSE
+    the service already carries (downloader + Railway transfer
+    copy only that name) when the per-service variable is unset,
+    so the AI features work on the existing setup instead of
+    erroring «تنظیم نشده» until five new variables are added.
+    A per-service variable, when set, still wins."""
     value = (os.environ.get(env_name) or "").strip()
+    if not value:
+        value = (os.environ.get("GFWDEV_LICENSE") or "").strip()
     if not value:
         raise GfwError(
             "لایسنس %s تنظیم نشده؛ متغیر محیطی %s رو ست کن." % (service_fa, env_name)
@@ -135,9 +164,22 @@ def _scrub(text, license_value):
     return text
 
 
+def _looks_html(headers, body):
+    """بدنه صفحه HTML ـه (مثل صفحه خطای nginx)، نه پاسخ واقعی API."""
+    ctype = ((headers or {}).get("content-type") or "").lower()
+    if "text/html" in ctype:
+        return True
+    head = (body or b"").lstrip()[:64].lower()
+    return head.startswith((b"<!doctype", b"<html", b"<head"))
+
+
 def _server_detail(body, license_value):
-    """پیام خطای سرور رو از بدنه (JSON یا متن) درمیاره، کوتاه و تمیزشده."""
-    if not body:
+    """پیام خطای سرور رو از بدنه (JSON یا متن) درمیاره، کوتاه و تمیزشده.
+
+    Edit 70: صفحه HTML ‏nginx (405 و امثالهم) هیچ‌وقت خام به کاربر
+    نمی‌رسه — علی همون HTML رو توی چت دید. HTML یعنی detail خالی.
+    """
+    if not body or _looks_html({}, body):
         return ""
     detail = ""
     try:
@@ -164,8 +206,10 @@ def _server_detail(body, license_value):
                         detail = val.strip()
                         break
     if not detail:
-        # متن ساده؛ فقط اگه شبیه متن خوانا بود نشونش بده، نه باینری
+        # متن ساده؛ فقط اگه شبیه متن خوانا بود نشونش بده، نه باینری/HTML
         text = body.decode("utf-8", "replace").strip()
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
         if text and "\ufffd" not in text:
             detail = text
     detail = _scrub(detail, license_value)
@@ -184,6 +228,11 @@ def _http_error_fa(status, body, license_value, service_fa):
         )
     if status == 404:
         return GfwError("مسیر سرویس %s پیدا نشد (کد 404).%s" % (service_fa, suffix))
+    if status == 405:
+        return GfwError(
+            "مسیر/متد سرویس %s قبول نشد (کد 405)؛ "
+            "احتمالاً اندپوینت سرویس عوض شده.%s" % (service_fa, suffix)
+        )
     if status == 429:
         return GfwError(
             "محدودیت درخواست %s پر شده (کد 429)؛ یه کم صبر کن و دوباره بزن.%s"
@@ -219,9 +268,17 @@ def _post(url, body, content_type, license_value, timeout, service_fa):
 
 def _post_raw(url, body, content_type, license_value, timeout, service_fa):
     """مثل _post ولی خطای HTTP رو پرتاب نمی‌کنه؛ status رو برمی‌گردونه."""
-    req = urllib.request.Request(url, data=body, method="POST")
+    return _request_raw(
+        "POST", url, body, content_type, license_value, timeout, service_fa
+    )
+
+
+def _request_raw(method, url, body, content_type, license_value,
+                 timeout, service_fa):
+    req = urllib.request.Request(url, data=body, method=method)
     req.add_header("X-API-Key", license_value)
-    req.add_header("Content-Type", content_type)
+    if content_type:
+        req.add_header("Content-Type", content_type)
     req.add_header("Accept", "application/json, audio/*, image/*, */*")
     req.add_header("User-Agent", _USER_AGENT)
     try:
@@ -287,13 +344,50 @@ def _multipart_body(fields, file_field, filename, file_bytes, file_content_type)
     return b"".join(chunks), "multipart/form-data; boundary=" + boundary
 
 
+def _sniff_file(in_path, file_bytes):
+    """(filename, content_type) درست برای آپلود multipart.
+
+    Edit 70: فایل دانلودشده از تلگرام گاهی پسوند نداره (tmp بدون
+    suffix) و سرور با filename بی‌پسوند + octet-stream فرمت رو
+    نمی‌فهمه — برای STT یعنی خروجی درهم. پسوند از روی magic bytes
+    تشخیص داده می‌شه و به اسم فایل چسبونده می‌شه.
+    """
+    name = os.path.basename(str(in_path)) or "file"
+    ext = os.path.splitext(name)[1].lower()
+    sniffed = None
+    head = file_bytes[:16]
+    if head.startswith(b"OggS"):
+        sniffed = (".ogg", "audio/ogg")
+    elif head.startswith(b"ID3") or head[:2] in (b"\xff\xfb", b"\xff\xf3",
+                                                 b"\xff\xf2"):
+        sniffed = (".mp3", "audio/mpeg")
+    elif head.startswith(b"RIFF") and file_bytes[8:12] == b"WAVE":
+        sniffed = (".wav", "audio/wav")
+    elif head.startswith(b"fLaC"):
+        sniffed = (".flac", "audio/flac")
+    elif file_bytes[4:8] == b"ftyp":
+        sniffed = (".m4a", "audio/mp4")
+    elif head.startswith(b"\x89PNG"):
+        sniffed = (".png", "image/png")
+    elif head.startswith(b"\xff\xd8\xff"):
+        sniffed = (".jpg", "image/jpeg")
+    elif head.startswith(b"RIFF") and file_bytes[8:12] == b"WEBP":
+        sniffed = (".webp", "image/webp")
+    if sniffed and ext != sniffed[0]:
+        # پسوند اشتباه/نبود: اسم رو با پسوند واقعی بفرست
+        # (‏.jpeg با محتوای jpeg درسته، دستش نزن)
+        if not (sniffed[0] == ".jpg" and ext == ".jpeg"):
+            name = os.path.splitext(name)[0] + sniffed[0]
+        return name, sniffed[1]
+    return name, (mimetypes.guess_type(name)[0]
+                  or "application/octet-stream")
+
+
 def _post_multipart(path, fields, in_path, file_bytes,
                     license_value, timeout, service_fa):
-    content_type = (
-        mimetypes.guess_type(str(in_path))[0] or "application/octet-stream"
-    )
+    filename, content_type = _sniff_file(in_path, file_bytes)
     body, multipart_type = _multipart_body(
-        fields, "file", in_path, file_bytes, content_type
+        fields, "file", filename, file_bytes, content_type
     )
     return _post(
         BASE_URL + path, body, multipart_type,
@@ -334,6 +428,12 @@ def _binary_from_response(headers, body, license_value, service_fa):
     """
     if not body:
         raise GfwError("پاسخ سرویس %s خالی بود." % service_fa)
+    if _looks_html(headers, body):
+        # صفحه HTML (nginx/خطا) فایل صوتی/عکس نیست؛ ذخیره‌اش نکن
+        raise GfwError(
+            "سرویس %s به‌جای فایل، صفحه خطا برگردوند؛ "
+            "احتمالاً اندپوینت سرویس عوض شده." % service_fa
+        )
     content_type = (headers.get("content-type") or "").lower()
     looks_json = "json" in content_type or body.lstrip()[:1] in (b"{", b"[")
     if not looks_json:
@@ -386,8 +486,8 @@ def tts(text, out_path, language="auto", voice=None, speed=None,
             speed = float(speed)
         except (TypeError, ValueError):
             raise GfwError("سرعت گفتار باید عدد باشه.")
-        if speed <= 0:
-            raise GfwError("سرعت گفتار باید بزرگ‌تر از صفر باشه.")
+        if not (0.5 <= speed <= 2.0):
+            raise GfwError("سرعت گفتار باید بین 0.5 تا 2.0 باشه.")
 
     license_value = _license(ENV_TTS, service)
     payload = {
@@ -401,14 +501,33 @@ def tts(text, out_path, language="auto", voice=None, speed=None,
         payload["speed"] = speed
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
-    # مسیر اصلی؛ فقط روی 404 مسیر جایگزین امتحان می‌شه
+    # Edit 70: URL دقیق TTS توی متن داک نیست و مسیر قبلی
+    # (/v1/tts/synthesize) ‏405 nginx داد. کاندیداهای هم‌سبک بقیه
+    # سرویس‌های /v1 به ترتیب امتحان می‌شن؛ فقط 404/405/صفحه HTML
+    # یعنی «این مسیر نیست» و میریم بعدی — 401/400/429/5xx همون‌جا
+    # خطای نهایی‌ان (لایسنس بی‌خودی روی مسیرهای دیگه پخش نمی‌شه).
+    attempts = [
+        ("POST", BASE_URL + path, body, "application/json")
+        for path in _TTS_PATHS
+    ]
+    # آخرین چاره: GET سبک قدیمی gfwdev با api_key کوئری (مثل
+    # /youtube)؛ فقط وقتی همه POSTها 404/405 دادن بهش می‌رسیم.
+    query = dict(payload, api_key=license_value, text=text)
+    attempts.append((
+        "GET",
+        BASE_URL + _TTS_GET_PATH + "?"
+        + urllib.parse.urlencode(query),
+        None, None,
+    ))
     status = headers = data = None
-    for index, path in enumerate(_TTS_PATHS):
-        status, headers, data = _post_raw(
-            BASE_URL + path, body, "application/json",
+    for index, (method, url, req_body, ctype) in enumerate(attempts):
+        status, headers, data = _request_raw(
+            method, url, req_body, ctype,
             license_value, _TIMEOUT_TTS, service,
         )
-        if status != 404 or index == len(_TTS_PATHS) - 1:
+        route_missing = status in (404, 405) or (
+            status < 400 and _looks_html(headers, data))
+        if not route_missing or index == len(attempts) - 1:
             break
     if status >= 400:
         raise _http_error_fa(status, data, license_value, service)
@@ -416,11 +535,15 @@ def tts(text, out_path, language="auto", voice=None, speed=None,
     return _write_output_file(out_path, audio, "فایل صوتی")
 
 
-def stt(file_path, language=None, model="base"):
+def stt(file_path, language="fa", model="base"):
     """فایل صوتی رو به متن تبدیل می‌کنه.
 
-    model: ‏tiny یا base. language اختیاریه (مثلاً fa)؛ اگه None باشه
-    ارسال نمی‌شه تا خود سرویس تشخیص بده.
+    Edit 70: پیش‌فرض language="fa" ـه؛ قبلاً ارسال نمی‌شد و
+    تشخیص خودکار Whisper روی ویس فارسی خروجی درهم می‌داد.
+    model: ‏tiny یا base (داک: tiny پیش‌فرض سرویسی، base دقیق‌تر —
+    برای فارسی base می‌فرستیم). temperature=0 صریح ارسال می‌شه
+    (داک: بالاترین ثبات، کمترین توهم). language=None یعنی
+    تشخیص خودکار سرویس.
     برمی‌گردونه: {"text": str, "language": str, "duration": float|None}
     (duration از duration_seconds پاسخ سرویس میاد، به ثانیه.)
     """
@@ -430,7 +553,7 @@ def stt(file_path, language=None, model="base"):
     file_bytes = _read_input_file(file_path, "فایل صوتی")
     license_value = _license(ENV_STT, service)
 
-    fields = [("model", model)]
+    fields = [("model", model), ("temperature", "0")]
     if language:
         fields.append(("language", language))
     _status, _headers, body = _post_multipart(
@@ -454,8 +577,15 @@ def stt(file_path, language=None, model="base"):
 
 def enhance_image(in_path, out_path, preset="quality", scale=2,
                   output_format="png"):
-    """کیفیت عکس رو بالا می‌بره و نتیجه رو توی out_path می‌نویسه."""
+    """کیفیت عکس رو بالا می‌بره و نتیجه رو توی out_path می‌نویسه.
+
+    داک: POST /v1/image-enhancement/enhance، preset ‏balanced
+    (پیش‌فرض سرویسی)/quality/fast/denoise/upscale/restore،
+    scale ‏۱/۲/۴، output_format ‏png/webp/jpeg.
+    """
     service = "افزایش کیفیت عکس"
+    if scale not in (1, 2, 4):
+        raise GfwError("ضریب بزرگ‌نمایی عکس باید 1 یا 2 یا 4 باشه.")
     file_bytes = _read_input_file(in_path, "عکس")
     license_value = _license(ENV_IMAGE, service)
     fields = [
@@ -473,7 +603,11 @@ def enhance_image(in_path, out_path, preset="quality", scale=2,
 
 def remove_background(in_path, out_path, format="png",
                       background="transparent", alpha_matting=True):
-    """پس‌زمینه عکس رو حذف می‌کنه و نتیجه رو توی out_path می‌نویسه."""
+    """پس‌زمینه عکس رو حذف می‌کنه و نتیجه رو توی out_path می‌نویسه.
+
+    داک: POST /v1/background-remover/remove، format ‏png/webp/jpeg،
+    background ‏transparent/white/black/custom، alpha_matting.
+    """
     service = "حذف پس‌زمینه"
     file_bytes = _read_input_file(in_path, "عکس")
     license_value = _license(ENV_BG, service)
@@ -493,7 +627,8 @@ def remove_background(in_path, out_path, format="png",
 def shorten(url, alias=None):
     """لینک رو کوتاه می‌کنه و لینک کوتاه رو برمی‌گردونه.
 
-    alias اختیاریه (نام دلخواه انتهای لینک کوتاه).
+    داک: POST /v1/shortener/create با JSON ‏{url, custom_alias?}؛
+    پاسخ data.short_url. alias نام دلخواه انتهای لینک کوتاهه.
     """
     service = "کوتاه‌کننده لینک"
     url = (url or "").strip()
