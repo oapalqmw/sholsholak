@@ -2056,7 +2056,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 78,
+        "action": "server_sync", "v": 2, "sync_v": 79,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8319,7 +8319,10 @@ class SelfBot:
         self._split_state = {"started_at": time.time(),
                              "last_peer_ok": time.time(),
                              "failover": False}
-        self._split_logged = "" 
+        self._split_logged = ""
+        # Edit 79 — supervisor/sync task (owner only), started
+        # unconditionally at run() entry; see _supervisor_loop.
+        self._supervisor_task = None
         # Last measured ping (ms) and when it was measured.
         self._last_ping_at = 0.0
         # Process start time (for the uptime line in مشخصات).
@@ -19023,6 +19026,39 @@ class SelfBot:
     # of leaving the account dead forever.
     CHILD_HEARTBEAT_TIMEOUT = 150  # Edit 61: was 240
 
+    async def _supervisor_loop(self):
+        """Edit 79 ROOT («سرور جدید هیچ سلفی بالا نمیاد»): the
+        supervisor/sync used to run ONLY inside the owner main
+        loop, AFTER lease + connect_with_session. On a fresh peer
+        the owner has session=False / no API creds, so that path
+        could stall before the loop and NOTHING ever synced or
+        spawned — logs showed diagnostics + lease takeover, then
+        silence, while sync POSTs arrived 200 at PHP. The
+        supervisor is now its own task started at run() entry,
+        independent of owner session/API/lease/connect: first
+        pass immediately (exchange bundles, apply, spawn assigned
+        accounts), then every 30s. It is the ONLY _supervise
+        caller, so passes never overlap."""
+        try:
+            _ident = server_identity()
+            log("supervisor: loop starting (server=%s active=%s "
+                "has_peer=%s owner_session=%s api_creds=%s) — "
+                "independent of owner connect"
+                % (_ident["this_server"], _ident["active_server"],
+                   _ident["has_peer"], bool(get_session()),
+                   bool(get_api_creds()[0])))
+        except Exception as e:
+            log("supervisor: loop starting (identity read failed:",
+                e, ")")
+        while True:
+            try:
+                await self._supervise()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log("supervisor error:", e)
+            await asyncio.sleep(30)
+
     async def _supervise(self):
         """Keep one subprocess per active subscriber account. Runs
         only in Ali's own instance; a subscriber's process never
@@ -19376,6 +19412,18 @@ class SelfBot:
         return closed
 
     async def run(self):
+        # Edit 79 — supervisor/sync FIRST and unconditionally
+        # (owner process only): a fresh peer with no owner
+        # session/API must still exchange bundles and spawn its
+        # assigned accounts. Never gate this on lease/connect.
+        log("startup: uid=%s owner=%s pid=%d"
+            % (self.owner_id, self.is_owner, os.getpid()))
+        if self.is_owner and self._supervisor_task is None:
+            self._supervisor_task = asyncio.create_task(
+                self._supervisor_loop())
+            # Yield once so the first sync pass actually starts
+            # before the synchronous startup work below.
+            await asyncio.sleep(0)
         # Edit 51 — storage cleanup FIRST, before any DB write: a
         # full /data volume must self-heal on deploy even if the
         # schema/heartbeat writes would fail. The owner process
@@ -19505,7 +19553,6 @@ class SelfBot:
         asyncio.create_task(self.panel_idle_loop())
         last_beat = 0
         last_prune = time.time()
-        last_supervise = 0
         last_reconnect_check = 0
         while True:
             now = time.time()
@@ -19605,12 +19652,9 @@ class SelfBot:
                 except Exception as e:
                     log("periodic storage cleanup failed:", e)
                 last_prune = now
-            if self.is_owner and now - last_supervise >= 30:
-                last_supervise = now
-                try:
-                    await self._supervise()
-                except Exception as e:
-                    log("supervisor error:", e)
+            # Edit 79: supervisor runs in _supervisor_loop task
+            # (started at run() entry), not here — this loop may
+            # never be reached on an unconfigured fresh peer.
             try:
                 await self._check_reset_all_requested()
             except Exception as e:

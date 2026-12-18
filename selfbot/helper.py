@@ -3481,6 +3481,8 @@ async def run():
     asyncio.get_running_loop().set_default_executor(
         concurrent.futures.ThreadPoolExecutor(
             max_workers=64, thread_name_prefix="helper"))
+    log("helper: startup pid=%d — rescanning helper rows"
+        % __import__("os").getpid())
     ensure_poll_tables()
     tasks = {}
     current = {}
@@ -3503,6 +3505,10 @@ async def run():
                     del tasks[_uid]
                     current.pop(_uid, None)
             discovered = await asyncio.to_thread(discover_helpers)
+            if getattr(run, "_last_found", None) != len(discovered):
+                run._last_found = len(discovered)
+                log("helper: rescan found %d helper(s) to poll here"
+                    % len(discovered))
             to_start, to_stop = sync_tokens(tasks, discovered, current)
             for uid in to_stop:
                 tasks[uid].cancel()
