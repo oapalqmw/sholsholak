@@ -334,7 +334,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 79, "legacy_route" => true,
+        "ok" => true, "sync_v" => 80, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
