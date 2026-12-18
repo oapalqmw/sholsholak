@@ -431,6 +431,10 @@ def log(*a):
     print(LOG_TAG, *a, flush=True)
 
 
+_DB_WAL_DONE96 = set()
+_DB_WAL_LOCK96 = threading.Lock()
+
+
 def db(path=None):
     conn = sqlite3.connect(path or DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -441,9 +445,23 @@ def db(path=None):
         # IMMEDIATE could then fail/timing-out and the waiter
         # logged "lease held" forever. WAL + busy_timeout lets
         # readers/writers coexist; autocheckpoint bounds -wal.
-        conn.execute("PRAGMA journal_mode=WAL")
+        # Edit 96 ROOT («پنل بالا نمیاد، دستورات کار نمیکنن»):
+        # journal_mode=WAL on EVERY connection is a write-ish
+        # operation that queues behind any active writer for up
+        # to busy_timeout — and db() is called synchronously on
+        # the event loop (get_state in every command handler),
+        # so one locked DB wedged commands+panel together.
+        # WAL is persistent in the file: set it once per path
+        # per process; per-connection pragmas stay cheap.
+        _key96 = os.path.abspath(path or DB_PATH)
+        with _DB_WAL_LOCK96:
+            _first96 = _key96 not in _DB_WAL_DONE96
+            if _first96:
+                _DB_WAL_DONE96.add(_key96)
+        if _first96:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA wal_autocheckpoint=256")
         conn.execute("PRAGMA busy_timeout=10000")
-        conn.execute("PRAGMA wal_autocheckpoint=256")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA cache_size=-8000")
         conn.execute("PRAGMA temp_store=MEMORY")
@@ -684,9 +702,20 @@ def _lease_holder_dead(row, uid=None, now=None):
         return True
     boot = str(row.get("boot_id") or "")
     if boot and boot != _boot_id():
-        return True
+        # Edit 96 ROOT: a foreign boot_id is NOT proof of death
+        # during a Railway deploy overlap — the OLD container
+        # (different boot) is still connected with the SAME
+        # session while the new one starts. Instant takeover
+        # here connected the session twice -> AUTH_KEY_DUPLICATED
+        # -> Telegram revoked it -> «پنل بالا نمیاد، دستورات کار
+        # نمیکنن» until a manual re-login. A foreign holder is
+        # dead only when its heartbeat is stale (renewal thread
+        # beats every 5s) — otherwise wait for lease expiry.
+        _beat96 = int(row.get("heartbeat_at") or 0)
+        return bool(_beat96 and now - _beat96
+                    > LEASE_HEARTBEAT_STALE)
     pid = int(row.get("pid") or 0)
-    if pid and boot:
+    if pid and boot and boot == _boot_id():
         # Same container: the pid must be alive AND (for a
         # subscriber) really that account's self process.
         if uid is not None and int(uid) != OWNER_ID:
@@ -848,13 +877,29 @@ def get_last_beat(path=None):
         return None
 
 
+_STATE_TABLE_DONE96 = set()
+
+
+def _ensure_state_table96(c, path=None):
+    """Edit 96: CREATE TABLE IF NOT EXISTS on every get_state
+    took a write lock per read — dozens per پنل/command, all
+    synchronous on the event loop, each able to block the full
+    busy_timeout behind another writer. Once per path/process
+    is enough; the table is also created by setup_database."""
+    _key96 = os.path.abspath(path or DB_PATH)
+    if _key96 in _STATE_TABLE_DONE96:
+        return
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS selfbot_state"
+        "(key TEXT PRIMARY KEY, value TEXT)"
+    )
+    _STATE_TABLE_DONE96.add(_key96)
+
+
 def get_state(key, default="", path=None):
     try:
         with db(path) as c:
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS selfbot_state"
-                "(key TEXT PRIMARY KEY, value TEXT)"
-            )
+            _ensure_state_table96(c, path)
             r = c.execute("SELECT value FROM selfbot_state WHERE key = ?", (key,)).fetchone()
             return r[0] if r else default
     except Exception as e:
@@ -865,10 +910,7 @@ def get_state(key, default="", path=None):
 def set_state(key, value, path=None):
     try:
         with db(path) as c:
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS selfbot_state"
-                "(key TEXT PRIMARY KEY, value TEXT)"
-            )
+            _ensure_state_table96(c, path)
             c.execute(
                 "INSERT INTO selfbot_state (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2305,7 +2347,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 95,
+        "action": "server_sync", "v": 2, "sync_v": 96,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8786,6 +8828,14 @@ class SelfBot:
         self._lease_held = False
         self._lease_thread = None
         self._lease_lost = threading.Event()
+        # Edit 96 — event-loop watchdog: a wedged loop (sync DB/
+        # cleanup/HTTP on the loop) left the process alive but
+        # deaf — no commands, no panel, no heartbeat — forever.
+        # The run loop stamps _loop_alive_at every pass; a
+        # thread exits the process when it goes stale so the
+        # start.sh restart loop revives a clean self.
+        self._loop_alive_at = time.time()
+        self._watchdog_thread = None
         self._auth_retry_after = 0.0
         self._auth_backoff = 60.0
         # Edit 52 — متفرقه/بازی/پاکسازی/اتو کلیکر runtime state.
@@ -8874,6 +8924,32 @@ class SelfBot:
     def _wait_for_lease(self):
         return acquire_session_lease(
             self._lease_token, uid=self.owner_id)
+
+    # Edit 96: loop must stamp at least this often (run loop
+    # pass is POLL_SECONDS); 180s of silence = wedged, restart.
+    LOOP_WATCHDOG_SECONDS = 180
+
+    def _start_loop_watchdog(self):
+        if self._watchdog_thread is not None \
+                and self._watchdog_thread.is_alive():
+            return
+        self._loop_alive_at = time.time()
+
+        def _watch96():
+            while True:
+                time.sleep(15)
+                stale = time.time() - float(
+                    getattr(self, "_loop_alive_at", 0) or 0)
+                if stale > self.LOOP_WATCHDOG_SECONDS:
+                    log("WATCHDOG: event loop wedged %ds; "
+                        "exiting for clean restart (Edit 96)"
+                        % int(stale))
+                    os._exit(1)
+
+        self._watchdog_thread = threading.Thread(
+            target=_watch96, name="loop-watchdog96",
+            daemon=True)
+        self._watchdog_thread.start()
 
     def restore_uptime(self):
         """Edit 38 — the uptime in مشخصات must survive deploys: the
@@ -9096,7 +9172,10 @@ class SelfBot:
         attempt with backoff (60s doubling to 10 min). Returns
         False for connect_with_session."""
         try:
-            await self.client.disconnect()
+            # Edit 96: bounded — a hung disconnect wedged the
+            # reconnect path (and with it commands/panel).
+            await asyncio.wait_for(
+                self.client.disconnect(), timeout=10)
         except Exception:
             pass
         self.client = None
@@ -14330,6 +14409,17 @@ class SelfBot:
         return True
 
     async def on_command_message(self, event):
+        # Edit 96: a handler exception must be logged, never
+        # silently eat the command (and every later one queued
+        # behind the same failure).
+        try:
+            await self._on_command_message96(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log("command handler failed:", type(e).__name__, e)
+
+    async def _on_command_message96(self, event):
         msg = event.message
         if msg is None or self._is_own(
                 getattr(event, "chat_id", None), getattr(msg, "id", 0) or 0):
@@ -20321,6 +20411,7 @@ class SelfBot:
         # assigned accounts. Never gate this on lease/connect.
         log("startup: uid=%s owner=%s pid=%d"
             % (self.owner_id, self.is_owner, os.getpid()))
+        self._start_loop_watchdog()  # Edit 96
         if self.is_owner and self._supervisor_task is None:
             self._supervisor_task = asyncio.create_task(
                 self._supervisor_loop())
@@ -20333,11 +20424,12 @@ class SelfBot:
         # cleans the whole volume; a subscriber cleans its own
         # cache + dl/ (the owner pass covers the global caps).
         try:
+            # Edit 96: off-loop (see periodic cleanup note).
             if self.is_owner:
-                cleanup_storage()
+                await asyncio.to_thread(cleanup_storage)
             else:
-                prune_cache()
-                prune_dl_dir()
+                await asyncio.to_thread(prune_cache)
+                await asyncio.to_thread(prune_dl_dir)
         except Exception as e:
             log("startup storage cleanup failed:", e)
         # Edit 39 — the pre-loop section used to run unwrapped: a
@@ -20398,6 +20490,7 @@ class SelfBot:
         # lease holder heartbeats / owns the pidfile.
         _lease_wait_since = time.time()
         while not self._wait_for_lease():
+            self._loop_alive_at = time.time()  # Edit 96 watchdog
             _info = lease_info() or {}
             log("session lease held by pid %s (heartbeat %ss "
                 "ago, expires in %ss); waiting %ds"
@@ -20459,6 +20552,7 @@ class SelfBot:
         last_reconnect_check = 0
         while True:
             now = time.time()
+            self._loop_alive_at = now  # Edit 96 watchdog stamp
             # Edit 49 — renew the lease every pass; if it was taken
             # over (we were presumed dead), disconnect at once and
             # wait to re-acquire rather than double-connecting.
@@ -20543,15 +20637,20 @@ class SelfBot:
             if now - last_prune >= 600:
                 # Edit 60 — 10-minute whole-volume cleanup from the
                 # owner process; subscribers prune their own cache.
+                # Edit 96: OFF the event loop — the synchronous
+                # whole-volume walk blocked commands/panel for
+                # its whole duration every 10 minutes.
                 try:
                     if self.is_owner:
-                        cleanup_storage()
+                        await asyncio.to_thread(cleanup_storage)
+                        _rep96 = await asyncio.to_thread(
+                            storage_report)
                         log("storage report (MB):", {
                             k: round(v / 1048576.0, 1)
-                            for k, v in storage_report().items()})
+                            for k, v in _rep96.items()})
                     else:
-                        prune_cache()
-                        prune_dl_dir()
+                        await asyncio.to_thread(prune_cache)
+                        await asyncio.to_thread(prune_dl_dir)
                 except Exception as e:
                     log("periodic storage cleanup failed:", e)
                 last_prune = now

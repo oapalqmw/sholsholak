@@ -202,9 +202,18 @@ def bot_api(token, method, data, timeout=API_TIMEOUT):
 
 # ---------- poll state (main db): offsets + seen update_ids ----------
 
+_POLL_TABLES_DONE96 = set()
+
+
 def ensure_poll_tables(path=None):
     """The Edit 45 poll tables (main db only): one offset per helper
-    bot, and the update_ids already processed (dedupe)."""
+    bot, and the update_ids already processed (dedupe).
+    Edit 96: DDL once per path/process — it ran on every offset
+    read/write (every poll round, every helper), taking a write
+    lock each time and queueing panel answers behind DB writers."""
+    _key96 = path or M.DB_PATH
+    if _key96 in _POLL_TABLES_DONE96:
+        return
     with M.db(path) as c:
         c.execute(
             "CREATE TABLE IF NOT EXISTS helper_poll_offsets"
@@ -217,6 +226,7 @@ def ensure_poll_tables(path=None):
             "processed_at INTEGER DEFAULT 0, "
             "PRIMARY KEY(bot_id, update_id))"
         )
+    _POLL_TABLES_DONE96.add(_key96)
 
 
 def get_offset(key, path=None):
