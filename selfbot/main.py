@@ -522,6 +522,15 @@ def set_login(state=None, path=None, **fields):
             for k, v in fields.items():
                 cols.append(k + " = ?")
                 vals.append(v)
+            # Edit 83: monotonic login_seq — sync must never
+            # overwrite a newer login state (verifying -> stale
+            # code_sent loop: «کد رو وارد می‌کنی باز کد می‌خواد»).
+            try:
+                c.execute("ALTER TABLE self_login ADD COLUMN "
+                          "login_seq INTEGER DEFAULT 0")
+            except Exception:
+                pass
+            cols.append("login_seq = COALESCE(login_seq,0) + 1")
             cols.append("updated_at = ?")
             vals.append(now)
             c.execute(
@@ -1904,6 +1913,18 @@ def _sync_apply_tables(conn, tables, allow):
                     row.get("key") or "").startswith(
                         _SYNC_STATE_SKIP):
                 continue
+            if table == "self_login":
+                # Edit 83: newer local login_seq wins; stale peer
+                # row must not reset verifying/needs_password.
+                try:
+                    cur = conn.execute(
+                        "SELECT login_seq FROM self_login "
+                        "WHERE id=1").fetchone()
+                except Exception:
+                    cur = None
+                if cur and int(cur[0] or 0) > int(
+                        row.get("login_seq") or 0):
+                    continue
             if table == "helper_panel_state":
                 # Edit 81: panel photo file_id/pending are LOCAL
                 # runtime state of the helper polling HERE;
@@ -2133,7 +2154,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 82,
+        "action": "server_sync", "v": 2, "sync_v": 83,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -19064,8 +19085,9 @@ class SelfBot:
         elif state == "verifying_password":
             password = row.get("password") or ""
             if not self.client:
-                # Restarted mid-login: start over with a fresh code.
-                set_login("code_requested", code="", password="")
+                # Edit 83: never silently resend a code.
+                set_login("failed", code="", password="",
+                          error="مرحله رمز وسط کار قطع شد — دوباره کد بگیر")
                 return
             if not password:
                 set_login("failed", error="رمز نرسید — دوباره تلاش کن")
