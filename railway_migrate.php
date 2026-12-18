@@ -2226,7 +2226,7 @@ if (!defined('RM_PEER_STALE_SEC')) {
 // other service never redeployed (the «users still on new»
 // confusion after switching back to old).
 if (!defined('RM_SYNC_V')) {
-    define('RM_SYNC_V', 91);
+    define('RM_SYNC_V', 92);
 }
 
 /* Edit 77 — ONE canonical label per server, used by every
@@ -2250,6 +2250,35 @@ function rm_server_label_active_fa($id, $activeId)
  * region overrides (tests); otherwise env is read. */
 function rm_server_identity($state, $cfg = [])
 {
+    // Edit 92 FULL ROLLBACK: single old server only.
+    $cfg92 = is_array($cfg) ? $cfg : [];
+    $own92 = rm_clean_domain($cfg92['own_domain']
+        ?? (getenv('RAILWAY_PUBLIC_DOMAIN') ?: ''));
+    $region92 = trim((string)($cfg92['region']
+        ?? (getenv('RAILWAY_REPLICA_REGION')
+            ?: (getenv('RAILWAY_REGION') ?: ''))));
+    return [
+        'this_server' => 'old',
+        'this_label_fa' => rm_server_label_fa('old'),
+        'old_label_fa' => rm_server_label_fa('old'),
+        'new_label_fa' => rm_server_label_fa('new'),
+        'this_label_active_fa' => rm_server_label_active_fa('old', 'old'),
+        'peer_label_active_fa' => rm_server_label_active_fa('new', 'old'),
+        'this_domain' => $own92,
+        'active_server' => 'old',
+        'active_label_fa' => rm_server_label_fa('old'),
+        'active_label_active_fa' => rm_server_label_active_fa('old', 'old'),
+        'is_active_server' => true,
+        'peer_server' => 'new',
+        'peer_label_fa' => rm_server_label_fa('new'),
+        'peer_domain' => '',
+        'old_domain' => $own92,
+        'new_domain' => '',
+        'has_peer' => false,
+        'region' => $region92 !== '' ? $region92 : null,
+        'runs_fa' => 'وبهوک + مینی‌اپ + اتکر روی این سروره',
+        'single_server92' => true,
+    ];
     $cfg = rm_cfg($cfg);
     $state = is_array($state) ? $state : [];
     $oldDomain = rm_clean_domain(getenv('TEROR_OLD_DOMAIN') ?: ($state['old_domain'] ?? ''));
@@ -2360,6 +2389,10 @@ function rm_state_kv_set($pdo, $key, $value)
  * accounts on the new server, the rest on the old). */
 function rm_split_config($pdo)
 {
+    // Edit 92: split permanently off (single server).
+    return ['mode' => 'off', 'explicit' => false,
+        'explicit87' => false, 'ratio_new' => 0, 'epoch' => 0,
+        'updated_at' => 0, 'single_server92' => true];
     $mode = (string)rm_state_kv_get($pdo, 'split_mode', 'off');
     // Edit 72: only an explicit owner enable counts.
     // Edit 87 SAFE ROLLBACK: pre-87 split_explicit=1 is void;
@@ -2386,8 +2419,8 @@ function rm_split_config($pdo)
 
 function rm_split_config_set($pdo, $mode, $ratioNew, $now = null)
 {
-    $mode = $mode === 'split' ? 'split' : 'off';
-    $ratioNew = max(0, min(100, (int)$ratioNew));
+    $mode = 'off'; // Edit 92: split cannot be enabled.
+    $ratioNew = 0;
     $cur = rm_split_config($pdo);
     $epoch = $cur['epoch'] + 1;
     rm_state_kv_set($pdo, 'split_mode', $mode);
@@ -2451,6 +2484,8 @@ function rm_compute_assignment($uids, $mode, $ratioNew, $activeId,
     $uids = array_values(array_unique(array_map('intval', (array)$uids)));
     $map = [];
     $stranded = [];
+    foreach ($uids as $uid92) $map[$uid92] = 'old'; // Edit 92
+    return ['map' => $map, 'stranded' => $stranded];
     if ($mode !== 'split') {
         foreach ($uids as $uid) {
             // Edit 81: align with Python compute_assignment —

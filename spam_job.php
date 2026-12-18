@@ -313,6 +313,32 @@ while (array_sum($quotaLeft) > 0 && !$cancelled) {
             } else {
                 $sendErrors[$senderIndex] =
                     $sendResult["description"] ?? "خطای نامشخص";
+                // Edit 92: a definitively-dead attacker (not in
+                // group / kicked / burnt token) must not swallow
+                // its whole quota — redistribute what is left
+                // (incl. this message) over the other attackers
+                // so the count still lands and every live relay
+                // takes part. No other sender = end, don't hammer.
+                $desc92 = strtolower((string)($sendResult["description"] ?? ""));
+                if (strpos($desc92, "not a member") !== false
+                    || strpos($desc92, "kicked") !== false
+                    || strpos($desc92, "unauthorized") !== false
+                    || strpos($desc92, "chat not found") !== false) {
+                    $left92 = (int)$quotaLeft[$senderIndex] + 1;
+                    $quotaLeft[$senderIndex] = 0;
+                    $others92 = [];
+                    foreach ($senders as $oi92 => $os92) {
+                        if ($oi92 !== $senderIndex) $others92[] = $oi92;
+                    }
+                    if ($others92) {
+                        $plan92 = attackerQuotaPlan($left92, count($others92));
+                        foreach ($others92 as $k92 => $oi92) {
+                            $quotaLeft[$oi92] += $plan92[$k92];
+                            $quotas[$oi92] += $plan92[$k92];
+                        }
+                    }
+                    break;
+                }
             }
         }
         if ($cancelled) break;

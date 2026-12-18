@@ -308,10 +308,16 @@ $replyData = [
     "reply_to_message_id" => $message_id
 ];
 
-if ($sender === null) {
-    bot("sendMessage", $replyData);
-} else {
-    botWithToken($sender["token"], "sendMessage", $replyData);
+// Edit 92: try EVERY active attacker in rotation order until
+// one lands — a relay out of the group used to swallow the
+// reply silently, so only the main attacker seemed to answer.
+$sent92 = false;
+for ($try92 = 0; $try92 < count($senders); $try92++) {
+    $sender = $senders[($senderIndex + $try92) % count($senders)];
+    $res92 = $sender === null
+        ? bot("sendMessage", $replyData)
+        : botWithToken($sender["token"], "sendMessage", $replyData);
+    if (!empty($res92["ok"])) { $sent92 = true; break; }
 }
 
 

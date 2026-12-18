@@ -141,6 +141,29 @@ while ($remaining > 0 && !$cancelled) {
             } else {
                 $sendErrors[$senderIndex] =
                     $sendRes["description"] ?? "خطای نامشخص";
+                // Edit 92: dead attacker quota redistributed to
+                // the other attackers (see spam_job.php).
+                $desc92 = strtolower((string)($sendRes["description"] ?? ""));
+                if (strpos($desc92, "not a member") !== false
+                    || strpos($desc92, "kicked") !== false
+                    || strpos($desc92, "unauthorized") !== false
+                    || strpos($desc92, "chat not found") !== false) {
+                    $left92 = (int)$quotaLeft[$senderIndex] + 1;
+                    $quotaLeft[$senderIndex] = 0;
+                    $others92 = [];
+                    foreach ($senders as $oi92 => $os92) {
+                        if ($oi92 !== $senderIndex) $others92[] = $oi92;
+                    }
+                    if ($others92) {
+                        $plan92 = attackerQuotaPlan($left92, count($others92));
+                        foreach ($others92 as $k92 => $oi92) {
+                            $quotaLeft[$oi92] += $plan92[$k92];
+                            $quotas[$oi92] += $plan92[$k92];
+                        }
+                        $remaining++;
+                    }
+                    break;
+                }
             }
         }
     }

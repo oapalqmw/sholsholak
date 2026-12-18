@@ -2896,14 +2896,30 @@ function getBotTokens()
 {
     global $db;
 
+    // Edit 92: enabled NULL (legacy/sync-mangled rows) counts as
+    // enabled; empty-token / main-bot / duplicate rows never
+    // enter rotation (tokens were set yet only main answered).
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS bot_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, bot_id INTEGER, bot_username TEXT, added_by INTEGER, created_at INTEGER, enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, bot_first_name TEXT DEFAULT '')");
+    } catch (Exception $e) {
+    }
     $stmt = $db->query("
         SELECT *
         FROM bot_tokens
-        WHERE enabled = 1
+        WHERE enabled = 1 OR enabled IS NULL
         ORDER BY sort_order ASC, id ASC
     ");
-
-    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $out92 = [];
+    $seen92 = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $tk92) {
+        $bid92 = (int)($tk92["bot_id"] ?? 0);
+        if (trim((string)($tk92["token"] ?? "")) === "") continue;
+        if ($bid92 > 0 && $bid92 === (int)BOT_ID) continue;
+        if ($bid92 > 0 && isset($seen92[$bid92])) continue;
+        if ($bid92 > 0) $seen92[$bid92] = true;
+        $out92[] = $tk92;
+    }
+    return $out92;
 }
 
 
@@ -6110,7 +6126,7 @@ function anonGroupsList()
         $members = (int)($r["member_count"] ?? 0);
         // Refresh title/member count when stale or unknown,
         // capped so a long list never hammers the API.
-        if ($refreshed < 20 && ($members === 0 || $title === ""
+        if ($refreshed < 3 && ($members === 0 || $title === ""
             || (time() - (int)($r["checked_at"] ?? 0)) > 3600)) {
             $refreshed++;
             $chat = bot("getChat", ["chat_id" => $cid]);
@@ -6166,7 +6182,14 @@ function anonHistory($chatId, $afterId, $query = "",
             "error" => "ربات اصلی دیگه توی این گروه نیست."];
     }
     ensureEdit56Tables();
-    anonMediaCleanup();
+    // Edit 92 speed: media cleanup was a full UPDATE on EVERY
+    // history poll; run it at most every 10 min per process
+    // host (state file next to DB, best-effort).
+    static $cleanup92 = 0;
+    if (time() - $cleanup92 > 600) {
+        $cleanup92 = time();
+        anonMediaCleanup();
+    }
     anonRefreshMemberRoles($chatId);
     $rows = [];
     $hasMoreOlder62 = false;
@@ -6186,9 +6209,14 @@ function anonHistory($chatId, $afterId, $query = "",
                 . " OR sender_username LIKE ? ESCAPE '\\')";
             $args62 = array_merge($args62, [$like, $like, $like]);
         }
-        $stmt = $db->prepare("SELECT COUNT(*) FROM anon_group_messages WHERE " . $where62);
-        $stmt->execute($args62);
-        $total62 = (int)($stmt->fetchColumn() ?: 0);
+        // Edit 92 speed: COUNT(*) over the whole chat on every
+        // 2s poll was pure overhead; only first page / search
+        // needs the total.
+        if ($afterId <= 0 || $query !== "") {
+            $stmt = $db->prepare("SELECT COUNT(*) FROM anon_group_messages WHERE " . $where62);
+            $stmt->execute($args62);
+            $total62 = (int)($stmt->fetchColumn() ?: 0);
+        }
         // Fetch limit+1 to know whether another page exists.
         $fetch62 = $limit + 1;
         if ($afterId > 0 && $beforeId <= 0) {
@@ -8289,9 +8317,13 @@ function runScheduledSpam()
         return false;
     }
     $senderIndex = ((int)($scheduler["send_count"] ?? 0)) % count($senders);
-    $sender = $senders[$senderIndex];
-
-    $result = sendTaggedMessage($sender, $chat_id, $finalText, $mentionEntities);
+    // Edit 92: rotate through all attackers until one lands.
+    $result = null;
+    for ($try92 = 0; $try92 < count($senders); $try92++) {
+        $sender = $senders[($senderIndex + $try92) % count($senders)];
+        $result = sendTaggedMessage($sender, $chat_id, $finalText, $mentionEntities);
+        if (!empty($result["ok"])) break;
+    }
 
     if (!empty($result["ok"])) {
         // Advance the rotation only when the send landed.
@@ -9201,6 +9233,29 @@ function releaseLongOperationLock($handle){
    single server). Never throws; unknown state = single server. */
 function terorServerIdentity()
 {
+    // Edit 92 FULL ROLLBACK: single old server only, whatever
+    // env/migration state/webhook cache claim.
+    $own92 = trim((string)(getenv('RAILWAY_PUBLIC_DOMAIN') ?: ''));
+    $own92 = preg_replace('#^https?://#i', '', $own92);
+    $own92 = explode('/', $own92)[0];
+    $region92 = trim((string)(getenv('RAILWAY_REPLICA_REGION')
+        ?: (getenv('RAILWAY_REGION') ?: '')));
+    return [
+        'this_server' => 'old',
+        'this_label_fa' => 'سرور اصلی (قبلی)',
+        'this_domain' => $own92,
+        'active_server' => 'old',
+        'active_label_fa' => 'سرور اصلی (قبلی)',
+        'is_active_server' => true,
+        'peer_server' => 'new',
+        'peer_domain' => '',
+        'old_domain' => $own92,
+        'new_domain' => '',
+        'has_peer' => false,
+        'region' => $region92 !== '' ? $region92 : null,
+        'runs_fa' => 'وبهوک + مینی‌اپ + اتکر روی این سروره',
+        'single_server92' => true,
+    ];
     global $db;
     $clean = function ($d) {
         $d = trim((string)$d);
@@ -9294,6 +9349,7 @@ function terorServerIdentity()
  * — never write locally on new and diverge. */
 function terorProxyToOld87($path)
 {
+    return; // Edit 92: proxy disabled, single server.
     if (!empty($_SERVER['HTTP_X_TEROR_PROXY87'])) {
         return; // already a proxy hop; process locally
     }
@@ -9374,6 +9430,7 @@ function terorServerLineFa()
    included. Single-server installs are unchanged. */
 function terorScheduledSpamRunsHere()
 {
+    return true; // Edit 92 single server.
     global $db;
     $s = terorServerIdentity();
     if (!$s['has_peer'] || $s['is_active_server']) {
