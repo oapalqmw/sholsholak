@@ -297,11 +297,22 @@ if ($action === "server_sync") {
                 "region" => $input["region"] ?? null,
                 "running_uids" => array_map("intval",
                     (array)($input["running_uids"] ?? [])),
+                // Edit 77: connected proof + caller version, so
+                // the assignment list can show effective truth
+                // and warn about an old peer.
+                "connected_uids" => array_map("intval",
+                    (array)($input["connected_uids"] ?? [])),
+                "sync_v" => isset($input["sync_v"])
+                    ? (int)$input["sync_v"] : null,
                 "known_uids" => array_map("intval",
                     (array)($input["known_uids"] ?? [])),
                 "failover" => !empty($input["failover"]),
                 "epoch_seen" => (int)($input["epoch_seen"] ?? 0),
             ]);
+            if (isset($input["sync_v"])) {
+                rm_peer_sync_record($db, $peer70,
+                    (int)$input["sync_v"]);
+            }
         } catch (Throwable $e) {
         }
     }
@@ -323,13 +334,16 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 76, "legacy_route" => true,
+        "ok" => true, "sync_v" => 77, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
         "ratio_new" => $view70["ratio_new"],
         "epoch" => $view70["epoch"],
+        // Desired partition (sync consumers); display rows
+        // with effective truth live in rm_split_view.
         "assignment" => $view70["map"],
+        "desired_assignment" => $view70["map"],
         "stranded" => $view70["stranded"],
         "heartbeats" => $view70["heartbeats"],
         "server_time" => time(),
@@ -1738,6 +1752,12 @@ switch ($action) {
             // payload so the page paints the current server and
             // the load split from the same response.
             try {
+                // Edit 77: learn the peer's real sync_v (GET
+                // health probe, throttled to 1/min) so an old /
+                // never-redeployed peer service warns in the UI
+                // instead of silently showing stale assignment.
+                rm_peer_sync_probe($db,
+                    rm_server_identity($state62, $cfg62), $cfg62);
                 $view62["split"] = rm_split_view($db, $state62, $cfg62,
                     $rwAccounts70(), (int)OWNER_ID);
             } catch (Throwable $e) {
@@ -1882,8 +1902,8 @@ switch ($action) {
             apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
                 "message" => $mode70 === "split"
                     ? "تقسیم بار روشن شد ✅ " . $ratio70
-                        . "٪ سلف‌ها روی سرور جدید، بقیه روی سرور اصلی. تنظیم از هر دو سرور ممکنه و سرور مقابل حداکثر تا یه دقیقه دیگه هماهنگ می‌شه."
-                    : "تقسیم بار خاموش شد؛ همه‌ی سلف‌ها روی سرور فعال اجرا می‌شن.",
+                        . "٪ سلف‌ها روی سرور جدید، بقیه روی سرور اصلی (قبلی). تنظیم از هر دو سرور ممکنه و سرور مقابل حداکثر تا یه دقیقه دیگه هماهنگ می‌شه."
+                    : "تقسیم بار خاموش شد؛ همه‌ی سلف‌ها روی سرور فعال اجرا می‌شن (سلف خودت روی سرور اصلی (قبلی) می‌مونه).",
             ]));
         }
         if ($action === "railway_start" || $action === "railway_retry") {
@@ -1929,9 +1949,9 @@ switch ($action) {
             apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
                 "ok" => $switched62,
                 "message" => $switched62
-                    ? "انتقال انجام شد ✅ الان روی سرور جدید هستی."
+                    ? "انتقال انجام شد ✅ الان روی سرور جدید (فعال ✅) هستی."
                     : ($state62["last_error"]["message"]
-                        ?? "تعویض انجام نشد؛ روی سرور فعلی موندی."),
+                        ?? "تعویض انجام نشد؛ روی سرور اصلی (قبلی) (فعال ✅) موندی."),
             ]));
         } elseif ($action === "railway_rollback") {
             $state62 = rm_rollback($state62, $cfg62);
@@ -1943,7 +1963,7 @@ switch ($action) {
             apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
                 "ok" => $back62,
                 "message" => $back62
-                    ? "برگشتی به سرور فعلی ✅"
+                    ? "برگشتی به سرور اصلی (قبلی) (فعال ✅) ✅"
                     : ($state62["last_error"]["message"] ?? "بازگشت انجام نشد."),
             ]));
         } elseif ($action === "railway_reset") {
@@ -1956,7 +1976,7 @@ switch ($action) {
             apiOut($rwPayload62($state62, $cfg62, $hasKey62, [
                 "ok" => $reset62,
                 "message" => $reset62
-                    ? "وضعیت انتقال ریست شد؛ روی سرور فعلی هستی."
+                    ? "وضعیت انتقال ریست شد؛ سرور فعال عوض نشد."
                     : ($state62["last_error"]["message"] ?? "ریست انجام نشد."),
             ]));
         }

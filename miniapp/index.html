@@ -2269,7 +2269,7 @@
       // تنظیمات پیشرفته): current-server indicator, transfer,
       // switch/rollback and the two-server load split. Main
       // owner only; hidden completely for everyone else.
-      {id:"railway", icon:"", title:"تنظیمات ریلوی", sub:"سرور فعلی، انتقال بین دو سرور و تقسیم بار سلف‌ها — فقط مالک اصلی.", roles:["main_owner"], group:-1, kind:"railway"},
+      {id:"railway", icon:"", title:"تنظیمات ریلوی", sub:"سرور اصلی (قبلی)/سرور جدید، کدوم فعاله، انتقال و تقسیم بار سلف‌ها — فقط مالک اصلی.", roles:["main_owner"], group:-1, kind:"railway"},
       {id:"admin", icon:"👑", title:t("s_admins"), sub:t("s_admins_sub"), roles:["main_owner","owner"], group:1, kind:"admin", action:"add_admin", delAction:"del_admin", list:"admins", listTitle:t("s_admins_list"), label:t("f_user"), ph:t("f_user_ph")},
       // Edit 55 — چت ناشناس right UNDER مدیران, with Ali's cutout
       // purple emoji beside the label (ico-anon-b, same size as
@@ -2357,7 +2357,7 @@
          "ai_assistant_key_set"].indexOf(action) !== -1) {
       body.target_user_id = optTargetUid;
     }
-    return fetch("api.php?v=76", { // Edit 70 cache-buster
+    return fetch("api.php?v=77", { // Edit 70 cache-buster
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
@@ -3446,8 +3446,15 @@
     var identityEl = document.createElement("div");
     identityEl.className = "railway-status";
     identityEl.id = "railwayIdentity";
-    identityEl.textContent = "🖥 سرور فعلی: در حال گرفتن…";
+    identityEl.textContent = "🖥 این صفحه از روی کدوم سروره: در حال گرفتن…";
     box.appendChild(identityEl);
+    // Edit 77: peer old/stale warning with the exact fix step,
+    // painted from split.peer_health (server-computed).
+    var peerWarnEl = document.createElement("div");
+    peerWarnEl.className = "railway-status";
+    peerWarnEl.id = "railwayPeerWarning";
+    peerWarnEl.style.display = "none";
+    box.appendChild(peerWarnEl);
     var status = document.createElement("div");
     status.className = "railway-status";
     status.id = "railwayStatus";
@@ -3564,9 +3571,9 @@
     var splitSaveBtn = submitBtn("⚖️ اعمال تقسیم بار", function(btn){
       var text = splitMode === "split"
         ? "تقسیم بار روشن بشه؟ " + splitRatio
-          + "٪ سلف‌ها میرن روی سرور جدید، بقیه روی سرور اصلی.\n\n"
-          + "هر اکانت با سشن و اطلاعات همون سرور کار می‌کنه و اطلاعات دو سرور یکی نمی‌شن. وب‌هوک/مینی‌اپ/اتکر و سلف خودت روی سرور فعال می‌مونن."
-        : "تقسیم بار خاموش بشه؟ همه‌ی سلف‌ها برمی‌گردن روی سرور فعال.";
+          + "٪ سلف‌ها میرن روی سرور جدید، بقیه روی سرور اصلی (قبلی).\n\n"
+          + "هر اکانت با سشن و اطلاعات همون سرور کار می‌کنه. وب‌هوک/مینی‌اپ/اتکر روی سرور فعال می‌مونن؛ سلف خودت همیشه روی سرور اصلی (قبلی) می‌مونه."
+        : "تقسیم بار خاموش بشه؟ همه‌ی سلف‌ها برمی‌گردن روی سرور فعال (سلف خودت روی سرور اصلی (قبلی) می‌مونه).";
       if (!window.confirm(text)) return;
       railwayCall("railway_split_set",
         {mode: splitMode, ratio_new: splitRatio}, btn);
@@ -3618,19 +3625,39 @@
         ? "•••••••• (کلید ذخیره شده)" : "کلید API ریلوی";
       var msg = res.phase_fa || res.message || res.error_message
         || res.error || "—";
+      // Edit 77: canonical labels only — old/new, plus the
+      // active marker on whichever holds the webhook. The
+      // active id comes from identity (webhook truth), never
+      // from the legacy active_target "current" alias.
+      var ident70 = res.identity
+        || (res.split && res.split.identity) || null;
+      var activeId77 = (ident70 && ident70.active_server)
+        || res.active_server
+        || (res.active_target === "new" ? "new" : "old");
+      function srvLabel77(sid){
+        if (sid === "new")
+          return (ident70 && ident70.new_label_fa) || "سرور جدید";
+        if (sid === "old")
+          return (ident70 && ident70.old_label_fa)
+            || "سرور اصلی (قبلی)";
+        return "نامشخص";
+      }
+      function srvLabelActive77(sid){
+        return srvLabel77(sid)
+          + (sid === activeId77 ? " (فعال ✅)" : "");
+      }
       status.textContent = "وضعیت ریلوی: " + msg
         + (res.percent !== null && res.percent !== undefined
           ? " (" + res.percent + "٪)" : "")
-        + "\nسرور فعال: " + (res.active_target === "new"
-          ? "سرور جدید" : "سرور فعلی")
+        + "\nسرور فعال: " + srvLabelActive77(activeId77)
         + "\nکلید API: " + (hasKey ? "ذخیره شده ✅" : "ثبت نشده")
         + (res.error_message ? "\n❌ " + res.error_message : "");
       var acc = res.accounts || {};
       accounts.textContent =
-        acctLine("🖥 اکانت فعلی ریلوی", acc.current,
-          res.active_target !== "new")
-        + "\n" + acctLine("🆕 اکانت جدید ریلوی", acc["new"],
-          res.active_target === "new");
+        acctLine("🖥 اکانت ریلویِ " + srvLabel77("old"),
+          acc.old || acc.current, activeId77 === "old")
+        + "\n" + acctLine("🆕 اکانت ریلویِ " + srvLabel77("new"),
+          acc["new"], activeId77 === "new");
       var steps = res.steps || [], lines = [];
       for (var i = 0; i < steps.length; i++) {
         var st = steps[i];
@@ -3642,24 +3669,58 @@
       }
       stepsEl.textContent = lines.length
         ? "مراحل انتقال:\n" + lines.join("\n") : "";
-      // Edit 70 identity banner + header badge stay in sync.
-      var ident70 = res.identity
-        || (res.split && res.split.identity) || null;
       if (ident70) {
-        identityEl.textContent = "🖥 " + (ident70.this_label_fa || "—")
-          + (ident70.has_peer ? " • فعال: "
-              + (ident70.active_label_fa || "—") : "")
-          + "\n🖥 این صفحه از روی: "
-          + (ident70.this_label_fa || "—")
+        identityEl.textContent = "🖥 این صفحه از روی: "
+          + srvLabelActive77(ident70.this_server)
+          + (ident70.has_peer
+            ? "\nسرور فعال (وبهوک/مینی‌اپ/اتکر): "
+              + srvLabelActive77(activeId77)
+              + "\nسرور مقابل: "
+              + srvLabelActive77(ident70.peer_server)
+              + (ident70.peer_domain
+                ? " (" + ident70.peer_domain + ")" : "")
+            : "\nسرور دومی وجود نداره.")
           + (ident70.this_domain ? "\n🌐 " + ident70.this_domain : "")
           + (ident70.region ? "\n📍 ریجن: " + ident70.region : "")
-          + "\n" + (ident70.runs_fa || "")
-          + (ident70.has_peer
-            ? "\nسرور مقابل: " + (ident70.peer_label_fa || "")
-              + (ident70.peer_domain ? " (" + ident70.peer_domain + ")" : "")
-            : "\nسرور دومی وجود نداره.");
+          + "\n" + (ident70.runs_fa || "");
       }
       var split70 = res.split || null;
+      // Edit 77: peer old (sync_v < 77) / heartbeat stale
+      // (>5 min) warning with the exact fix. Server computes
+      // it (split.peer_health); the client fallback covers a
+      // cached older payload shape.
+      var peerWarn77 = split70 && split70.peer_health
+        ? split70.peer_health.warning_fa : null;
+      if (!peerWarn77 && split70 && ident70 && ident70.has_peer) {
+        var phb = (split70.heartbeats || {})[ident70.peer_server];
+        var page = phb ? (phb.age_sec || 0) : null;
+        var psync = phb && phb.sync_v !== null
+          && phb.sync_v !== undefined ? phb.sync_v : null;
+        if ((psync !== null && psync < 77)
+            || page === null || page > 300) {
+          peerWarn77 = "⚠️ " + srvLabel77(ident70.peer_server)
+            + " (سرور مقابل) به‌روز/زنده نیست"
+            + (psync !== null && psync < 77
+              ? ": نسخه‌ی همگام‌سازیش قدیمیه (sync_v=" + psync
+                + "، باید 77 باشه)" : "")
+            + (page === null
+              ? ": تا حالا هیچ ضربانی ازش ثبت نشده"
+              : page > 300
+                ? ": آخرین ضربانش " + Math.round(page / 60)
+                  + " دقیقه پیش بوده (بیشتر از ۵ دقیقه)" : "")
+            + ".\nدرستش کن: توی داشبورد Railway سرویسِ "
+            + srvLabel77(ident70.peer_server)
+            + " رو باز کن ← Settings ← Source: مطمئن شو Auto Deploy"
+            + " روشنه و سرویس به آخرین کامیت گیت‌هاب وصله؛ بعد برو"
+            + " Deployments ← آخرین دیپلوی ← Redeploy رو بزن تا سرویس "
+            + srvLabel77(ident70.peer_server)
+            + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
+            + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
+            + " رو بزن؛ ضربان و sync_v=77 باید برگرده.";
+        }
+      }
+      peerWarnEl.textContent = peerWarn77 || "";
+      peerWarnEl.style.display = peerWarn77 ? "" : "none";
       if (split70) {
         splitMode = split70.mode === "split" ? "split" : "off";
         splitRatio = (split70.ratio_new === null
@@ -3668,54 +3729,85 @@
         splitRange.value = String(splitRatio);
         paintSplitControls();
         var hb70 = split70.heartbeats || {};
-        function hbLine(sid, label){
+        function hbLine(sid){
+          var label = (sid === "new" ? "🆕 " : "🖥 ")
+            + srvLabelActive77(sid);
           var hb = hb70[sid];
           if (!hb) return label + ": ضربانی ثبت نشده";
           return label + ": " + (hb.online ? "آنلاین ✅" : "آفلاین/بی‌ضربان ⚠️")
             + " (آخرین ضربان " + (hb.age_sec || 0) + " ثانیه پیش)"
+            + (hb.sync_v !== null && hb.sync_v !== undefined
+              ? " — sync_v=" + hb.sync_v : "")
             + (hb.failover ? " — در حالت فیل‌اوور 🚨" : "")
             + (hb.running_uids
-              ? " — " + hb.running_uids.length + " اکانت در حال اجرا" : "");
+              ? " — " + hb.running_uids.length + " اکانت در حال اجرا" : "")
+            + (hb.connected_uids
+              ? "، " + hb.connected_uids.length + " متصل" : "");
         }
+        // Edit 77: counts are EFFECTIVE (where accounts really
+        // are); the configured partition is labelled desired.
+        var effC = split70.counts || {};
+        var desC = split70.desired_counts || effC;
         splitStatus.textContent = "⚖️ تقسیم بار: "
           + (split70.mode === "split"
-            ? "روشن — " + split70.ratio_new
-              + "٪ روی سرور جدید (" + ((split70.counts || {}).new || 0)
-              + " اکانت)، " + ((split70.counts || {}).old || 0)
-              + " اکانت روی سرور اصلی"
-            : "خاموش — همه‌ی سلف‌ها روی سرور فعال")
-          + "\n" + hbLine("old", "🖥 سرور اصلی")
-          + "\n" + hbLine("new", "🆕 سرور جدید")
+            ? "روشن — مقصد تنظیم‌شده: " + split70.ratio_new
+              + "٪ روی " + srvLabel77("new") + " ("
+              + (desC.new || 0) + " اکانت)، " + (desC.old || 0)
+              + " اکانت روی " + srvLabel77("old")
+            : "خاموش — مقصد همه‌ی سلف‌ها " + srvLabelActive77(activeId77)
+              + "ه (سلف خودت روی " + srvLabel77("old") + ")")
+          + "\nالان واقعاً: " + (effC.old || 0) + " اکانت روی "
+          + srvLabel77("old") + "، " + (effC.new || 0)
+          + " اکانت روی " + srvLabel77("new")
+          + (effC.both ? "، " + effC.both + " اکانت روی هر دو ⚠️" : "")
+          + (effC.unknown ? "، " + effC.unknown + " نامشخص" : "")
+          + (split70.pending_count
+            ? " — " + split70.pending_count
+              + " اکانت هنوز به مقصدش نرسیده ⏳" : "")
+          + "\n" + hbLine("old")
+          + "\n" + hbLine("new")
           + ((split70.warnings_fa || []).length
             ? "\n\n⚠️ " + split70.warnings_fa.join("\n⚠️ ") : "")
           + (split70.region_note_fa
             ? "\n\n🐌 " + split70.region_note_fa : "");
         var rows70 = (split70.assignment || []).map(function(a){
-          return (a.server_id === "new" ? "🆕 " : "🖥 ")
+          var effId = a.effective_server_id !== undefined
+            ? a.effective_server_id : a.server_id;
+          var desId = a.desired_server_id || effId;
+          return (effId === "new" ? "🆕 " : "🖥 ")
             + (a.name || ("ID: " + a.user_id))
-            + " ← " + (a.server_label_fa || a.server_id)
-            + (a.pinned_owner ? " (سلف خودت — روی سرور فعال)" : "")
-            + (a.stranded ? " ⚠️ سشن روی مقصد نیست؛ روی فعال مونده" : "");
+            + "\n   الان واقعاً روی: "
+            + (a.both ? "هر دو سرور ⚠️"
+              : srvLabelActive77(effId))
+            + (a.effective_status_fa
+              ? " (" + a.effective_status_fa + ")" : "")
+            + "\n   مقصد تنظیم‌شده: " + srvLabelActive77(desId)
+            + (a.pending ? " ⏳ هنوز نرسیده" : " ✅")
+            + (a.pinned_owner
+              ? " (سلف خودت — خونه‌اش " + srvLabel77("old") + "ه)" : "")
+            + (a.stranded ? " ⚠️ سشن روی مقصد نیست" : "");
         });
         splitList.textContent = rows70.length
-          ? "واگذاری اکانت‌ها:\n"
+          ? "واگذاری اکانت‌ها (الان واقعاً کجان، مقصدشون کجاست):\n"
             + (split70.mode === "split" ? ""
-              : "(تقسیم خاموشه — همه روی سرور فعالن، نسبت "
-                + split70.ratio_new + "٪ فقط وقتی روشنش کنی اعمال می‌شه)\n")
+              : "(تقسیم خاموشه — نسبت " + split70.ratio_new
+                + "٪ فقط وقتی روشنش کنی اعمال می‌شه)\n")
             + rows70.join("\n") : "";
       }
       switchRow.textContent = "🔀 سوییچ بین دو سرور — فعال: "
-        + (res.active_target === "new" ? "سرور جدید ✅" : "سرور فعلی ✅")
-        + (res.new_domain ? "\nسرور جدید: " + res.new_domain : "\nسرور جدید هنوز ساخته نشده")
-        + (res.old_domain ? "\nسرور فعلی: " + res.old_domain : "");
+        + srvLabelActive77(activeId77)
+        + "\n" + srvLabel77("old") + ": "
+        + (res.old_domain || "—")
+        + "\n" + srvLabel77("new") + ": "
+        + (res.new_domain || "هنوز ساخته نشده");
       startBtn.style.display = res.can_start ? "" : "none";
       // Edit 63: switch/rollback stay visible whenever the
       // other server exists, failure or not.
       switchBtn.style.display = (res.can_switch
-        || (res.new_domain && res.active_target !== "new")) ? "" : "none";
+        || (res.new_domain && activeId77 !== "new")) ? "" : "none";
       retryBtn.style.display = res.can_retry ? "" : "none";
       rollbackBtn.style.display = (res.can_rollback
-        || res.active_target === "new") ? "" : "none";
+        || activeId77 === "new") ? "" : "none";
       resetBtn.style.display = res.can_reset ? "" : "none";
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       if (res.status === "in_progress") {
@@ -3754,7 +3846,7 @@
         for (var i = 0; i < w.length; i++)
           text += "\n• " + (w[i].message || w[i].id);
       }
-      text += "\n\nاگه انتقال شکست بخوره روی همین سرور فعلی می‌مونیم.";
+      text += "\n\nاگه انتقال شکست بخوره روی سرور اصلی (قبلی) (فعال ✅) می‌مونیم.";
       if (window.confirm(text)) cb();
     }
     keySave.addEventListener("click", function(){
@@ -3783,8 +3875,8 @@
     });
     retryBtn.id = "railwayRetryBtn";
     box.appendChild(retryBtn);
-    var rollbackBtn = submitBtn("↩️ برگشت به سرور فعلی", function(btn){
-      if (window.confirm("برگردیم روی سرور فعلی؟"))
+    var rollbackBtn = submitBtn("↩️ برگشت به سرور اصلی (قبلی)", function(btn){
+      if (window.confirm("برگردیم روی سرور اصلی (قبلی) و اون فعال بشه؟"))
         railwayCall("railway_rollback", {}, btn);
     });
     rollbackBtn.id = "railwayRollbackBtn";
@@ -3880,7 +3972,7 @@
       linkBox.id = "railwayLinkBox";
       var linkNote = document.createElement("div");
       linkNote.className = "list-empty";
-      linkNote.textContent = "سرور فعلی، انتقال بین دو سرور و تقسیم بار سلف‌ها توی صفحه‌ی خودش هست.";
+      linkNote.textContent = "سرور اصلی (قبلی)/سرور جدید، کدوم فعاله، انتقال و تقسیم بار سلف‌ها توی صفحه‌ی خودش هست.";
       linkBox.appendChild(linkNote);
       var linkBtn = submitBtn("باز کردن تنظیمات ریلوی", function(){
         var sec = SECTIONS.filter(function(x){ return x.id === "railway"; })[0];
