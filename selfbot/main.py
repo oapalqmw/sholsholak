@@ -1293,11 +1293,258 @@ def known_session_uids(uids):
     return known
 
 
-def _sync_signature(bot_token, ts):
+def _sync_signature(bot_token, ts, body=b""):
+    """Edit 73 v2: HMAC over ts + sha256(body) so the payload
+    (encrypted bundles) is authenticated too. Empty body keeps
+    the legacy v1 signature for transition."""
     key = hashlib.sha256(
         ("teror-server-sync-key:" + str(bot_token)).encode()).digest()
-    return hmac.new(key, ("teror-server-sync:%d" % int(ts)).encode(),
-                    hashlib.sha256).hexdigest()
+    msg = "teror-server-sync:%d" % int(ts)
+    if body:
+        msg += ":" + hashlib.sha256(body).hexdigest()
+    return hmac.new(key, msg.encode(), hashlib.sha256).hexdigest()
+
+
+# ---- Edit 73: real replication between the two servers ----
+# Why peer accounts never worked (Ali: «سرور جدید عملا هیچکارس»):
+# sessions/helper tokens/per-account DBs lived only on ONE volume,
+# assignment alone cannot move them, server_sync only flowed
+# peer->active, and its HTTPError was logged without the status
+# code (peer running older code answers 401/404 on the heavy
+# miniapp/api.php route). Now BOTH supervisors POST every tick to
+# the peer's lightweight /server_sync.php (legacy api.php fallback)
+# carrying encrypted account bundles; each side applies the other's
+# bundles (last-writer-wins per account by changed_at+fingerprint),
+# so an account assigned to either server actually has its session,
+# helper token and state there. Split stays explicit opt-in.
+# Crypto (stdlib-only, mirrored in railway_migrate.php):
+# encrypt-then-MAC HMAC-CTR, keys derived from the bot token both
+# instances hold; values are never logged.
+SYNC_MAIN_TABLES = ("selfbot_accounts", "self_helper")
+SYNC_USER_TABLES = ("self_accounts", "self_login", "self_helper",
+                    "selfbot_state", "helper_panel_state",
+                    "selfbot_enemies", "selfbot_managers",
+                    "global_feature_switches")
+_SYNC_STATE_SKIP = ("split_", "server_", "webhook_", "sync_",
+                    "lease", "heartbeat", "panel_result_",
+                    "railway_server_info")
+
+
+def _sync_encrypt(bot_token, plaintext):
+    enc_key = hashlib.sha256(
+        ("teror-sync-enc:" + str(bot_token)).encode()).digest()
+    mac_key = hashlib.sha256(
+        ("teror-sync-mac:" + str(bot_token)).encode()).digest()
+    nonce = secrets.token_bytes(16)
+    pt = plaintext if isinstance(plaintext, bytes) \
+        else str(plaintext).encode()
+    ct = bytearray()
+    for i in range(0, len(pt), 32):
+        block = hmac.new(enc_key, nonce + (i // 32).to_bytes(4, "big"),
+                         hashlib.sha256).digest()
+        ct.extend(a ^ b for a, b in zip(pt[i:i + 32], block))
+    tag = hmac.new(mac_key, b"teror-sync-v2" + nonce + bytes(ct),
+                   hashlib.sha256).digest()
+    b64 = lambda b: base64.b64encode(b).decode()
+    return {"v": 2, "nonce": b64(nonce), "tag": b64(tag),
+            "ct": b64(bytes(ct))}
+
+
+def _sync_decrypt(bot_token, env):
+    if not isinstance(env, dict) or env.get("v") != 2:
+        raise ValueError("bad sync envelope")
+    enc_key = hashlib.sha256(
+        ("teror-sync-enc:" + str(bot_token)).encode()).digest()
+    mac_key = hashlib.sha256(
+        ("teror-sync-mac:" + str(bot_token)).encode()).digest()
+    nonce = base64.b64decode(env["nonce"])
+    ct = base64.b64decode(env["ct"])
+    tag = base64.b64decode(env["tag"])
+    want = hmac.new(mac_key, b"teror-sync-v2" + nonce + ct,
+                    hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, want):
+        raise ValueError("sync envelope tag mismatch")
+    pt = bytearray()
+    for i in range(0, len(ct), 32):
+        block = hmac.new(enc_key, nonce + (i // 32).to_bytes(4, "big"),
+                         hashlib.sha256).digest()
+        pt.extend(a ^ b for a, b in zip(ct[i:i + 32], block))
+    return bytes(pt)
+
+
+def _sync_table_rows(conn, table, uid=None):
+    try:
+        cols = [r[1] for r in conn.execute(
+            "PRAGMA table_info(%s)" % table)]
+        if not cols:
+            return None
+        sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' "
+            "AND name=?", (table,)).fetchone()
+        where, args = "", []
+        if uid is not None and "user_id" in cols:
+            where, args = " WHERE user_id=?", [int(uid)]
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM %s%s LIMIT 2000" % (table, where), args)]
+        if table == "selfbot_state":
+            rows = [r for r in rows if not str(
+                r.get("key") or "").startswith(_SYNC_STATE_SKIP)]
+        return {"sql": sql_row[0] if sql_row else "",
+                "rows": rows}
+    except Exception:
+        return None
+
+
+def sync_export_bundle(uid, main_path=None, user_path=None):
+    uid = int(uid)
+    main_path = main_path or MAIN_DB_PATH
+    user_path = user_path or (
+        main_path if uid == OWNER_ID else user_db_path(uid))
+    bundle = {"uid": uid, "exported_at": int(time.time()),
+              "main": {}, "user": {}}
+    try:
+        with db(main_path) as c:
+            for t in SYNC_MAIN_TABLES:
+                got = _sync_table_rows(c, t, uid)
+                if got:
+                    bundle["main"][t] = got
+    except Exception:
+        pass
+    if os.path.exists(user_path):
+        try:
+            with db(user_path) as c:
+                for t in SYNC_USER_TABLES:
+                    got = _sync_table_rows(
+                        c, t, uid if t != "self_login" else None)
+                    if got:
+                        bundle["user"][t] = got
+        except Exception:
+            pass
+    # Fingerprint spec shared with PHP (rm_bundle_fingerprint):
+    # canonical JSON of {main:{table:rows},user:{table:rows}},
+    # rows sorted by canonical string, sql excluded.
+    def _canon(section):
+        return {t: sorted(
+            (spec.get("rows") or []),
+            key=lambda r: json.dumps(r, sort_keys=True,
+                                     ensure_ascii=False,
+                                     default=str))
+            for t, spec in sorted(section.items())}
+    raw = json.dumps(
+        {"main": _canon(bundle["main"]),
+         "user": _canon(bundle["user"])},
+        sort_keys=True, ensure_ascii=False,
+        separators=(",", ":"), default=str).encode()
+    bundle["fingerprint"] = hashlib.sha256(raw).hexdigest()
+    # changed_at only moves when content actually changes, so the
+    # 30s tick does not ping-pong stale copies over fresh ones.
+    meta = {}
+    try:
+        meta = json.loads(_main_state_get(
+            "sync_meta_%d" % uid, "", main_path) or "{}")
+    except Exception:
+        meta = {}
+    if meta.get("fingerprint") == bundle["fingerprint"]:
+        bundle["changed_at"] = int(meta.get("changed_at") or 0)
+    else:
+        bundle["changed_at"] = int(time.time())
+        try:
+            with db(main_path) as c:
+                c.execute("CREATE TABLE IF NOT EXISTS selfbot_state"
+                          "(key TEXT PRIMARY KEY, value TEXT)")
+                c.execute(
+                    "INSERT INTO selfbot_state (key,value) VALUES "
+                    "(?,?) ON CONFLICT(key) DO UPDATE SET "
+                    "value=excluded.value",
+                    ("sync_meta_%d" % uid, json.dumps({
+                        "fingerprint": bundle["fingerprint"],
+                        "changed_at": bundle["changed_at"]})))
+        except Exception:
+            pass
+    return bundle
+
+
+def _sync_apply_tables(conn, tables, allow):
+    applied = 0
+    for table, spec in (tables or {}).items():
+        if table not in allow or not isinstance(spec, dict):
+            continue
+        ddl = str(spec.get("sql") or "")
+        if ddl.upper().startswith("CREATE TABLE"):
+            try:
+                conn.execute(ddl.replace(
+                    "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+                    if "IF NOT EXISTS" not in ddl.upper() else ddl)
+            except Exception:
+                pass
+        cols = [r[1] for r in conn.execute(
+            "PRAGMA table_info(%s)" % table)]
+        if not cols:
+            continue
+        for row in spec.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            use = [c for c in cols if c in row]
+            if not use:
+                continue
+            if table == "selfbot_state" and str(
+                    row.get("key") or "").startswith(
+                        _SYNC_STATE_SKIP):
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO %s (%s) VALUES (%s)"
+                % (table, ",".join(use),
+                   ",".join("?" * len(use))),
+                [row.get(c) for c in use])
+            applied += 1
+    return applied
+
+
+def sync_apply_bundle(bundle, main_path=None, user_path=None):
+    """Apply a peer bundle; returns rows applied (0 = skipped as
+    stale/identical). Never logs values."""
+    if not isinstance(bundle, dict):
+        return 0
+    uid = int(bundle.get("uid") or 0)
+    if not uid:
+        return 0
+    main_path = main_path or MAIN_DB_PATH
+    user_path = user_path or (
+        main_path if uid == OWNER_ID else user_db_path(uid))
+    meta = {}
+    try:
+        meta = json.loads(_main_state_get(
+            "sync_meta_%d" % uid, "", main_path) or "{}")
+    except Exception:
+        meta = {}
+    if meta.get("fingerprint") == bundle.get("fingerprint"):
+        return 0
+    local_changed = int(meta.get("changed_at") or 0)
+    remote_changed = int(bundle.get("changed_at") or 0)
+    # Local copy with a session and newer content wins; a local
+    # copy WITHOUT the account always accepts (fresh peer).
+    if local_changed and remote_changed <= local_changed:
+        return 0
+    applied = 0
+    with db(main_path) as c:
+        applied += _sync_apply_tables(
+            c, bundle.get("main"), SYNC_MAIN_TABLES)
+        c.execute("CREATE TABLE IF NOT EXISTS selfbot_state"
+                  "(key TEXT PRIMARY KEY, value TEXT)")
+        c.execute(
+            "INSERT INTO selfbot_state (key,value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("sync_meta_%d" % uid, json.dumps({
+                "fingerprint": bundle.get("fingerprint") or "",
+                "changed_at": remote_changed})))
+    if user_path != main_path or True:
+        with db(user_path) as c:
+            applied += _sync_apply_tables(
+                c, bundle.get("user"), SYNC_USER_TABLES)
+    if applied:
+        log("server_sync: applied bundle uid=%d rows=%d"
+            % (uid, applied))
+    return applied
 
 
 def _peer_health_ok(domain, timeout=5):
@@ -1383,6 +1630,81 @@ def _resolve_webhook_active(identity):
     return resolved
 
 
+def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
+                        known, state):
+    """Edit 73: POST heartbeat + encrypted bundles to the PEER's
+    /server_sync.php (both directions — the active side used to
+    never call out, so accounts created on the old volume never
+    reached the new one). Falls back to legacy /miniapp/api.php
+    on 404 (peer still on old code). Returns response dict/None;
+    logs the real HTTP status (the old bare 'HTTPError' hid
+    401-vs-404 for a day)."""
+    token = os.environ.get("BOT_TOKEN", "") or ""
+    peer_domain = identity.get("peer_domain") or ""
+    if not token or not peer_domain:
+        return None
+    bundles = []
+    for uid in live_uids:
+        try:
+            bundles.append(sync_export_bundle(int(uid)))
+        except Exception as e:
+            log("server_sync: bundle export failed uid=%s: %s"
+                % (uid, e.__class__.__name__))
+    payload = {
+        "action": "server_sync", "v": 2, "ts": int(time.time()),
+        "server_id": identity["this_server"],
+        "domain": identity["this_domain"],
+        "region": identity["region"],
+        "running_uids": [int(u) for u in running_uids],
+        "known_uids": known,
+        "failover": bool(state.get("failover")),
+        "epoch_seen": cfg["epoch"],
+        "bundles_enc": _sync_encrypt(
+            token, json.dumps(bundles, ensure_ascii=False)),
+    }
+    # sig covers ts + sha256(bundles ct) — canonical across
+    # Python/PHP JSON encoders (see server_sync.php).
+    payload["sig"] = _sync_signature(
+        token, payload["ts"],
+        str(payload["bundles_enc"].get("ct") or "").encode())
+    body = json.dumps(payload).encode()
+    for path in ("/server_sync.php", "/miniapp/api.php"):
+        try:
+            req = urllib.request.Request(
+                "https://" + peer_domain + path, data=body,
+                headers={"Content-Type": "application/json",
+                         "User-Agent": "teror-server-sync"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode(
+                    "utf-8", "replace"))
+            if isinstance(data, dict) and data.get("ok"):
+                # Apply peer bundles (sessions/helpers/state).
+                enc = data.get("bundles_enc")
+                if enc:
+                    try:
+                        remote = json.loads(_sync_decrypt(
+                            token, enc).decode("utf-8", "replace"))
+                        for b in remote or []:
+                            sync_apply_bundle(b)
+                    except Exception as e:
+                        log("server_sync: bundle apply failed:",
+                            e.__class__.__name__)
+                return data
+            log("server_sync: peer %s answered not-ok (%s)"
+                % (path, (data or {}).get("error")))
+            return None
+        except urllib.error.HTTPError as e:
+            log("server_sync failed: HTTP %s on %s%s"
+                % (e.code, peer_domain, path))
+            if e.code == 404 and path == "/server_sync.php":
+                continue  # peer on old code: legacy route
+            return None
+        except Exception as e:
+            log("server_sync failed:", e.__class__.__name__)
+            return None
+    return None
+
+
 def refresh_split(running_uids, live_uids, state):
     """One supervisor split tick (blocking; call via to_thread).
 
@@ -1435,7 +1757,7 @@ def refresh_split(running_uids, live_uids, state):
             peer_ok = False
         assignment, _stranded = compute_assignment(
             live_uids, cfg["mode"], cfg["ratio_new"],
-            identity["active_server"], known_on=known_on or None)
+            identity["active_server"], known_on=None)  # Edit73 bundles replicate sessions
         assignment_cache_save(assignment, cfg["epoch"])
         _main_state_set("server_hb_" + identity["this_server"],
                         json.dumps({
@@ -1450,86 +1772,31 @@ def refresh_split(running_uids, live_uids, state):
                         }, ensure_ascii=False))
     else:
         peer_ok = False
-        token = os.environ.get("BOT_TOKEN", "") or ""
-        active_domain = (identity["new_domain"]
-                         if identity["active_server"] == "new"
-                         else identity["old_domain"])
-        if token and active_domain:
-            ts = int(now)
-            body = json.dumps({
-                "action": "server_sync", "ts": ts,
-                "sig": _sync_signature(token, ts),
-                "server_id": identity["this_server"],
-                "domain": identity["this_domain"],
-                "region": identity["region"],
-                "running_uids": [int(u) for u in running_uids],
-                "known_uids": known,
-                "failover": bool(state.get("failover")),
-                "epoch_seen": cfg["epoch"],
-            }).encode()
-            try:
-                req = urllib.request.Request(
-                    "https://" + active_domain + "/miniapp/api.php",
-                    data=body,
-                    headers={"Content-Type": "application/json",
-                             "User-Agent": "teror-server-sync"})
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = json.loads(resp.read().decode(
-                        "utf-8", "replace"))
-                if data.get("ok"):
-                    peer_ok = True
-                    cfg = {"mode": data.get("mode") or "off",
-                           "ratio_new": int(data.get("ratio_new") or 50),
-                           "epoch": int(data.get("epoch") or 0)}
-                    _main_state_set("split_mode", cfg["mode"])
-                    _main_state_set(
-                        "split_explicit",
-                        "1" if data.get("explicit") else "0")
-                    _main_state_set("split_ratio_new",
-                                    str(cfg["ratio_new"]))
-                    _main_state_set("split_epoch", str(cfg["epoch"]))
-                    assignment = {
-                        int(u): sid for u, sid in
-                        (data.get("assignment") or {}).items()}
-                    assignment_cache_save(assignment, cfg["epoch"])
-                    # The active server's view of the pair (incl.
-                    # our own heartbeat echo) for مشخصات.
-                    for sid, hb in (data.get("heartbeats")
-                                    or {}).items():
-                        if isinstance(hb, dict):
-                            _main_state_set("server_hb_" + sid,
-                                            json.dumps(
-                                                hb, ensure_ascii=False))
-                    # Keep the local migration-state copy's active
-                    # flag honest if the webhook moved while we
-                    # were the peer.
-                    remote = data.get("identity") or {}
-                    if remote.get("active_server") in ("old", "new"):
-                        st = migration_state()
-                        if st.get("active") != remote["active_server"]:
-                            st["active"] = remote["active_server"]
-                            try:
-                                with db(MAIN_DB_PATH) as c:
-                                    c.execute(
-                                        "CREATE TABLE IF NOT EXISTS "
-                                        "railway_migration (id INTEGER "
-                                        "PRIMARY KEY CHECK (id = 1), "
-                                        "state_json TEXT NOT NULL, "
-                                        "updated_at INTEGER NOT NULL)")
-                                    c.execute(
-                                        "INSERT INTO railway_migration "
-                                        "(id, state_json, updated_at) "
-                                        "VALUES (1, ?, ?) ON CONFLICT(id) "
-                                        "DO UPDATE SET state_json = "
-                                        "excluded.state_json, "
-                                        "updated_at = excluded.updated_at",
-                                        (json.dumps(st, ensure_ascii=False),
-                                         int(now)))
-                            except Exception as e:
-                                log("migration state sync failed:", e)
-            except Exception as e:
-                log("server_sync failed (keeping last assignment):",
-                    e.__class__.__name__)
+    # Edit 73: BOTH sides exchange bundles/heartbeat with the
+    # peer every tick (active side included). Peer adopts the
+    # active side's split config/assignment from the response;
+    # active side keeps its own config authoritative.
+    data73 = _peer_sync_exchange(identity, running_uids,
+                                 live_uids, cfg, known, state)
+    if data73:
+        peer_ok = True
+        for sid, hb in (data73.get("heartbeats") or {}).items():
+            if isinstance(hb, dict):
+                _main_state_set("server_hb_" + sid,
+                                json.dumps(hb, ensure_ascii=False))
+        if not identity["is_active_server"]:
+            cfg = {"mode": data73.get("mode") or "off",
+                   "ratio_new": int(data73.get("ratio_new") or 50),
+                   "epoch": int(data73.get("epoch") or 0)}
+            _main_state_set("split_mode", cfg["mode"])
+            _main_state_set("split_explicit",
+                            "1" if data73.get("explicit") else "0")
+            _main_state_set("split_ratio_new", str(cfg["ratio_new"]))
+            _main_state_set("split_epoch", str(cfg["epoch"]))
+            assignment = {int(u): sid for u, sid in
+                          (data73.get("assignment") or {}).items()}
+            if assignment:
+                assignment_cache_save(assignment, cfg["epoch"])
     if peer_ok:
         state["last_peer_ok"] = now
         if state.get("failover"):
@@ -7094,6 +7361,35 @@ class _AutoclickerTransport:
 
     def feed(self, sender_username, msg):
         self._queue(sender_username).put_nowait(msg)
+
+    # Edit 73 join pacing ledger: rolling-24h join cap +
+    # FloodWait cooldown persist per account in selfbot_state.
+    def _ledger_path(self):
+        uid = getattr(self.bot, "owner_id", OWNER_ID)
+        return MAIN_DB_PATH if uid == OWNER_ID \
+            else user_db_path(uid)
+
+    def join_ledger_load(self):
+        try:
+            raw = _main_state_get("join_ledger", "",
+                                  self._ledger_path())
+            data = json.loads(raw or "null")
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def join_ledger_save(self, data):
+        try:
+            with db(self._ledger_path()) as c:
+                c.execute("CREATE TABLE IF NOT EXISTS selfbot_state"
+                          "(key TEXT PRIMARY KEY, value TEXT)")
+                c.execute(
+                    "INSERT INTO selfbot_state (key,value) VALUES "
+                    "('join_ledger',?) ON CONFLICT(key) DO UPDATE "
+                    "SET value=excluded.value",
+                    (json.dumps(data, ensure_ascii=False),))
+        except Exception as e:
+            log("join ledger save failed:", e.__class__.__name__)
 
     async def send_start(self, bot, start_param):
         text = "/start" + ((" " + start_param)
@@ -17865,7 +18161,8 @@ class SelfBot:
                 refresh_split, running70,
                 sorted(active | {OWNER_ID}), self._split_state)
             ident70 = split70["identity"]
-            if ident70["has_peer"] and not split70["failover"]:
+            if ident70["has_peer"] and not split70["failover"] \
+                    and split70.get("mode") == "split":  # Edit73: split OFF = run everything here, never stop peer accounts
                 assignment70 = split70["assignment"] or {}
                 run_here70 = set()
                 for uid70 in active:

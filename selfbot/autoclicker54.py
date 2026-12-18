@@ -211,6 +211,46 @@ Plain text/link delivery with NO nested link still saves
 exactly as Edit 69, and media arriving after something was
 already saved this round (album) is never hijacked.
 
+Edit 73 part A (join pacing / anti-limit + priority re-check)
+--------------------------------------------------------------
+Telegram publishes no join-rate limit; cautious guides put a
+warmed account around 15-30 joins/day and a fresh one at 3-5,
+and retrying before a FloodWait expires makes limits worse.
+Those numbers are heuristics, not official limits, so the
+default is deliberately slow: the gap after a join attempt
+escalates 18s, 25s, 32s, ... (+7s each subsequent join, capped
+at 60s) plus 0-5s jitter, measured from the previous attempt
+(so time spent answering a prompt counts).  Leaves pace too
+(12s, 17s, ... capped at 45s + jitter; bounded cleanup).
+A rolling-24h ledger caps successful joins at 20/day by
+default: at the cap the owner is asked «continue anyway /
+stop» instead of the engine silently joining on.  The ledger
+is in-memory unless the integrator passes
+``join_ledger_load`` / ``join_ledger_save`` callbacks (sync or
+async; same names on the transport also work) persisting the
+JSON-able dict ``{joins: [ts...], cooldown_until,
+cooldown_reason, last_attempt_ts, updated_at}`` — without
+hooks the cap/cooldown only span one engine/run.  FloodWait
+<= 120s on join/leave auto-waits the exact seconds + 2s
+buffer + 0-3s jitter WITHOUT asking and records the cooldown
+in the ledger; FloodWait > 120s and PeerFlood/banned ask
+(wait the full limit / skip) and record the cooldown — there
+is never an immediate-retry choice before a FloodWait ends.
+Backwards compatibility: ``join_delay`` / ``join_delay_many``
+now default to None (= pacing); passing either explicitly
+restores the legacy fixed gaps (3s / 5s defaults for the
+other), and an explicit ``leave_delay`` is likewise a fixed
+leave gap.  ``rng`` is injectable (callable returning [0,1)
+or an object with ``.random()``) so tests are deterministic.
+The checklist shows the pacing + today's join count, and
+snapshot/result carry ``join_pacing`` + ``pacing_log``.
+Priority re-check: a new bot message carrying a followable
+nested uploader link is followed (text or media, caption or
+URL button); with no such new link the message itself is the
+delivery and is saved (text or media) — including a final
+text whose only bot link points back to an already-visited
+bot (that link is not new, so it must not hijack the save).
+
 Messages are duck-typed Telethon messages (``.id``, ``.text``,
 ``.entities``, ``.reply_markup.rows[].buttons[]`` with
 ``.text``/``.url``, ``.media``, ``.grouped_id``, ``.date``) or
@@ -239,7 +279,14 @@ Integration (exact hooks for main.py/helper.py)
     # State keys: keep the engine object on the subscriber
     #   (self._autoclicker54) + its task; result dict from run()
     #   is {status, bot, start_param, saved, joined, left,
-    #   problems, steps}.  No DB state is required by the engine.
+    #   problems, steps, join_pacing, pacing_log}.
+    # Edit 73 wiring (optional but recommended): pass
+    #   join_ledger_load=<fn returning the saved dict/None>,
+    #   join_ledger_save=<fn(dict)> (sync or async, per self
+    #   account) so the 20/day rolling cap + FloodWait
+    #   cooldown survive restarts; without them pacing still
+    #   applies within the run.  Do NOT pass join_delay /
+    #   leave_delay in production — None means safe pacing.
     # Edit 56 wiring: when invoked by replying to a message,
     #   pass that message: engine.run(link, source_msg=target)
     #   so an episode box on it opens the picker instead of
@@ -248,6 +295,8 @@ Integration (exact hooks for main.py/helper.py)
 """
 
 import asyncio
+import math
+import random
 import re
 import time
 
@@ -1383,12 +1432,20 @@ class AutoclickerEngine:
 
     def __init__(self, transport, on_update=None, run_id="",
                  clock=None, response_timeout=30.0, burst_window=10.0,
-                 burst_quiet=3.0, join_delay=3.0, leave_delay=3.0,
+                 burst_quiet=3.0, join_delay=None, leave_delay=None,
                  view_wait=6.0, file_timeout=90.0, media_quiet=5.0,
                  choice_timeout=300.0, poll_interval=0.25,
                  max_problems=20, history_limit=15,
-                 max_depth=3, join_delay_many=5.0,
-                 gate_wait=6.0, gate_retry=15.0):
+                 max_depth=3, join_delay_many=None,
+                 gate_wait=6.0, gate_retry=15.0,
+                 rng=None, join_daily_cap=20,
+                 join_ledger_load=None, join_ledger_save=None,
+                 join_gap_base=18.0, join_gap_step=7.0,
+                 join_gap_max=60.0, join_jitter=5.0,
+                 leave_gap_base=12.0, leave_gap_step=5.0,
+                 leave_gap_max=45.0, leave_jitter=5.0,
+                 flood_auto_wait_max=120.0, flood_buffer=2.0,
+                 flood_jitter=3.0, peer_flood_cooldown=3600.0):
         self.transport = transport
         self.on_update = on_update
         self.run_id = str(run_id or "1")
@@ -1396,8 +1453,57 @@ class AutoclickerEngine:
         self.response_timeout = float(response_timeout)
         self.burst_window = float(burst_window)
         self.burst_quiet = float(burst_quiet)
-        self.join_delay = float(join_delay)
-        self.leave_delay = float(leave_delay)
+        # Edit 73: None = anti-limit pacing (production
+        # default).  An explicit join_delay and/or
+        # join_delay_many restores the legacy fixed gaps
+        # exactly (tests pass join_delay=3); an explicit
+        # leave_delay is a fixed leave gap.  The raw values
+        # stay readable as passed (None in pacing mode).
+        self.join_delay = None if join_delay is None \
+            else float(join_delay)
+        self.leave_delay = None if leave_delay is None \
+            else float(leave_delay)
+        self.join_delay_many = None if join_delay_many is None \
+            else float(join_delay_many)
+        self._join_pacing = join_delay is None \
+            and join_delay_many is None
+        self._join_fixed_gap = 3.0 if join_delay is None \
+            else float(join_delay)
+        self._join_fixed_gap_many = 5.0 \
+            if join_delay_many is None else float(join_delay_many)
+        self._leave_pacing = leave_delay is None
+        self._rng = rng if rng is not None else random.random
+        # Rolling-24h successful-join cap; None/0 disables.
+        self.join_daily_cap = None if not join_daily_cap \
+            or int(join_daily_cap) <= 0 else int(join_daily_cap)
+        self.join_ledger_load = join_ledger_load
+        self.join_ledger_save = join_ledger_save
+        self.join_gap_base = max(0.0, float(join_gap_base))
+        self.join_gap_step = max(0.0, float(join_gap_step))
+        self.join_gap_max = max(0.0, float(join_gap_max))
+        self.join_jitter = max(0.0, float(join_jitter))
+        self.leave_gap_base = max(0.0, float(leave_gap_base))
+        self.leave_gap_step = max(0.0, float(leave_gap_step))
+        self.leave_gap_max = max(0.0, float(leave_gap_max))
+        self.leave_jitter = max(0.0, float(leave_jitter))
+        self.flood_auto_wait_max = max(0.0, float(flood_auto_wait_max))
+        self.flood_buffer = max(0.0, float(flood_buffer))
+        self.flood_jitter = max(0.0, float(flood_jitter))
+        self.peer_flood_cooldown = max(0.0, float(peer_flood_cooldown))
+        # Ledger (see module docstring): successful-join
+        # timestamps in the rolling window, FloodWait/PeerFlood
+        # cooldown deadline, last join-attempt time (pacing is
+        # measured from it, across batches and, with hooks,
+        # across runs).
+        self._ledger = {"joins": [], "cooldown_until": None,
+                        "cooldown_reason": "",
+                        "last_attempt_ts": None}
+        self._ledger_loaded = False
+        self._join_cap_override = False
+        self._cooldown_skip_until = None
+        self._leave_attempts_run = 0
+        self._last_leave_ts = None
+        self.pacing_log = []
         self.view_wait = float(view_wait)
         self.file_timeout = float(file_timeout)
         self.media_quiet = float(media_quiet)
@@ -1406,7 +1512,6 @@ class AutoclickerEngine:
         self.max_problems = int(max_problems)
         self.history_limit = int(history_limit)
         self.max_depth = int(max_depth)
-        self.join_delay_many = float(join_delay_many)
         # Edit 65/69 (Ali): gate button («ری اکشن زدم»/«بازدید
         # کردم»/«دریافت فایل») first click at gate_wait (6s),
         # re-clicks at gate_retry (15s), then 25s, 40s, 60s —
@@ -1544,6 +1649,394 @@ class AutoclickerEngine:
         self._awaiting_delivery = True
         self._log_gate_click(msg, text, True)
 
+    # -- join pacing / ledger (Edit 73) ----------------------------------
+    def _rng_value(self):
+        """Injectable jitter source: callable -> [0,1) or an
+        object with .random().  A broken rng must never break
+        pacing — it just yields no jitter."""
+        try:
+            rng = self._rng
+            value = rng.random() if hasattr(rng, "random") \
+                else rng()
+            value = float(value)
+        except Exception:
+            return 0.0
+        if not math.isfinite(value):
+            return 0.0
+        return min(0.999999, max(0.0, value))
+
+    def _jitter(self, span):
+        span = max(0.0, float(span or 0.0))
+        return self._rng_value() * span if span else 0.0
+
+    def _prune_ledger(self):
+        now = self.clock.now()
+        cutoff = now - 86400.0
+        self._ledger["joins"] = sorted(
+            ts for ts in self._ledger["joins"] if ts > cutoff)
+        cooldown = self._ledger.get("cooldown_until")
+        if cooldown is not None and cooldown <= now:
+            self._ledger["cooldown_until"] = None
+            self._ledger["cooldown_reason"] = ""
+
+    def _joins_today(self):
+        """Successful joins in the rolling last 24h."""
+        self._prune_ledger()
+        return len(self._ledger["joins"])
+
+    def _ledger_dict(self):
+        self._prune_ledger()
+        return {
+            "joins": list(self._ledger["joins"]),
+            "cooldown_until": self._ledger["cooldown_until"],
+            "cooldown_reason": self._ledger["cooldown_reason"],
+            "last_attempt_ts": self._ledger["last_attempt_ts"],
+            "updated_at": self.clock.now(),
+        }
+
+    async def _ensure_ledger(self):
+        """Load the persistent ledger once (constructor hook,
+        else same-named transport hook; sync or async).  A
+        failing/absent hook leaves the in-memory ledger — the
+        run must never die because bookkeeping did."""
+        if self._ledger_loaded:
+            return
+        self._ledger_loaded = True
+        loader = self.join_ledger_load or getattr(
+            self.transport, "join_ledger_load", None)
+        if loader is None:
+            return
+        try:
+            data = loader()
+            if asyncio.iscoroutine(data):
+                data = await data
+        except Exception:
+            return
+        joins = []
+        cooldown = None
+        reason = ""
+        last_attempt = None
+        if isinstance(data, dict):
+            raw_joins = data.get("joins") or []
+            cooldown = data.get("cooldown_until")
+            reason = str(data.get("cooldown_reason") or "")
+            last_attempt = data.get("last_attempt_ts")
+        elif isinstance(data, (list, tuple)):
+            raw_joins = data
+        else:
+            raw_joins = []
+        for entry in raw_joins or []:
+            ts = entry.get("ts") if isinstance(entry, dict) \
+                else entry
+            try:
+                joins.append(float(ts))
+            except (TypeError, ValueError):
+                continue
+        # Merge, never lose joins already made this run.
+        self._ledger["joins"] = sorted(
+            set(self._ledger["joins"]) | set(joins))
+        for key, value in (("cooldown_until", cooldown),
+                           ("last_attempt_ts", last_attempt)):
+            try:
+                value = float(value) if value else None
+            except (TypeError, ValueError):
+                value = None
+            current = self._ledger.get(key)
+            if value and (not current or value > current):
+                self._ledger[key] = value
+                if key == "cooldown_until" and reason:
+                    self._ledger["cooldown_reason"] = reason
+        self._prune_ledger()
+
+    async def _save_ledger(self):
+        saver = self.join_ledger_save or getattr(
+            self.transport, "join_ledger_save", None)
+        if saver is None:
+            return
+        try:
+            result = saver(self._ledger_dict())
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            pass
+
+    def _join_pacing_info(self):
+        self._prune_ledger()
+        return {
+            "mode": "pacing" if self._join_pacing else "fixed",
+            "today": len(self._ledger["joins"]),
+            "cap": self.join_daily_cap,
+            "cooldown_until": self._ledger["cooldown_until"],
+            "cooldown_reason": self._ledger["cooldown_reason"]
+            if self._ledger["cooldown_until"] else "",
+            "base_gap": self.join_gap_base,
+            "step_gap": self.join_gap_step,
+            "max_gap": self.join_gap_max,
+            "fixed_gap": None if self._join_pacing
+            else self._join_fixed_gap,
+            "leave_mode": "pacing" if self._leave_pacing
+            else "fixed",
+        }
+
+    def _pacing_note(self):
+        info = self._join_pacing_info()
+        cap = "/%d" % info["cap"] if info["cap"] else ""
+        if info["mode"] == "pacing":
+            return ("جوین امن: امروز %d%s جوین — فاصله‌ی "
+                    "جوین‌ها %d تا %d ثانیه"
+                    % (info["today"], cap,
+                       int(info["base_gap"]),
+                       int(info["max_gap"])))
+        return ("جوین امروز: %d%s — فاصله‌ی ثابت %g ثانیه"
+                % (info["today"], cap, info["fixed_gap"]))
+
+    async def _note_join_attempt(self, success=False):
+        now = self.clock.now()
+        self._ledger["last_attempt_ts"] = now
+        if success:
+            self._ledger["joins"].append(now)
+        self._prune_ledger()
+        await self._save_ledger()
+
+    def _note_leave_attempt(self):
+        self._last_leave_ts = self.clock.now()
+        self._leave_attempts_run += 1
+
+    async def _record_cooldown(self, until, reason):
+        current = self._ledger.get("cooldown_until")
+        if not current or until > current:
+            self._ledger["cooldown_until"] = float(until)
+            self._ledger["cooldown_reason"] = str(reason or "")
+        self.pacing_log.append({
+            "ts": self.clock.now(), "kind": "cooldown",
+            "reason": str(reason or ""), "until": float(until),
+            "seconds": max(0.0, float(until) - self.clock.now()),
+        })
+        await self._save_ledger()
+
+    async def _check_join_cap(self, channel):
+        """Rolling-24h cap: at the cap, ask the owner —
+        continue anyway (once per run) or stop.  Stop ends
+        the run stopped/clean via _LeaveRequested, exactly
+        like the «لفت دادن» recovery choice."""
+        await self._ensure_ledger()
+        cap = self.join_daily_cap
+        if not cap or self._join_cap_override:
+            return
+        today = self._joins_today()
+        if today < cap:
+            return
+        self.pacing_log.append({
+            "ts": self.clock.now(), "kind": "daily_cap",
+            "today": today, "cap": cap, "channel": channel})
+        choice = await self._ask(
+            "join_daily_cap", "به سقف جوین امن امروز رسیدی",
+            "توی ۲۴ ساعت گذشته %d چنل جوین شدی و سقف امن "
+            "%d تاست (%s). جوین بیشتر ریسک محدودیت تلگرام "
+            "رو بالا می‌بره. «متوقف کن» یعنی این اجرا تموم "
+            "میشه و از چنل‌هایی که توی همین اجرا جوین شدم "
+            "لفت میدم. برای %s چیکار کنم؟"
+            % (today, cap, self._pacing_note(),
+               channel_display(channel)),
+            [("continue_anyway", "با این حال ادامه بده",
+              "danger"),
+             ("stop_joining", "متوقف کن", "primary")])
+        if choice == "continue_anyway":
+            self._join_cap_override = True
+            self.pacing_log.append({
+                "ts": self.clock.now(),
+                "kind": "daily_cap_override",
+                "today": today, "cap": cap})
+            return
+        raise _LeaveRequested()
+
+    async def _limit_wait_or_skip(self, exc, kind, ask_id, title,
+                                  detail, skip_label, label="",
+                                  interactive=True,
+                                  step_state="running",
+                                  phase="joining"):
+        """FloodWait/PeerFlood on a join or leave.  Returns
+        True = retry (only after the FULL limit + buffer +
+        jitter has elapsed), False = skip this channel.
+        <= flood_auto_wait_max auto-waits without asking;
+        longer limits and PeerFlood/banned ask wait/skip.
+        There is deliberately NO immediate-retry choice:
+        retrying before a FloodWait ends worsens limits.
+        The cooldown deadline is recorded in the ledger
+        either way, so a later run honours it too."""
+        await self._ensure_ledger()
+        flood = _flood_seconds(exc)
+        if flood and kind == "flood":
+            wait_total = flood + self.flood_buffer \
+                + self._jitter(self.flood_jitter)
+            reason = "flood_wait"
+        else:
+            wait_total = self.peer_flood_cooldown \
+                + self.flood_buffer \
+                + self._jitter(self.flood_jitter)
+            reason = kind or "peer_flood"
+        deadline = self.clock.now() + wait_total
+        await self._record_cooldown(deadline, reason)
+        if flood and kind == "flood" \
+                and flood <= self.flood_auto_wait_max:
+            if not interactive:
+                return False
+            self.pacing_log.append({
+                "ts": self.clock.now(), "kind": "flood_auto_wait",
+                "seconds": wait_total, "label": label})
+            await self._step(
+                2, step_state,
+                "محدودیت تلگرام (%d ثانیه) — خودم صبر می‌کنم "
+                "و دوباره تلاش می‌کنم%s (%s)"
+                % (int(math.ceil(wait_total)),
+                   (" — " + label) if label else "",
+                   self._pacing_note()),
+                phase=phase)
+            await self._sleep(max(0.0, deadline - self.clock.now()))
+            return True
+        if not interactive:
+            return False
+        choice = await self._ask(
+            ask_id, title,
+            "%s\nبرای اینکه محدودیت بدتر نشه، قبل از تموم "
+            "شدن %d ثانیه دوباره تلاش نمی‌کنم (%s)."
+            % (detail, int(math.ceil(wait_total)),
+               self._pacing_note()),
+            [("wait_retry",
+              "%d ثانیه صبر کن و دوباره تلاش کن"
+              % int(math.ceil(wait_total)), "success"),
+             ("continue_anyway", skip_label, "primary")])
+        if choice == "wait_retry":
+            # Time spent deciding counts toward the limit.
+            await self._sleep(max(0.0, deadline - self.clock.now()))
+            return True
+        return False
+
+    async def _wait_join_gap(self, channel, batch_index,
+                             batch_len):
+        """Pace the next join attempt.  Returns False when
+        this channel must be skipped (owner chose skip over
+        waiting out a recorded cooldown).  Pacing mode waits
+        until last_attempt + escalating gap (18s +7s per
+        subsequent join today, cap 60s, + jitter); explicit
+        mode keeps the legacy fixed between-channel sleep."""
+        await self._ensure_ledger()
+        self._prune_ledger()
+        cooldown = self._ledger.get("cooldown_until")
+        if cooldown and cooldown > self.clock.now():
+            remaining = cooldown - self.clock.now()
+            if self._cooldown_skip_until \
+                    and cooldown <= self._cooldown_skip_until:
+                await self._step(
+                    2, "running",
+                    "محدودیت تلگرام هنوز فعاله — %s رو رد "
+                    "می‌کنم (%s)"
+                    % (channel_display(channel),
+                       self._pacing_note()),
+                    phase="joining")
+                return False
+            if remaining <= self.flood_auto_wait_max:
+                self.pacing_log.append({
+                    "ts": self.clock.now(),
+                    "kind": "cooldown_auto_wait",
+                    "seconds": remaining, "channel": channel})
+                await self._step(
+                    2, "running",
+                    "محدودیت قبلی تلگرام — %d ثانیه صبر "
+                    "می‌کنم بعد جوین %s (%s)"
+                    % (int(math.ceil(remaining)),
+                       channel_display(channel),
+                       self._pacing_note()),
+                    phase="joining")
+                await self._sleep(remaining)
+            else:
+                choice = await self._ask(
+                    "join_cooldown", "محدودیت تلگرام هنوز فعاله",
+                    "از محدودیت قبلی %d ثانیه مونده و قبل از "
+                    "تموم شدنش جوین نمی‌زنم (%s). برای %s "
+                    "چیکار کنم؟"
+                    % (int(math.ceil(remaining)),
+                       self._pacing_note(),
+                       channel_display(channel)),
+                    [("wait_retry",
+                      "%d ثانیه صبر کن و جوین شو"
+                      % int(math.ceil(remaining)), "success"),
+                     ("continue_anyway",
+                      "بدون این چنل ادامه بده", "primary"),
+                     ("stop_joining", "متوقف کن", "danger")])
+                if choice == "stop_joining":
+                    raise _LeaveRequested()
+                if choice != "wait_retry":
+                    self._cooldown_skip_until = cooldown
+                    return False
+                await self._sleep(max(
+                    0.0, cooldown - self.clock.now()))
+        if not self._join_pacing:
+            if batch_index:
+                gap = self._join_fixed_gap_many \
+                    if batch_len > 5 else self._join_fixed_gap
+                await self._step(
+                    2, "running",
+                    "فاصله‌ی جوین: %g ثانیه صبر... (%s)"
+                    % (gap, self._pacing_note()),
+                    phase="joining")
+                await self._sleep(gap)
+            return True
+        last = self._ledger.get("last_attempt_ts")
+        if not last:
+            return True
+        today = self._joins_today()
+        base = min(self.join_gap_max,
+                   self.join_gap_base + self.join_gap_step
+                   * max(0, today - 1))
+        elapsed = self.clock.now() - last
+        if elapsed >= base:
+            return True
+        wait = base - elapsed + self._jitter(self.join_jitter)
+        self.pacing_log.append({
+            "ts": self.clock.now(), "kind": "join_gap",
+            "seconds": wait, "today": today, "channel": channel})
+        await self._step(
+            2, "running",
+            "فاصله‌ی امن جوین: %d ثانیه صبر بعد جوین %s (%s)"
+            % (int(math.ceil(wait)), channel_display(channel),
+               self._pacing_note()),
+            phase="joining")
+        await self._sleep(wait)
+        return True
+
+    async def _wait_leave_gap(self, label, batch_index,
+                              interactive=True):
+        """Pace leaves too (12s +5s each subsequent, cap 45s,
+        + jitter, from the previous leave attempt).  Cleanup
+        leaves (interactive=False) wait at most the base gap
+        so a cancelled/failed run still ends promptly;
+        explicit leave_delay keeps the legacy fixed sleep."""
+        if not self._leave_pacing:
+            if batch_index:
+                await self._sleep(self.leave_delay)
+            return
+        if not self._last_leave_ts:
+            return
+        base = min(self.leave_gap_max,
+                   self.leave_gap_base + self.leave_gap_step
+                   * max(0, self._leave_attempts_run - 1))
+        elapsed = self.clock.now() - self._last_leave_ts
+        if elapsed >= base:
+            return
+        wait = base - elapsed + self._jitter(self.leave_jitter)
+        if not interactive:
+            wait = min(wait, self.leave_gap_base)
+        # Preserve the step state exactly (percent must not
+        # move during a pacing wait / cleanup leave).
+        state = self.steps[2]["state"]
+        await self._step(
+            2, state,
+            "فاصله‌ی امن لفت: %d ثانیه صبر بعد لفت از %s"
+            % (int(math.ceil(wait)), label),
+            phase="leaving")
+        await self._sleep(wait)
+
     # -- public control ------------------------------------------------
     def cancel(self):
         """لغو: cancel cleanly from any wait/problem.  Idempotent."""
@@ -1635,6 +2128,8 @@ class AutoclickerEngine:
             "chain": list(self.chain),
             "saved": self.saved_count,
             "gate_clicks": [dict(e) for e in self.gate_click_log],
+            "join_pacing": self._join_pacing_info(),
+            "pacing_log": [dict(e) for e in self.pacing_log],
             "keyboard": keyboard,
         }
         snap["text"] = self._render(snap)
@@ -1670,6 +2165,12 @@ class AutoclickerEngine:
         lines.append("")
         lines.append("%s %d%%" % (progress_bar(snap["percent"]),
                                   snap["percent"]))
+        pacing = snap.get("join_pacing") or {}
+        if pacing.get("today") or pacing.get("cooldown_until"):
+            # Edit 73 checklist note: pacing + today's count,
+            # visible whenever joins happened / a cooldown is
+            # active (step notes carry it during the waits).
+            lines.append("🐢 %s" % self._pacing_note())
         for line in self._report:
             lines.append(line)
         if snap["problem"]:
@@ -2107,8 +2608,9 @@ class AutoclickerEngine:
 
     async def _leave_old_channels(self, need, demanded):
         """500-cap remedy: leave EXACTLY ``need`` oldest/unused
-        channels (never protected/just-joined/demanded), 3s
-        apart with progress.  Returns how many actually left.
+        channels (never protected/just-joined/demanded),
+        paced apart (Edit 73; legacy fixed gap when explicit)
+        with progress.  Returns how many actually left.
         Asks again on any problem; لغو propagates."""
         lister = getattr(self.transport,
                          "list_joined_channels", None)
@@ -2162,10 +2664,10 @@ class AutoclickerEngine:
                     return 0
             left_count = 0
             for index, entry in enumerate(picked):
-                if index:
-                    await self._sleep(self.leave_delay)
                 channel = entry["channel"]
                 label = self._info_display(entry)
+                await self._wait_leave_gap(
+                    label, index, interactive=True)
                 ref = entry.get("entity") or entry.get("id") \
                     or channel
                 while True:
@@ -2179,27 +2681,36 @@ class AutoclickerEngine:
                     except _Cancelled:
                         raise
                     except Exception as exc:
-                        flood = _flood_seconds(exc)
-                        choices = [
-                            ("retry_leave", "دوباره لفت بده",
-                             "success"),
-                            ("skip_leave", "اینو رد کن",
-                             "primary")]
-                        if flood:
-                            choices.insert(0, (
-                                "wait_retry",
-                                "%d ثانیه صبر کن و دوباره لفت بده"
-                                % int(flood), "success"))
+                        self._note_leave_attempt()
+                        kind = classify_limit_error(exc)
+                        if _flood_seconds(exc) or kind in (
+                                "flood", "peer_flood", "banned"):
+                            # Edit 73: auto-wait short FloodWait,
+                            # ask on long/PeerFlood, never an
+                            # immediate retry.
+                            if await self._limit_wait_or_skip(
+                                    exc, kind,
+                                    "leave_old_failed",
+                                    "لفت از چنل قدیمی نشد",
+                                    "از %s نتونستم لفت بدم: %s"
+                                    % (label, exc),
+                                    "اینو رد کن", label=label,
+                                    phase="leaving_old"):
+                                continue
+                            break
                         choice = await self._ask(
                             "leave_old_failed",
                             "لفت از چنل قدیمی نشد",
                             "از %s نتونستم لفت بدم: %s"
-                            % (label, exc), choices)
+                            % (label, exc),
+                            [("retry_leave", "دوباره لفت بده",
+                              "success"),
+                             ("skip_leave", "اینو رد کن",
+                              "primary")])
                         if choice == "skip_leave":
                             break
-                        if choice == "wait_retry":
-                            await self._sleep((flood or 0) + 1)
                         continue
+                    self._note_leave_attempt()
                     left_count += 1
                     if channel not in self.left_old:
                         self.left_old.append(channel)
@@ -2207,20 +2718,23 @@ class AutoclickerEngine:
             return left_count
 
     async def _join_channels(self, channels):
-        """Join 3s apart (5s when >5 channels); diagnose + ask
-        Ali on every limit/failure, apply the remedy, continue.
-        Returns True when all joined (or Ali said continue)."""
+        """Join paced apart (Edit 73: escalating 18s+7s gap
+        capped 60s + jitter and a rolling-24h cap by default;
+        legacy fixed 3s/5s gaps when explicitly configured);
+        diagnose + ask Ali on every limit/failure, apply the
+        remedy, continue.  Returns True when all joined."""
         pending = [c for c in channels if c not in self.joined]
-        gap = self.join_delay_many if len(channels) > 5 \
-            else self.join_delay
-        first = True
+        await self._ensure_ledger()
         all_joined = True
         index = 0
         while index < len(pending):
             channel = pending[index]
-            if not first:
-                await self._sleep(gap)
-            first = False
+            await self._check_join_cap(channel)
+            if not await self._wait_join_gap(
+                    channel, index, len(pending)):
+                all_joined = False
+                index += 1
+                continue
             while True:
                 await self._step(
                     2, "running",
@@ -2233,6 +2747,9 @@ class AutoclickerEngine:
                     raise
                 except Exception as exc:
                     kind = classify_limit_error(exc)
+                    # Every attempt paces the next one; only a
+                    # successful join counts toward the cap.
+                    await self._note_join_attempt(success=False)
                     if kind == "already_participant":
                         # Join raised, so nothing was stored:
                         # resolve entity/id now (Edit 56) or a
@@ -2284,27 +2801,22 @@ class AutoclickerEngine:
                             continue
                         all_joined = False
                         break
-                    flood = _flood_seconds(exc)
-                    if flood or kind in ("flood", "peer_flood",
-                                         "banned"):
-                        wait = int(flood) if flood else 60
-                        choice = await self._ask(
-                            "flood_wait",
-                            "تلگرام محدودیت گذاشت (%s)"
-                            % (kind or "FloodWait"),
-                            "برای جوین %s محدودیت خوردیم: %s"
-                            % (channel_display(channel), exc),
-                            [("wait_retry",
-                              "%d ثانیه صبر کن و دوباره جوین شو"
-                              % wait, "success"),
-                             ("retry_join", "همین الان دوباره تلاش کن",
-                              "primary"),
-                             ("continue_anyway",
-                              "بدون این چنل ادامه بده", "danger")])
-                        if choice == "wait_retry":
-                            await self._sleep(wait + 1)
-                            continue
-                        if choice == "retry_join":
+                    if _flood_seconds(exc) or kind in (
+                            "flood", "peer_flood", "banned"):
+                        # Edit 73: FloodWait <=120s auto-waits
+                        # exact+buffer+jitter, no ask; longer /
+                        # PeerFlood asks wait-or-skip and the
+                        # cooldown lands in the ledger.  Never
+                        # an immediate retry.
+                        if await self._limit_wait_or_skip(
+                                exc, kind, "flood_wait",
+                                "تلگرام محدودیت گذاشت (%s)"
+                                % (kind or "FloodWait"),
+                                "برای جوین %s محدودیت خوردیم: %s"
+                                % (channel_display(channel), exc),
+                                "بدون این چنل ادامه بده",
+                                label=channel_display(channel),
+                                phase="joining"):
                             continue
                         all_joined = False
                         break
@@ -2321,13 +2833,15 @@ class AutoclickerEngine:
                     all_joined = False
                     break
                 else:
+                    await self._note_join_attempt(success=True)
                     await self._record_join_result(channel, result)
                     break
             index += 1
         return all_joined
 
     async def _leave_channels(self, ask=True, progress=False):
-        """Leave every joined channel 3s apart, by the entity/id
+        """Leave every joined channel paced apart (Edit 73;
+        legacy fixed gap when explicit), by the entity/id
         stored at join time (Edit 56 — never by "+invitehash").
         Reports each channel's result in the checklist; a
         failed/skipped leave stays in ``joined`` and is NOT
@@ -2343,9 +2857,12 @@ class AutoclickerEngine:
         for index, info in enumerate(infos):
             channel = info["channel"]
             display = self._info_display(info)
-            if index:
+            # First cleanup leave after لغو still happens at
+            # once (legacy); later leaves pace / stop as before.
+            if index or not self._cancelled:
                 try:
-                    await self._sleep(self.leave_delay)
+                    await self._wait_leave_gap(
+                        display, index, interactive=ask)
                 except _Cancelled:
                     break
             ok = False
@@ -2364,24 +2881,52 @@ class AutoclickerEngine:
                 except _Cancelled:
                     raise
                 except Exception as exc:
+                    self._note_leave_attempt()
+                    kind = classify_limit_error(exc)
+                    is_limit = bool(_flood_seconds(exc)) \
+                        or kind in ("flood", "peer_flood",
+                                    "banned")
+                    if is_limit and not (ask
+                                         and not self._cancelled):
+                        # Cleanup leave: record the cooldown
+                        # for the next run, never wait/retry
+                        # inside a cancelled/failed teardown.
+                        await self._limit_wait_or_skip(
+                            exc, kind, "leave_failed",
+                            "لفت دادن از چنل نشد", "",
+                            "بیخیال، ولش کن", label=display,
+                            interactive=False, phase="leaving")
+                        break
                     if ask and not self._cancelled:
-                        flood = _flood_seconds(exc)
-                        choices = [
-                            ("retry_leave", "دوباره لفت بده",
-                             "success"),
-                            ("skip_leave", "بیخیال، ولش کن",
-                             "primary")]
-                        if flood:
-                            choices.insert(0, (
-                                "wait_retry",
-                                "%d ثانیه صبر کن و دوباره لفت بده"
-                                % int(flood), "success"))
                         try:
+                            if is_limit:
+                                # Edit 73: short FloodWait
+                                # auto-waits; long/PeerFlood
+                                # asks wait-or-skip; no
+                                # immediate retry either way.
+                                retry = \
+                                    await self._limit_wait_or_skip(
+                                        exc, kind, "leave_failed",
+                                        "لفت دادن از چنل نشد",
+                                        "از %s نتونستم لفت بدم: %s"
+                                        % (display, exc),
+                                        "بیخیال، ولش کن",
+                                        label=display,
+                                        step_state="done"
+                                        if progress else "running",
+                                        phase="leaving")
+                                if retry:
+                                    continue
+                                break
                             choice = await self._ask(
                                 "leave_failed",
                                 "لفت دادن از چنل نشد",
                                 "از %s نتونستم لفت بدم: %s"
-                                % (display, exc), choices)
+                                % (display, exc),
+                                [("retry_leave", "دوباره لفت بده",
+                                  "success"),
+                                 ("skip_leave", "بیخیال، ولش کن",
+                                  "primary")])
                         except _ChoiceTimeout:
                             choice = "skip_leave"
                         except _Cancelled:
@@ -2392,14 +2937,9 @@ class AutoclickerEngine:
                             return results
                         if choice == "retry_leave":
                             continue
-                        if choice == "wait_retry":
-                            try:
-                                await self._sleep((flood or 0) + 1)
-                            except _Cancelled:
-                                break
-                            continue
                     break
                 else:
+                    self._note_leave_attempt()
                     ok = True
                     break
             results.append({"channel": channel,
@@ -2630,6 +3170,19 @@ class AutoclickerEngine:
                 _btn_norm(cand["button_text"]),
                 _msg_id(cand["msg"]))
 
+    def _candidate_followable(self, cand):
+        """Edit 70/73: a nested candidate is followable only
+        when it is NEW — not already visited/tried and within
+        the depth cap.  A non-followable link never preempts
+        saving the message that carries it."""
+        return cand is not None \
+            and cand["kind"] == "nested" \
+            and self.depth < self.max_depth \
+            and (cand["bot"].lower(), cand["param"]) \
+            not in self._visited \
+            and self._candidate_key(cand) \
+            not in self._tried_candidates
+
     def _nested_candidate(self, msgs):
         """Edit 70 — the first FOLLOWABLE nested-bot candidate
         in ``msgs``, or None.  This outranks saving: a media
@@ -2640,20 +3193,26 @@ class AutoclickerEngine:
         NOT preempt a save (a final file whose caption links
         back to an earlier bot in the chain is saved, not
         looped into)."""
-        if self.depth >= self.max_depth:
-            return None
         for cand in rank_delivery_candidates(
                 msgs, self.bot, self.start_param):
-            if cand["kind"] != "nested":
-                continue
-            if (cand["bot"].lower(), cand["param"]) \
-                    in self._visited:
-                continue
-            if self._candidate_key(cand) \
-                    in self._tried_candidates:
-                continue
-            return cand
+            if self._candidate_followable(cand):
+                return cand
         return None
+
+    def _preferred_candidate(self, msgs):
+        """The delivery candidate to act on in ``msgs``: the
+        top-ranked one, except a stale (visited/tried) text
+        link never shadows a NEW nested uploader link ranked
+        behind it — the new link is followed (Edit 73).  With
+        no new link behind it, a stale text link is not a
+        candidate at all: its message is the delivery."""
+        cand = find_delivery_candidate(
+            msgs, self.bot, self.start_param)
+        if cand is not None and cand["kind"] == "nested" \
+                and not self._candidate_followable(cand) \
+                and not cand["button_text"]:
+            return self._nested_candidate(msgs)
+        return cand
 
     async def _follow_candidate(self, cand):
         """Follow a ranked delivery candidate.  Returns 'nested'
@@ -2848,24 +3407,32 @@ class AutoclickerEngine:
                     return "saved"
             channels = extract_channels(msgs, bot=self.bot)
             self.channels = channels
-            candidate = find_delivery_candidate(
-                msgs, self.bot, self.start_param)
+            candidate = self._preferred_candidate(msgs)
             strong_msg, _strong = find_strong_confirm_button(msgs)
             confirm_msg, _text = find_confirm_button(msgs)
             # Edit 59: «عضویت» URL button to a bot = referral/ad
             # join target, never a nested delivery bot.
             join_bots = find_join_bot_targets(msgs)
             joined_this_gate = False
-            if not channels and candidate is None \
+            # Edit 73: a stale text link (visited/tried bot)
+            # does not block saving a plain-text delivery; a
+            # NEW nested link, a URL-button signpost or a
+            # delivery callback anywhere in the burst does.
+            blocking_candidate = any(
+                c["kind"] == "callback" or c["button_text"]
+                or self._candidate_followable(c)
+                for c in rank_delivery_candidates(
+                    msgs, self.bot, self.start_param))
+            if not channels and not blocking_candidate \
                     and confirm_msg is None \
                     and strong_msg is None and not join_bots \
                     and (self.depth > 0
                          or self._awaiting_delivery):
                 # Edit 70: nested level / delivery awaited and
-                # the burst is plain text with no nested link,
-                # no channels, no buttons — that IS the final
-                # delivery (Edit 69 text saving, gate-burst
-                # form).  Save it instead of asking
+                # the burst is plain text with no NEW nested
+                # link, no channels, no buttons — that IS the
+                # final delivery (Edit 69 text saving,
+                # gate-burst form).  Save it instead of asking
                 # «چنل پیدا نشد».
                 plain = [m for m in msgs
                          if self._is_plain_delivery_text(m)]
@@ -2956,8 +3523,7 @@ class AutoclickerEngine:
             msgs = msgs + [m for m in more if m not in msgs]
             if any(_msg_media(m) for m in msgs):
                 continue
-            candidate = find_delivery_candidate(
-                msgs, self.bot, self.start_param)
+            candidate = self._preferred_candidate(msgs)
             if candidate is not None \
                     and find_strong_confirm_button(msgs)[0] is None:
                 return await self._follow_candidate(candidate)
@@ -2997,8 +3563,7 @@ class AutoclickerEngine:
                 await self._wait_message(min(10.0, self.burst_window)),
                 window=min(6.0, self.burst_window), quiet=2.0)
             msgs = msgs + [m for m in fresh if m not in msgs]
-            candidate = find_delivery_candidate(
-                msgs, self.bot, self.start_param)
+            candidate = self._preferred_candidate(msgs)
             if candidate is not None \
                     and find_strong_confirm_button(msgs)[0] is None:
                 return await self._follow_candidate(candidate)
@@ -3156,9 +3721,17 @@ class AutoclickerEngine:
             return False
         if find_confirm_button([msg])[0] is not None:
             return False
-        if find_delivery_candidate(
-                [msg], self.bot, self.start_param) is not None:
-            return False
+        # Edit 73: only a NEW nested uploader link (or a
+        # delivery callback / URL-button signpost) preempts
+        # saving this text.  A final text whose only bot link
+        # points back to an already-visited/tried bot is the
+        # delivery itself — save it, never loop into it.
+        for cand in rank_delivery_candidates(
+                [msg], self.bot, self.start_param):
+            if cand["kind"] == "callback" \
+                    or cand["button_text"] \
+                    or self._candidate_followable(cand):
+                return False
         if is_download_box(msg):
             return False
         # Edit 70: a join demand («عضو چنل شو t.me/<chan>», no
@@ -3443,8 +4016,17 @@ class AutoclickerEngine:
                     await self._step(6, "running", "منتظر فایل...",
                                      phase="collecting")
                     continue
-                candidate = find_delivery_candidate(
-                    [msg], self.bot, self.start_param)
+                candidate = self._preferred_candidate([msg])
+                if candidate is not None \
+                        and candidate["kind"] == "nested" \
+                        and not self._candidate_followable(
+                            candidate) \
+                        and not candidate["button_text"]:
+                    # Edit 73: only a stale text link (visited/
+                    # tried bot) — not a new uploader.  This
+                    # message is the delivery; fall through to
+                    # the plain-text save below.
+                    candidate = None
                 if candidate is not None:
                     # Edit 69: bot re-sent the SAME gate button
                     # after our click (not eligible yet) — keep
@@ -3875,6 +4457,10 @@ class AutoclickerEngine:
         # Edit 61: a stale cancel from a previous/duplicate
         # checklist must not poison this run's leave-ask.
         self._cancelled = False
+        # Edit 73: a daily-cap override is per run, never a
+        # standing permission to exceed the cap.
+        self._join_cap_override = False
+        self._cooldown_skip_until = None
         self._round_started_at = self.clock.now()
         bot, param = parse_bot_link(link)
         self.bot, self.start_param = bot, param
@@ -3958,7 +4544,10 @@ class AutoclickerEngine:
                     self._episode_lines.append(
                         "❌ %s نشد: %s" % (desc or "لینک", exc))
                     continue
-                except _Cancelled:
+                except (_Cancelled, _LeaveRequested):
+                    # Edit 73: «متوقف کن» at the daily cap (like
+                    # لغو / لفت دادن) stops the WHOLE queue,
+                    # never just this episode.
                     raise
                 except Exception as exc:
                     if len(queue) == 1 and not self._episode_lines:
@@ -4086,6 +4675,8 @@ class AutoclickerEngine:
             "depth": self.depth,
             "chain": list(self.chain),
             "gate_clicks": [dict(e) for e in self.gate_click_log],
+            "join_pacing": self._join_pacing_info(),
+            "pacing_log": [dict(e) for e in self.pacing_log],
             "problems": list(self.problems),
             "steps": [dict(s) for s in self.steps],
         }
