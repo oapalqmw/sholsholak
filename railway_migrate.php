@@ -2226,7 +2226,7 @@ if (!defined('RM_PEER_STALE_SEC')) {
 // other service never redeployed (the «users still on new»
 // confusion after switching back to old).
 if (!defined('RM_SYNC_V')) {
-    define('RM_SYNC_V', 83);
+    define('RM_SYNC_V', 84);
 }
 
 /* Edit 77 — ONE canonical label per server, used by every

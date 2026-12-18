@@ -3630,6 +3630,18 @@ function ensureSelfbotSchema($pdo)
     // backups keep their shape — nothing reads or writes it.
     $pdo->exec("CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)");
     
+// Edit 53 — ورود با سشن: the pasted Telethon session string
+    // waits in self_login.session_string until the Python process
+    // consumes state='session_requested' (it clears the column).
+    // CREATE TABLE IF NOT EXISTS never adds it to a pre-Edit-53
+    // db, so migrate try/catch like the columns above. The CREATE
+    // above is byte-identical in setup_database.php and
+    // selfBackupTableDDL().
+    try {
+        $pdo->exec("ALTER TABLE self_login ADD COLUMN session_string TEXT DEFAULT ''");
+    } catch (Exception $e) {
+    }
+}
 // Edit 83 — «پاکسازی اطلاعات اکانت‌ها» (main owner only):
 // wipe sessions + login state of ALL accounts (owner + subs)
 // for a clean re-login. Subscriptions (selfbot_accounts),
@@ -3663,18 +3675,6 @@ function resetAllAccountsLogin()
         }
     }
     return $done;
-}
-// Edit 53 — ورود با سشن: the pasted Telethon session string
-    // waits in self_login.session_string until the Python process
-    // consumes state='session_requested' (it clears the column).
-    // CREATE TABLE IF NOT EXISTS never adds it to a pre-Edit-53
-    // db, so migrate try/catch like the columns above. The CREATE
-    // above is byte-identical in setup_database.php and
-    // selfBackupTableDDL().
-    try {
-        $pdo->exec("ALTER TABLE self_login ADD COLUMN session_string TEXT DEFAULT ''");
-    } catch (Exception $e) {
-    }
 }
 function selfDbFor($uid)
 {
@@ -9257,7 +9257,7 @@ function terorServerIdentity()
         // TEROR_SERVER_ID=new alone proves a peer (the original)
         // exists, even if this volume's migration-state copy
         // predates the domain being recorded.
-        'has_peer' => $peerEnvDomain !== '' || $newDomain !== '' || $id === 'new',
+        'has_peer' => $pd80 !== '' || $newDomain !== '' || $id === 'new',
         'region' => $region !== '' ? $region : null,
         'runs_fa' => $id === $active
             ? 'وبهوک + مینی‌اپ + اتکر روی این سروره'
