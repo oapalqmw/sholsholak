@@ -1225,8 +1225,14 @@ def migration_state(path=None):
 
 def server_identity(state=None, path=None):
     state = migration_state(path) if state is None else state
-    old_domain = _clean_domain(state.get("old_domain"))
-    new_domain = _clean_domain(state.get("domain"))
+    # Edit 80: env domains win over a stale migration-state copy;
+    # TEROR_SERVER_ID (set on the new service) is authoritative.
+    old_domain = _clean_domain(os.environ.get("TEROR_OLD_DOMAIN", "")) \
+        or _clean_domain(state.get("old_domain"))
+    new_domain = _clean_domain(os.environ.get("TEROR_NEW_DOMAIN", "")) \
+        or _clean_domain(state.get("domain"))
+    peer_env_domain = _clean_domain(
+        os.environ.get("TEROR_PEER_DOMAIN", ""))
     own = _clean_domain(os.environ.get("RAILWAY_PUBLIC_DOMAIN", ""))
     sid = (os.environ.get("TEROR_SERVER_ID", "") or "").strip().lower()
     if sid not in ("old", "new"):
@@ -1263,14 +1269,18 @@ def server_identity(state=None, path=None):
         else "سرور اصلی (قبلی)",
         "is_active_server": sid == active,
         "peer_server": peer,
-        "peer_domain": old_domain if peer == "old" else new_domain,
+        "peer_domain": peer_env_domain or (
+            old_domain if peer == "old" else new_domain),
         "old_domain": old_domain,
         "new_domain": new_domain,
         # TEROR_SERVER_ID=new alone proves a peer exists (the
         # original), even if this volume's migration-state copy
         # predates the domain being recorded — otherwise the new
         # server would think it is single and double-run.
-        "has_peer": bool(new_domain) or sid == "new",
+        "has_peer": bool(peer_env_domain or new_domain
+                         or (sid == "old" and old_domain
+                             and own and own != old_domain))
+        or sid == "new",
         "region": (os.environ.get("RAILWAY_REPLICA_REGION", "")
                    or os.environ.get("RAILWAY_REGION", "") or None),
     }
@@ -1308,9 +1318,10 @@ def compute_assignment(uids, mode, ratio_new, active_id,
     uids = sorted({int(u) for u in uids})
     assignment, stranded = {}, []
     if mode != "split":
-        return {u: (OWNER_HOME_SERVER if owner_id
-                    and u == int(owner_id) else active_id)
-                for u in uids}, stranded
+        # Edit 80: split OFF = peer is standby sync-only; every
+        # account's home is the old server (owner included), so
+        # nothing double-runs. Failover is the only exception.
+        return {u: OWNER_HOME_SERVER for u in uids}, stranded
     subs = []
     for u in uids:
         if owner_id and u == int(owner_id):
@@ -1578,17 +1589,13 @@ def account_assigned_here(uid, identity=None, path=None):
         return identity["this_server"] == OWNER_HOME_SERVER
     if _main_state_get("split_mode", "off", path) != "split" \
             or _main_state_get("split_explicit", "0", path) != "1":
-        # Edit 72 ROOT CAUSE (پنل still dead after 71): webhook
-        # sits on the NEW server, but the owner's live session /
-        # mini-app are on the OLD one; pinning the owner to the
-        # webhook-active server disconnected him where his
-        # session actually works, and the new copy never
-        # answered. Split OFF (the default, and any non-explicit
-        # state) = NO gate at all: every account, owner first,
-        # runs here exactly like before Edit 70. Only an
-        # explicitly enabled split partitions accounts, and
-        # even then the owner stays on the active server.
-        return True
+        # Edit 80 ROOT (owner پنل dead, subs fine): split OFF
+        # used to mean NO gate — BOTH servers ran every self and
+        # polled every helper token (getUpdates Conflict, owner
+        # helper inline empty, stale panel photo). Now split
+        # OFF = home server (old) runs everything, peer is
+        # standby sync-only until explicit split or failover.
+        return identity["this_server"] == OWNER_HOME_SERVER
     assignment = assignment_cache_load(path)
     if int(uid) not in assignment:
         # Unknown account: only the active server adopts it (it
@@ -2056,7 +2063,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 79,
+        "action": "server_sync", "v": 2, "sync_v": 80,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -2339,7 +2346,7 @@ def refresh_split(running_uids, live_uids, state):
         if state.get("failover"):
             log("split: peer is back — leaving failover")
         state["failover"] = False
-    elif cfg["mode"] == "split" and not state.get("failover") \
+    elif not state.get("failover") \
             and now - state.get("last_peer_ok", now) \
             > SPLIT_FAILOVER_AFTER_SEC \
             and not _peer_health_ok(identity["peer_domain"]):
@@ -2380,7 +2387,7 @@ def server_specs_lines(owner_view=False):
         lines.append("⚖️ تقسیم بار: <b>%d٪</b> سلف‌ها روی سرور جدید، "
                      "بقیه روی سرور اصلی" % cfg["ratio_new"])
     else:
-        lines.append("⚖️ تقسیم بار: خاموش (همه‌ی سلف‌ها روی سرور فعال)")
+        lines.append("⚖️ تقسیم بار: خاموش (همه‌ی سلف‌ها روی سرور اصلی، سرور جدید آماده‌باش)")
     if _main_state_get("split_failover", "0") == "1":
         lines.append("🚨 سرور مقابل در دسترس نیست؛ این سرور موقتاً "
                      "همه‌ی اکانت‌ها رو اجرا می‌کنه (فیل‌اوور).")
@@ -19127,8 +19134,10 @@ class SelfBot:
                             active.add(int(_row["user_id"]))
             except Exception:
                 pass
-            if ident70["has_peer"] and not split70["failover"] \
-                    and split70.get("mode") == "split":  # Edit73: split OFF = run everything here, never stop peer accounts
+            if ident70["has_peer"] and not split70["failover"]:
+                # Edit 80: gate in EVERY mode — split off means
+                # peer standby (assignment=all old), split on
+                # means partition. Never double-run.
                 assignment70 = split70["assignment"] or {}
                 run_here70 = set()
                 for uid70 in active:
@@ -19145,8 +19154,7 @@ class SelfBot:
                         % (len(stopped70), ident70["peer_server"],
                            ident70["this_server"]))
                 active = run_here70
-                if split70["mode"] == "split" \
-                        and not account_assigned_here(OWNER_ID, ident70) \
+                if not account_assigned_here(OWNER_ID, ident70) \
                         and self.me and self.client:
                     log("split: owner self belongs to the active "
                         "server; disconnecting here (supervisor "

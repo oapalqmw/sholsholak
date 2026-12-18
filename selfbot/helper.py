@@ -397,17 +397,11 @@ def _gate_assigned_helpers(out, main_db):
         if failover:
             _STOOD_DOWN70[0] = frozenset()
             return out
-        if M._main_state_get("split_mode", "off",
-                             main_db) != "split" \
-                or M._main_state_get("split_explicit", "0",
-                                     main_db) != "1":
-            # Edit 72: split off / not explicit = helpers poll
-            # everywhere, like before Edit 70. Standing the
-            # old server's helpers down while the webhook sat
-            # on the new one left پنل with no helper where the
-            # owner's session actually lives.
-            _STOOD_DOWN70[0] = frozenset()
-            return out
+        # Edit 80: NO split-off exemption. Helper polling is
+        # gated by assignment in every mode: split off = only
+        # home (old) polls, peer standby; owner helper only
+        # old unless failover. Polling everywhere caused
+        # getUpdates Conflict + empty owner inline results.
         if not M.assignment_cache_load(main_db):
             # Two-server install but the supervisor has not cached
             # an assignment yet (first seconds after deploy, or it
