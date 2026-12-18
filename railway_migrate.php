@@ -2284,6 +2284,10 @@ function rm_state_kv_set($pdo, $key, $value)
 function rm_split_config($pdo)
 {
     $mode = (string)rm_state_kv_get($pdo, 'split_mode', 'off');
+    // Edit 72: only an explicit owner enable counts.
+    if ((string)rm_state_kv_get($pdo, 'split_explicit', '0') !== '1') {
+        $mode = 'off';
+    }
     if ($mode !== 'split') {
         $mode = 'off';
     }
@@ -2304,6 +2308,8 @@ function rm_split_config_set($pdo, $mode, $ratioNew, $now = null)
     $cur = rm_split_config($pdo);
     $epoch = $cur['epoch'] + 1;
     rm_state_kv_set($pdo, 'split_mode', $mode);
+    rm_state_kv_set($pdo, 'split_explicit',
+        $mode === 'split' ? '1' : '0');
     rm_state_kv_set($pdo, 'split_ratio_new', (string)$ratioNew);
     rm_state_kv_set($pdo, 'split_epoch', (string)$epoch);
     rm_state_kv_set($pdo, 'split_updated_at',
