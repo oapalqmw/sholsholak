@@ -83,6 +83,7 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import ai_assistant as _ai61  # noqa: E402
+import gfw_ai as _gfw69  # noqa: E402
 from util import (  # noqa: E402
     CHAT_FORMAT_COMMANDS,
     clean_session_string,
@@ -4063,6 +4064,62 @@ def notify_new_self(me_id, first_name, username, phone="",
     return sent
 
 
+def notify_new_self_once(me_id, first_name, username, phone=""):
+    """Edit 69 — Raven (+244) registered but the owner got no
+    report: notify_new_self only ran in finish_login, so an
+    account whose session already existed (adopted/restarted
+    process, session login raced) never notified. This runs on
+    EVERY successful connect and notifies exactly once per
+    account (flag in the MAIN db), whatever path created it.
+    Also self-heals a missing selfbot_accounts row so the
+    supervisor/helper gates see the account."""
+    me_id = int(me_id)
+    if me_id == OWNER_ID:
+        return 0
+    try:
+        c = sqlite3.connect(MAIN_DB_PATH)
+        try:
+            c.execute("CREATE TABLE IF NOT EXISTS selfbot_state"
+                      "(key TEXT PRIMARY KEY, value TEXT)")
+            row = c.execute(
+                "SELECT value FROM selfbot_state WHERE key = ?",
+                ("new_self_notified_%d" % me_id,)).fetchone()
+            if row:
+                return 0
+            # Missing subscription row -> create unlimited legacy
+            # row (never silently unserved); existing row kept.
+            c.execute(
+                "INSERT OR IGNORE INTO selfbot_accounts "
+                "(user_id, username, first_name, duration_days, "
+                "expires_at, status, created_at) VALUES "
+                "(?, ?, ?, 0, 0, 'active', ?)",
+                (me_id, username or "", first_name or "",
+                 int(time.time())))
+            c.commit()
+        finally:
+            c.close()
+    except Exception as e:
+        log("new-self once check failed:", e.__class__.__name__)
+        return 0
+    sent = notify_new_self(me_id, first_name, username, phone,
+                           "", "session")
+    if sent:
+        try:
+            c = sqlite3.connect(MAIN_DB_PATH)
+            try:
+                c.execute(
+                    "INSERT OR REPLACE INTO selfbot_state "
+                    "(key, value) VALUES (?, ?)",
+                    ("new_self_notified_%d" % me_id,
+                     str(int(time.time()))))
+                c.commit()
+            finally:
+                c.close()
+        except Exception:
+            pass
+    return sent
+
+
 # Edit 40 — the direct googlevideo download 403s from Railway's
 # IP with a bare UA (the gfwdev API itself works; the file download
 # does not). googlevideo sometimes wants a browser Referer, so the
@@ -7097,6 +7154,16 @@ class SelfBot:
             save_session(self.me.id, self.me.first_name or "",
                          self.me.username or "",
                          self.client.session.save())
+            # Edit 69: report to owner once, any registration path.
+            try:
+                await asyncio.to_thread(
+                    notify_new_self_once, self.me.id,
+                    self.me.first_name or "",
+                    self.me.username or "",
+                    ("+" + self.me.phone)
+                    if getattr(self.me, "phone", "") else "")
+            except Exception:
+                pass
         except Exception as e:
             log("session refresh save failed:", e)
         log("connected as", self.me.first_name, "@" + (self.me.username or ""))
@@ -8484,7 +8551,12 @@ class SelfBot:
         sent = await self.client.send_message(
             chat_id, text,
             reply_to=reply_to if reply_to > 0 else None)
-        self._mark_own(sent)
+        # Edit 69: «پنل» typed in the anon chat page never worked
+        # — _mark_own made the command watcher swallow our own
+        # outgoing command. Commands stay unmarked so the watcher
+        # runs them exactly like typed in Telegram.
+        if text not in ("پنل", "راهنما", "پینگ", "مشخصات", "آیدی"):
+            self._mark_own(sent)
         return {"ok": True, "mode": "chat",
                 "message": self._anon_msg_dict(sent, self.me)}
 
@@ -8504,6 +8576,17 @@ class SelfBot:
             name or "سلف",
             (" @" + uname) if uname else "",
             int(getattr(me, "id", self.owner_id) or 0))
+
+    def _owner_delivery_token(self, owner, main_token):
+        """Edit 69: owner's saves arrive from the owner's OWN
+        helper bot (Ali), falling back to the main bot."""
+        try:
+            path = MAIN_DB_PATH if int(owner) == OWNER_ID \
+                else user_db_path(int(owner))
+            row = get_helper(int(owner), path=path) or {}
+            return row.get("token") or main_token
+        except Exception:
+            return main_token
 
     async def _anon_save_one(self, token, owner, m):
         text = getattr(m, "message", None) or ""
@@ -8599,6 +8682,24 @@ class SelfBot:
                 _bot_api_file, token, method, fields, field,
                 got, os.path.basename(got))
             ok = bool(r and r.get("ok"))
+            if ok and method == "sendVideoNote":
+                # Edit 69: reply on the saved video message with
+                # its info (sender/chat/date/duration).
+                try:
+                    dur = int(getattr(
+                        getattr(m, "video_note", None),
+                        "duration", 0) or 0)
+                    _bot_api(token, "sendMessage", {
+                        "chat_id": owner,
+                        "reply_to_message_id": int(
+                            ((r or {}).get("result") or {})
+                            .get("message_id") or 0),
+                        "text": "🎥 ویدیو مسیج\nمدت: %d ثانیه\n"
+                                "تاریخ: %s"
+                                % (dur, str(getattr(
+                                    m, "date", "") or "—"))})
+                except Exception:
+                    pass
             if ok and text and method in ("sendSticker",
                                           "sendVideoNote"):
                 _bot_api(token, "sendMessage", {
@@ -8635,14 +8736,34 @@ class SelfBot:
         owners = _main_owner_ids()
         saved = 0
         for owner in owners:
-            _bot_api(token, "sendMessage", {
+            dtok = self._owner_delivery_token(owner, token)
+            _bot_api(dtok, "sendMessage", {
                 "chat_id": owner,
-                "text": "💾 سیو از چت ناشناس\nاکانت: %s\nچت: %s"
-                        "\nتعداد: %d پیام"
+                "text": "💾 سیو از چت ناشناس\nاکانت: %s\nگفتگو: %s"
+                        " (%s)\nتعداد: %d پیام"
                         % (self._anon_account_label(),
-                           chat_title or chat_id, len(msgs))})
+                           chat_title or chat_id, chat_id,
+                           len(msgs))})
             for m in msgs:
-                if await self._anon_save_one(token, owner, m):
+                fwd = getattr(m, "fwd_from", None)
+                if fwd is not None:
+                    fname = getattr(fwd, "from_name", "") or ""
+                    if not fname:
+                        try:
+                            ent = await self.client.get_entity(
+                                getattr(fwd, "from_id", None))
+                            fname = " ".join(x for x in [
+                                getattr(ent, "first_name", "") or "",
+                                getattr(ent, "last_name", "") or ""]
+                                if x) or getattr(
+                                ent, "title", "") or ""
+                        except Exception:
+                            fname = ""
+                    _bot_api(dtok, "sendMessage", {
+                        "chat_id": owner,
+                        "text": "↪ فوروارد شده از: %s"
+                                % (fname or "ناشناس")})
+                if await self._anon_save_one(dtok, owner, m):
                     saved += 1
         return {"ok": True, "saved": saved,
                 "count": len(msgs)}
@@ -8666,25 +8787,83 @@ class SelfBot:
             lines.append("%s — %s%s" % (
                 name, ("+" + phone) if phone else "بدون شماره",
                 (" @" + uname) if uname else ""))
-        header = ("📇 بکاپ مخاطبین\nاز اکانت: %s\nتعداد: %d مخاطب"
-                  % (self._anon_account_label(), len(lines)))
-        chunks, cur = [], header
-        for ln in lines:
-            if len(cur) + len(ln) + 1 > 3500:
-                chunks.append(cur)
-                cur = ln
-            else:
-                cur += "\n" + ln
-        chunks.append(cur)
+        # Edit 69: contacts delivered as a .txt FILE, caption
+        # naming the account, via the owner's helper bot.
+        body = ("بکاپ مخاطبین\nاز اکانت: %s\nتعداد: %d مخاطب\n\n"
+                % (self._anon_account_label(), len(lines))
+                + "\n".join(lines))
         sent = 0
-        for owner in _main_owner_ids():
-            for ch in chunks:
-                r = _bot_api(token, "sendMessage", {
-                    "chat_id": owner, "text": ch})
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(
+                prefix="contacts_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(body)
+            for owner in _main_owner_ids():
+                dtok = self._owner_delivery_token(owner, token)
+                r = await asyncio.to_thread(
+                    _bot_api_file, dtok, "sendDocument",
+                    {"chat_id": owner,
+                     "caption": "📇 بکاپ مخاطبین — از اکانت: %s"
+                                % self._anon_account_label()},
+                    "document", tmp,
+                    "contacts_%d.txt" % int(self.owner_id))
                 if r and r.get("ok"):
                     sent += 1
+        finally:
+            try:
+                if tmp and os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
         return {"ok": True, "count": len(lines),
                 "sent": sent}
+
+    async def _anon_delete(self, payload):
+        """Edit 69: delete selected OWN messages in a self chat."""
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        chat_id = int(payload.get("chat_id") or 0)
+        ids = [int(x) for x in (payload.get("message_ids")
+                                or []) if int(x) > 0][:100]
+        if not chat_id or not ids:
+            return {"error": "پیامی انتخاب نشده."}
+        msgs = await self.client.get_messages(chat_id, ids=ids)
+        if not isinstance(msgs, (list, tuple)):
+            msgs = [msgs]
+        own = [int(m.id) for m in msgs if m is not None
+               and getattr(m, "out", False)]
+        if own:
+            await self.client.delete_messages(chat_id, own)
+            for mid in own:
+                self._note_self_deleted(chat_id, mid)
+        return {"ok": True, "deleted": len(own),
+                "count": len(ids)}
+
+    async def _anon_profile(self, payload):
+        """Edit 69: account specs sheet (Telegram-like)."""
+        if not self.client or not self.me:
+            return {"error": "سلف این اکانت وصل نیست."}
+        me = self.me
+        bio = ""
+        try:
+            bio = await asyncio.wait_for(
+                self._get_current_about(), timeout=3) or ""
+        except Exception:
+            pass
+        return {"ok": True, "profile": {
+            "id": int(me.id), "kind": "self",
+            "title": " ".join(x for x in [
+                getattr(me, "first_name", "") or "",
+                getattr(me, "last_name", "") or ""] if x),
+            "username": getattr(me, "username", "") or "",
+            "phone": ("+" + me.phone) if getattr(
+                me, "phone", "") else "",
+            "bio": bio,
+            "photo": "photo.php?user=%d" % int(me.id),
+            "premium": bool(getattr(me, "premium", False)),
+            "verified": bool(getattr(me, "verified", False)),
+        }}
 
     async def _exec_mini_action(self, name, payload):
         """Mini-app action -> nonce-matched result in
@@ -8713,7 +8892,8 @@ class SelfBot:
         try:
             if name in ("anon_dialogs", "anon_self_history",
                         "anon_self_send", "anon_save",
-                        "anon_contacts"):
+                        "anon_contacts", "anon_delete",
+                        "anon_profile"):
                 # Edit 64 — چت ناشناس self-account chat.
                 if name == "anon_dialogs":
                     data = await self._anon_dialogs()
@@ -8723,6 +8903,10 @@ class SelfBot:
                     data = await self._anon_save(payload)
                 elif name == "anon_contacts":
                     data = await self._anon_contacts(payload)
+                elif name == "anon_delete":
+                    data = await self._anon_delete(payload)
+                elif name == "anon_profile":
+                    data = await self._anon_profile(payload)
                 else:
                     data = await self._anon_send(payload)
                 done(data.get("error") or "", data)
@@ -10993,6 +11177,97 @@ class SelfBot:
         task.add_done_callback(_done)
         return task
 
+    async def _gfw_tool(self, event, text):
+        """Edit 69 — gfwdev tools, reply-based like the panel
+        structure: متن به گفتار [متن] / کوتاه کن [لینک] /
+        ریپلای + صوت به متن|بهبود کیفیت|حذف پس زمینه.
+        Licenses ONLY from env (gfw_ai); missing -> clear error
+        edited into the command message."""
+        t = (text or "").strip()
+        kind = arg = None
+        for prefix, k in (("متن به گفتار", "tts"),
+                          ("کوتاه کن", "short")):
+            if t == prefix or t.startswith(prefix + " "):
+                kind, arg = k, t[len(prefix):].strip()
+                break
+        if kind is None and t in ("صوت به متن", "بهبود کیفیت",
+                                  "حذف پس زمینه",
+                                  "حذف پس‌زمینه"):
+            kind = {"صوت به متن": "stt",
+                    "بهبود کیفیت": "enhance"}.get(t, "bg")
+        if kind is None:
+            return False
+        chat_id = getattr(event, "chat_id", None)
+        tmp_in = tmp_out = None
+        try:
+            if kind == "tts":
+                if not arg:
+                    await self._notify(
+                        event, "متن رو بعدش بنویس: متن به گفتار سلام")
+                    return True
+                fd, tmp_out = tempfile.mkstemp(suffix=".mp3")
+                os.close(fd)
+                await asyncio.to_thread(
+                    _gfw69.tts, arg[:500], tmp_out)
+                sent = await self.client.send_file(
+                    chat_id, tmp_out, voice_note=True,
+                    reply_to=event.message.id)
+                self._mark_own(sent)
+            elif kind == "short":
+                if not arg:
+                    await self._notify(
+                        event, "لینک رو بعدش بنویس: کوتاه کن https://…")
+                    return True
+                short = await asyncio.to_thread(
+                    _gfw69.shorten, arg.split()[0])
+                await self._notify(event, short)
+            else:
+                reply = await event.get_reply_message()
+                if reply is None or not getattr(
+                        reply, "media", None):
+                    await self._notify(
+                        event, "روی ویس/عکس ریپلای کن و دوباره بزن")
+                    return True
+                fd, tmp_in = tempfile.mkstemp(prefix="gfw_in_")
+                os.close(fd)
+                os.remove(tmp_in)
+                got = await asyncio.wait_for(
+                    reply.download_media(file=tmp_in), timeout=300)
+                if not got or not os.path.exists(got):
+                    await self._notify(event, "فایل دانلود نشد")
+                    return True
+                tmp_in = got
+                if kind == "stt":
+                    res = await asyncio.to_thread(
+                        _gfw69.stt, tmp_in)
+                    await self._reply(
+                        event, "📝 " + (res.get("text") or "—"),
+                        parse_mode=None)
+                else:
+                    fd, tmp_out = tempfile.mkstemp(suffix=".png")
+                    os.close(fd)
+                    fn = (_gfw69.enhance_image if kind == "enhance"
+                          else _gfw69.remove_background)
+                    await asyncio.to_thread(fn, tmp_in, tmp_out)
+                    sent = await self.client.send_file(
+                        chat_id, tmp_out,
+                        reply_to=event.message.id,
+                        force_document=(kind == "bg"))
+                    self._mark_own(sent)
+        except _gfw69.GfwError as e:
+            await self._notify(event, str(e))
+        except Exception as e:
+            log("gfw tool failed:", e.__class__.__name__)
+            await self._notify(event, "انجام نشد — یکم دیگه دوباره بزن")
+        finally:
+            for pth in (tmp_in, tmp_out):
+                try:
+                    if pth and os.path.exists(pth):
+                        os.remove(pth)
+                except Exception:
+                    pass
+        return True
+
     async def on_command_message(self, event):
         msg = event.message
         if msg is None or self._is_own(
@@ -11032,6 +11307,9 @@ class SelfBot:
         key, payload = parse_command(text)
         if key is not None:
             await self.dispatch_command(key, payload, event)
+            return
+        # Edit 69 — gfwdev AI tools (هوش مصنوعی section).
+        if await self._gfw_tool(event, text):
             return
         # Edit 62 — Ali himself calling ترور («سلام ترور»): the
         # HELPER answers inline in this chat. Before chat-format
@@ -16436,6 +16714,22 @@ class SelfBot:
         except Exception as e:
             log("new-self notification failed:",
                 e.__class__.__name__)
+        try:
+            _c69 = sqlite3.connect(MAIN_DB_PATH)
+            try:
+                _c69.execute(
+                    "CREATE TABLE IF NOT EXISTS selfbot_state"
+                    "(key TEXT PRIMARY KEY, value TEXT)")
+                _c69.execute(
+                    "INSERT OR REPLACE INTO selfbot_state "
+                    "(key, value) VALUES (?, ?)",
+                    ("new_self_notified_%d" % int(self.me.id),
+                     str(int(time.time()))))
+                _c69.commit()
+            finally:
+                _c69.close()
+        except Exception:
+            pass
         self._login_phone = ""
         self._login_password = ""
         self._login_method = ""

@@ -142,7 +142,7 @@ _KNOWN_PAGES = (
     # Edit 62 — هوش مصنوعی page (دستیار سلف). Edit 61 rendered
     # page "ai" but never listed it here, so the menu button
     # answered «دستور ناشناخته‌ست» and the assistant looked dead.
-    "ai",
+    "ai", "ai_tts", "ai_stt", "ai_enhance", "ai_bg", "ai_short",
     # Edit 54 — انتخاب روش اسپم + دیلیت اکانت double confirm.
     "spam_method", "delete_account", "delete_account2",
     "group_cmd:ban", "group_cmd:unban", "group_cmd:mute",
@@ -1135,14 +1135,52 @@ def render_page(uid, page, state, extra=None, db_path=None):
                 + ("ثبت شده ✅" if has_key else
                    "ثبت نشده ⚠️ — بدون کلید ترور جواب نمیده؛ "
                    "از مینی‌اپ، بخش دستیار سلف واردش کن"))
+        # Edit 69: gfwdev AI tools under دستیار سلف (panel
+        # structure). Each opens its how-to page; the actual
+        # work runs from chat commands (reply-based).
+        text += ("\n\n<b>ابزارهای هوش مصنوعی:</b>\n"
+                 "🎙 <code>متن به گفتار [متن]</code>\n"
+                 "📝 ریپلای روی ویس + <code>صوت به متن</code>\n"
+                 "✨ ریپلای روی عکس + <code>بهبود کیفیت</code>\n"
+                 "🖼 ریپلای روی عکس + <code>حذف پس زمینه</code>\n"
+                 "🔗 <code>کوتاه کن [لینک]</code>")
         kb = [
             [btn("دستیار سلف: روشن" if on else "دستیار سلف: خاموش",
                  "hai:toggle", "success" if on else "danger")],
+            [btn("🎙 متن به گفتار", "hm:ai_tts", "primary"),
+             btn("📝 صوت به متن", "hm:ai_stt", "primary")],
+            [btn("✨ بهبود کیفیت تصویر", "hm:ai_enhance", "success"),
+             btn("🖼 حذف پس‌زمینه", "hm:ai_bg", "success")],
+            [btn("🔗 کوتاه‌کننده لینک", "hm:ai_short", "primary")],
             [url_btn("مینی اپ — ثبت کلید دستیار سلف",
                      MINIAPP_URL, "primary")],
             [btn("بازگشت", "hm:menu", "danger")],
         ]
         return text, kb
+    if page in ("ai_tts", "ai_stt", "ai_enhance", "ai_bg",
+                "ai_short"):
+        # Edit 69: how-to pages for the gfwdev tools.
+        _how69 = {
+            "ai_tts": ("🎙 <b>تبدیل متن به گفتار</b>\n\n"
+                       "تو چت بنویس:\n"
+                       "<code>متن به گفتار سلام دنیا</code>\n"
+                       "ویسش همون‌جا فرستاده میشه (تا ۵۰۰ حرف)."),
+            "ai_stt": ("📝 <b>تبدیل صوت به متن</b>\n\n"
+                       "روی ویس/آهنگ ریپلای کن و بنویس:\n"
+                       "<code>صوت به متن</code>"),
+            "ai_enhance": ("✨ <b>بهبود کیفیت تصویر</b>\n\n"
+                           "روی عکس ریپلای کن و بنویس:\n"
+                           "<code>بهبود کیفیت</code>"),
+            "ai_bg": ("🖼 <b>حذف پس‌زمینه تصویر</b>\n\n"
+                      "روی عکس ریپلای کن و بنویس:\n"
+                      "<code>حذف پس زمینه</code>\n"
+                      "خروجی PNG شفافه."),
+            "ai_short": ("🔗 <b>کوتاه‌کننده لینک</b>\n\n"
+                         "تو چت بنویس:\n"
+                         "<code>کوتاه کن https://example.com</code>"),
+        }
+        return _how69[page], [
+            [btn("بازگشت", "hm:ai", "danger")]]
     if page == "delete_account":
         # Edit 54 — exact double-confirm texts (same as mini app).
         text = ("کاربر عزیز، علاوه بر اشتراک سلف تمامی اطلاعات "
@@ -3203,7 +3241,12 @@ async def poll_once(key, uid, token, db_path):
         if isinstance(uid_of_update, int) and uid_of_update > max_id:
             max_id = uid_of_update
         try:
-            if process_update(key, uid, token, update, db_path=db_path) == "handled":
+            # Edit 69: process off-loop — synchronous Bot API HTTP
+            # (up to 15s) used to block EVERY helper's inline
+            # answer behind one slow callback.
+            if await asyncio.to_thread(
+                    process_update, key, uid, token, update,
+                    db_path) == "handled":
                 processed += 1
         except Exception as e:
             # One bad update must never kill the poll loop.
@@ -3291,6 +3334,17 @@ async def run():
     """The supervisor: re-read the helper rows every ~30s and
     start/stop one poll task per token. Works with ZERO helper
     tokens set (idle, re-checking)."""
+    # Edit 69 PANEL ROOT CAUSE: every helper long-poll occupies a
+    # default-executor thread for ~35s (asyncio.to_thread). The
+    # default pool is min(32, cpu+4) — on Railway's small CPU
+    # that is ~6 threads, so once a 7th helper (new user) was
+    # added, ALL threads sat in getUpdates and inline_query
+    # answers / take_over starved: «پنل برای قدیمیا باز نمیشه».
+    # A dedicated large pool makes helper count irrelevant.
+    import concurrent.futures
+    asyncio.get_running_loop().set_default_executor(
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=64, thread_name_prefix="helper"))
     ensure_poll_tables()
     tasks = {}
     current = {}

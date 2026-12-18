@@ -27,6 +27,8 @@ def normalize_phone(raw, prefix="+98"):
     n = re.sub(r"[\s\-()]", "", str(raw))
     if not n:
         return ""
+    if n.startswith("00"):  # Edit 69: 00244... intl form
+        n = "+" + n[2:]
     if n.startswith("+"):
         digits = n[1:]
     elif n.startswith("0"):
