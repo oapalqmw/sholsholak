@@ -1559,6 +1559,14 @@ def effective_assignment(desired, prev, connected_by, handover,
             else:
                 effective[uid] = want  # trial authorization
             continue
+        if trial and connected_was:
+            # Edit 82 handover wait: source still running the
+            # session; target connect-gate waits for peer stop.
+            # Extend trial instead of failback-flapping.
+            effective[uid] = want
+            rec["deadline"] = now + 60
+            handover[uid] = rec
+            continue
         if trial:  # expired without connected proof
             effective[uid] = was
             handover[uid] = {
@@ -1622,6 +1630,32 @@ def account_assigned_here(uid, identity=None, path=None):
         # the next sync instead of double-running it.
         return identity["is_active_server"]
     return assignment[int(uid)] == identity["this_server"]
+
+
+def peer_running_uid(uid, hb, now=None):
+    """Edit 82 hard single-runner lease: peer heartbeat fresh
+    (<=90s) AND uid in peer running/connected = peer owns the
+    session right now; connecting here too = AUTH_KEY_DUPLICATED
+    = Telegram revokes the session (accounts logged out)."""
+    now = time.time() if now is None else now
+    if not isinstance(hb, dict):
+        return False
+    if now - float(hb.get("at") or 0) > 90:
+        return False
+    uids = list(hb.get("running_uids") or []) + \
+        list(hb.get("connected_uids") or [])
+    return int(uid) in [int(u) for u in uids]
+
+
+def login_pinned_here(uid, identity=None, path=None):
+    """Edit 82: login state machine runs on ONE server only —
+    the account's assigned server. Both polling the replicated
+    self_login row raced send_code/sign_in with different
+    clients/hashes, so entered codes never worked."""
+    identity = identity or server_identity(path=path)
+    if not identity["has_peer"]:
+        return True
+    return account_assigned_here(uid, identity, path)
 
 
 def known_session_uids(uids):
@@ -2099,7 +2133,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 81,
+        "action": "server_sync", "v": 2, "sync_v": 82,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8576,6 +8610,24 @@ class SelfBot:
                 return False
         except Exception as e:
             log("split assignment check failed:", e)
+        # Edit 82 hard lease: never connect while peer heartbeat
+        # says it runs this account (same session both servers
+        # revokes it). Wait for peer stop + next sync.
+        try:
+            _ident82 = server_identity()
+            if _ident82["has_peer"] and _main_state_get(
+                    "split_failover", "0") != "1":
+                _hb82 = json.loads(_main_state_get(
+                    "server_hb_" + _ident82["peer_server"], "")
+                    or "null")
+                if peer_running_uid(self.owner_id, _hb82):
+                    log("split lease: peer still runs %s; "
+                        "waiting for handover stop"
+                        % self.owner_id)
+                    self._auth_retry_after = time.time() + 15
+                    return False
+        except Exception as e:
+            log("split lease check failed:", e)
         sess = get_session()
         if not sess:
             return False
@@ -8611,8 +8663,16 @@ class SelfBot:
                     "keeping it and retrying later")
                 return await self._auth_failed()
         except (AuthKeyUnregisteredError, AuthKeyDuplicatedError) as e:
-            log("session auth error (%s); keeping the stored "
-                "session and retrying later" % type(e).__name__)
+            # Edit 82: revoked/duplicated auth key is DEFINITIVE
+            # — retrying forever looked like logged-out with no
+            # path back. Clear dead session, clean re-login.
+            log("session revoked (%s); clearing dead session "
+                "for clean re-login" % type(e).__name__)
+            try:
+                clear_session()
+            except Exception:
+                pass
+            set_login("failed", error="سشن باطل شده — دوباره لاگین کن")
             return await self._auth_failed()
         except Exception as e:
             log("authorization check failed:", e)
@@ -18818,6 +18878,8 @@ class SelfBot:
 
     async def poll_login(self):
         """Drive the mini-app login state machine (one row, id=1)."""
+        if not login_pinned_here(self.owner_id):
+            return  # Edit 82: other server owns login
         row = get_login_row()
         if not row:
             return
@@ -18924,10 +18986,19 @@ class SelfBot:
             code = (row.get("code") or "").strip()
             phone = self.pending_phone or normalize_phone(row.get("phone") or "")
             if not self.client:
-                # Restarted mid-login: the code request belonged to the
-                # old client, so ask for a fresh code instead of failing.
-                set_login("code_requested", code="", password="")
-                return
+                # Edit 82: restarted mid-login — phone_code_hash
+                # is persisted in DB; recreate client and sign in
+                # with stored hash instead of requesting a NEW
+                # code (which invalidated the entered code loop).
+                api_id, api_hash = get_api_creds()
+                if not api_id or not api_hash or not row.get(
+                        "phone_code_hash"):
+                    set_login("failed", error="کد منقضی شده — دوباره بفرست")
+                    return
+                self.client = TelegramClient(
+                    StringSession(), api_id, api_hash)
+                await asyncio.wait_for(
+                    self.client.connect(), timeout=60)
             if not phone or not code:
                 set_login("failed", error="کد نرسید — دوباره تلاش کن")
                 return
@@ -19215,6 +19286,15 @@ class SelfBot:
                     self.handler_registered = False
         except Exception as e:
             log("supervisor: split refresh failed:", e)
+            # Edit 82: unknown assignment = spawn NOTHING new;
+            # spawning all double-runs sessions vs peer.
+            try:
+                if server_identity()["has_peer"]:
+                    log("supervisor: assignment unknown; "
+                        "not spawning this pass")
+                    return
+            except Exception:
+                return
         now = time.time()
         for uid, proc in list(self._child_procs.items()):
             if proc.poll() is not None:
