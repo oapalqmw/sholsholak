@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=96", {
+      return fetch("api.php?v=98", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=96 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=98 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
