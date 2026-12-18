@@ -1236,7 +1236,13 @@ def server_identity(state=None, path=None):
     own = _clean_domain(os.environ.get("RAILWAY_PUBLIC_DOMAIN", ""))
     sid = (os.environ.get("TEROR_SERVER_ID", "") or "").strip().lower()
     if sid not in ("old", "new"):
-        sid = "new" if own and new_domain and own == new_domain else "old"
+        # Edit 81: a stale migration copy can record the OLD
+        # domain as state['domain'] (new_domain == old_domain);
+        # that made the OLD server identify as "new", gate the
+        # owner self/helper off, and kill owner پنل while subs
+        # on the real new server worked.
+        sid = "new" if own and new_domain and own == new_domain \
+            and new_domain != old_domain else "old"
     active = "new" if state.get("active") == "new" else "old"
     # Edit 71 — ROOT CAUSE of «پنل اصلا کار نمیکنه» after Edit 70:
     # state['active'] lives in each volume's OWN railway_migration
@@ -1269,8 +1275,11 @@ def server_identity(state=None, path=None):
         else "سرور اصلی (قبلی)",
         "is_active_server": sid == active,
         "peer_server": peer,
-        "peer_domain": peer_env_domain or (
-            old_domain if peer == "old" else new_domain),
+        "peer_domain": (peer_env_domain or (
+            old_domain if peer == "old" else new_domain))
+        if (peer_env_domain or (
+            old_domain if peer == "old" else new_domain)) != own
+        else "",
         "old_domain": old_domain,
         "new_domain": new_domain,
         # TEROR_SERVER_ID=new alone proves a peer exists (the
@@ -1455,7 +1464,7 @@ def account_prereqs(uid):
 
 def effective_assignment(desired, prev, connected_by, handover,
                          now=None, epoch=0, prereq_ok=None,
-                         target_fresh=None):
+                         target_fresh=None, running_by=None):
     """Edit 75 pure handover state machine (all accounts).
     desired: split partition. prev: effective cache. connected_by:
     {server:[uids proved connected]}. Returns (effective,
@@ -1466,6 +1475,7 @@ def effective_assignment(desired, prev, connected_by, handover,
     now = int(time.time()) if now is None else int(now)
     connected_by = connected_by or {}
     handover = {int(k): dict(v) for k, v in (handover or {}).items()}
+    handover_in = {k: dict(v) for k, v in handover.items()}
     effective, events = {}, []
     for uid, want in desired.items():
         uid = int(uid)
@@ -1493,6 +1503,8 @@ def effective_assignment(desired, prev, connected_by, handover,
             if rec.get("status") == "committed" and since \
                     and now - since > SPLIT_CONNECTED_GRACE_SEC \
                     and not connected_want \
+                    and uid not in ((running_by or {}).get(want)
+                                    or []) \
                     and (target_fresh is None
                          or target_fresh.get(want, True)):
                 other = "old" if want == "new" else "new"
@@ -1572,6 +1584,13 @@ def effective_assignment(desired, prev, connected_by, handover,
         events.append(
             "split handover trial uid=%d %s->%s (proof within "
             "%ds or failback)" % (uid, was, want, SPLIT_TRIAL_SEC))
+    # Edit 81: monotonic seq per record so handover merge never
+    # lets an equal-timestamp stale copy overwrite a newer
+    # transition (flapping between the two supervisors).
+    for _uid, _rec in handover.items():
+        _old = (handover_in.get(_uid) or {})
+        if _rec != _old:
+            _rec["seq"] = int(_old.get("seq") or 0) + 1
     return effective, handover, events
 
 
@@ -1851,6 +1870,23 @@ def _sync_apply_tables(conn, tables, allow):
                     row.get("key") or "").startswith(
                         _SYNC_STATE_SKIP):
                 continue
+            if table == "helper_panel_state":
+                # Edit 81: panel photo file_id/pending are LOCAL
+                # runtime state of the helper polling HERE;
+                # a peer bundle overwriting them mid-summon
+                # emptied the inline result (پنل نمیاد).
+                try:
+                    cur = conn.execute(
+                        "SELECT panel_photo_file_id, "
+                        "panel_photo_pending FROM "
+                        "helper_panel_state WHERE user_id=?",
+                        (row.get("user_id"),)).fetchone()
+                except Exception:
+                    cur = None
+                if cur and cur[0]:
+                    row = dict(row)
+                    row["panel_photo_file_id"] = cur[0]
+                    row["panel_photo_pending"] = cur[1]
             conn.execute(
                 "INSERT OR REPLACE INTO %s (%s) VALUES (%s)"
                 % (table, ",".join(use),
@@ -2063,7 +2099,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 80,
+        "action": "server_sync", "v": 2, "sync_v": 81,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -2269,9 +2305,11 @@ def refresh_split(running_uids, live_uids, state):
                     continue
                 uid = int(k)
                 cur = local_ho.get(uid) or {}
-                if int(v.get("since") or v.get("started") or 0) >= \
-                        int(cur.get("since")
-                            or cur.get("started") or 0):
+                if (int(v.get("seq") or 0),
+                        int(v.get("since") or v.get("started") or 0)) > \
+                        (int(cur.get("seq") or 0),
+                         int(cur.get("since")
+                             or cur.get("started") or 0)):
                     local_ho[uid] = v
                     changed = True
             if changed:
@@ -2315,7 +2353,12 @@ def refresh_split(running_uids, live_uids, state):
         for uid, want in desired.items():
             if want == this and uid != OWNER_ID:
                 pr = account_prereqs(uid)
-                prereq_ok[uid] = all(pr.values())
+                # Edit 81: helper is OPTIONAL (some accounts
+                # legitimately have none — panel text fallback).
+                # Requiring it failback-looped helperless
+                # accounts every cooldown, forever.
+                prereq_ok[uid] = bool(pr.get("session")
+                                      and pr.get("api_creds"))
                 if not prereq_ok[uid]:
                     log("split trial prereqs uid=%d session=%s "
                         "api_creds=%s helper=%s" % (
@@ -2324,7 +2367,11 @@ def refresh_split(running_uids, live_uids, state):
         assignment, handover, events = effective_assignment(
             desired, prev_effective, connected_by,
             _handover_load(), now=int(now), epoch=cfg["epoch"],
-            prereq_ok=prereq_ok, target_fresh=target_fresh)
+            prereq_ok=prereq_ok, target_fresh=target_fresh,
+            running_by={this: [int(u) for u in running_uids],
+                        peer: [int(u) for u in
+                               (hb_peer.get("running_uids")
+                                or [])]})
         for ev in events:
             log(ev)
         _handover_save(handover)
