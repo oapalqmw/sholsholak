@@ -6812,17 +6812,33 @@ function anonSelfDb($accountId)
     }
 }
 // Queue mini_<action> into the account's own db; returns nonce.
+function terorEncryptSecret89($plain, $nonce)
+{
+    // Edit 89: HMAC-keystream encrypt-then-MAC (bot token key);
+    // plaintext password never stored in helper_actions.
+    $key = hash("sha256", TOKEN, true);
+    $ks = "";
+    for ($i = 0; strlen($ks) < strlen($plain); $i++) {
+        $ks .= hash_hmac("sha256", $nonce . chr($i), $key, true);
+    }
+    $ct = $plain ^ substr($ks, 0, strlen($plain));
+    $mac = hash_hmac("sha256", $nonce . $ct, $key, true);
+    return base64_encode($ct . $mac);
+}
 function anonQueueSelfAction($accountId, $action, $payload)
 {
     $accountId = (int)$accountId;
     $pdo = anonSelfDb($accountId);
     if (!$pdo) return false;
-    try {
-        $nonce = bin2hex(random_bytes(8));
-    } catch (Exception $e) {
-        $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
-    }
     $payload = is_array($payload) ? $payload : [];
+    $nonce = (string)($payload["_nonce"] ?? "");
+    if ($nonce === "") {
+        try {
+            $nonce = bin2hex(random_bytes(8));
+        } catch (Exception $e) {
+            $nonce = dechex(time()) . dechex(mt_rand(0, 0xffffff));
+        }
+    }
     $payload["_nonce"] = $nonce;
     try {
         $pdo->prepare(
