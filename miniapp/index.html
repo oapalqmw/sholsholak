@@ -2365,7 +2365,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=81", {
+      return fetch("api.php?v=82", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3716,11 +3716,11 @@
         var page = phb ? (phb.age_sec || 0) : null;
         var psync = phb && phb.sync_v !== null
           && phb.sync_v !== undefined ? phb.sync_v : null;
-        if ((psync !== null && psync < 81)
+        if ((psync !== null && psync < 82)
             || page === null || page > 300) {
           peerWarn77 = "⚠️ " + srvLabel77(ident70.peer_server)
             + " (سرور مقابل) به‌روز/زنده نیست"
-            + (psync !== null && psync < 81
+            + (psync !== null && psync < 82
               ? ": نسخه‌ی همگام‌سازیش قدیمیه (sync_v=" + psync
                 + "، باید 80 باشه)" : "")
             + (page === null
@@ -3736,7 +3736,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=81 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=82 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
