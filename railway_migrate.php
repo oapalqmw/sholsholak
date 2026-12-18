@@ -2226,7 +2226,7 @@ if (!defined('RM_PEER_STALE_SEC')) {
 // other service never redeployed (the «users still on new»
 // confusion after switching back to old).
 if (!defined('RM_SYNC_V')) {
-    define('RM_SYNC_V', 77);
+    define('RM_SYNC_V', 78);
 }
 
 /* Edit 77 — ONE canonical label per server, used by every
@@ -2608,7 +2608,21 @@ function rm_peer_health($pdo, $identity, $heartbeats, $now = null)
     $syncOld = !empty($identity['has_peer'])
         && $syncV !== null && $syncV < RM_SYNC_V;
     $warning = null;
-    if (!empty($identity['has_peer']) && ($syncOld || $stale)) {
+    $authErr = null;
+    try {
+        $rawAuth = rm_state_kv_get($pdo, 'sync_auth_error', '');
+        $authErr = $rawAuth ? json_decode($rawAuth, true) : null;
+    } catch (Throwable $e) {
+    }
+    if (!empty($identity['has_peer']) && is_array($authErr)
+        && ($now - (int)($authErr['at'] ?? 0)) < 3600) {
+        $warning = '⛔ همگام‌سازی دو سرور رد شد: BOT_TOKEN دو سرور '
+            . 'یکی نیست (اثر انگشت این سرور '
+            . ($authErr['mine_fp'] ?? '?') . '، سرور مقابل '
+            . ($authErr['peer_fp'] ?? '?') . '). تا توکن هر دو '
+            . 'سرویس Railway دقیقاً یکی نشه، هیچ سلفی روی سرور '
+            . 'مقابل بالا نمیاد. Variables هر دو سرویس رو چک کن.';
+    } elseif (!empty($identity['has_peer']) && ($syncOld || $stale)) {
         $reasons = [];
         if ($syncOld) {
             $reasons[] = 'نسخه‌ی همگام‌سازیش قدیمیه (sync_v='
@@ -3676,6 +3690,16 @@ function rm_apply_account_bundle($pdo, $bundle, $dbDir, $opts = [])
         }
     }
 
+    // Edit 78 ROOT: fresh peer local rows (empty login/state)
+    // with NO session looked "pre-replication/newer" and every
+    // real bundle was skipped forever. Session bundle always
+    // wins over a local copy without a session.
+    $bundleHasSession = rm_bundle_has_session($bundle);
+    $localHasSession = rm_bundle_has_session(
+        ['main' => $local['main'], 'user' => $local['user']]);
+    if ($bundleHasSession && !$localHasSession) {
+        $force = true;
+    }
     if (!$force) {
         if ($bundleFp !== '' && ($bundleFp === $localFp
             || ($meta !== null
@@ -3758,6 +3782,33 @@ function rm_apply_account_bundle($pdo, $bundle, $dbDir, $opts = [])
                 'error' => 'apply failed: ' . get_class($e)];
     }
 
+    // Edit 78: supervisor spawns from selfbot_accounts; create
+    // the row if bundle carried session but no account row.
+    if ($ownerId === 0 || $uid !== $ownerId) {
+        try {
+            $pdo->exec('CREATE TABLE IF NOT EXISTS selfbot_accounts '
+                . '(user_id INTEGER PRIMARY KEY, expires_at INTEGER '
+                . 'DEFAULT 0, status TEXT DEFAULT \'active\')');
+            $cols = rm_bundle_columns($pdo, 'selfbot_accounts');
+            $st = $pdo->prepare('SELECT 1 FROM selfbot_accounts '
+                . 'WHERE user_id = ?');
+            $st->execute([$uid]);
+            if (!$st->fetchColumn()) {
+                $use = array_values(array_intersect(
+                    ['user_id', 'expires_at', 'status'], $cols));
+                $vals = ['user_id' => $uid, 'expires_at' => 0,
+                         'status' => 'active'];
+                $pdo->prepare('INSERT INTO selfbot_accounts ('
+                    . implode(',', $use) . ') VALUES ('
+                    . implode(',', array_fill(0, count($use), '?'))
+                    . ')')->execute(array_map(
+                        function ($c) use ($vals) { return $vals[$c]; },
+                        $use));
+                $rowsApplied++;
+            }
+        } catch (Throwable $e) {
+        }
+    }
     // Meta stores the LOCAL canonical fingerprint of what now
     // sits on disk (peer fingerprints may canonicalise slightly
     // differently) plus the bundle fingerprint for same-checks.
