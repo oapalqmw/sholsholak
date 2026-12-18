@@ -1362,7 +1362,15 @@ def split_config():
     # تنظیمات ریلوی (split_explicit=1, set by railway_split_set).
     # A split_mode left over from tests/sync must never gate the
     # owner self — that is what kept پنل dead after Edit 71.
-    if _main_state_get("split_explicit", "0") != "1":
+    # Edit 87 SAFE ROLLBACK: a split_explicit=1 stored before
+    # Edit 87 (the enable that killed every account moved to
+    # the new server) must NEVER take effect again. Split is
+    # forced OFF until Ali explicitly re-enables it AFTER
+    # Edit 87, which sets split_explicit87=1 (railway_split_set
+    # via rm_split_config_set). Stale bundles/configs from a
+    # pre-87 peer carry no explicit87 and stay off.
+    if _main_state_get("split_explicit", "0") != "1" \
+            or _main_state_get("split_explicit87", "0") != "1":
         mode = "off"
     try:
         ratio = int(_main_state_get("split_ratio_new", "50") or 50)
@@ -1378,6 +1386,7 @@ def split_config():
         updated = 0
     return {"mode": "split" if mode == "split" else "off",
             "explicit": mode == "split",
+            "explicit87": mode == "split",
             "ratio_new": max(0, min(100, ratio)), "epoch": epoch,
             "updated_at": updated}
 
@@ -1670,13 +1679,19 @@ def account_assigned_here(uid, identity=None, path=None):
     identity = identity or server_identity(path=path)
     if not identity["has_peer"]:
         return True
-    if _main_state_get("split_failover", "0", path) == "1":
+    # Edit 87: failover exemption ONLY after a post-87 explicit
+    # split enable. In safe rollback the new server NEVER runs
+    # a session/helper/login — not even if old looks down
+    # (that "helpful" takeover is what revoked sessions).
+    if _main_state_get("split_failover", "0", path) == "1" \
+            and _main_state_get("split_explicit87", "0", path) == "1":
         return True
     if int(uid) == OWNER_ID:
         # Edit 75: owner home is old regardless of split/active.
         return identity["this_server"] == OWNER_HOME_SERVER
     if _main_state_get("split_mode", "off", path) != "split" \
-            or _main_state_get("split_explicit", "0", path) != "1":
+            or _main_state_get("split_explicit", "0", path) != "1" \
+            or _main_state_get("split_explicit87", "0", path) != "1":
         # Edit 80 ROOT (owner پنل dead, subs fine): split OFF
         # used to mean NO gate — BOTH servers ran every self and
         # polled every helper token (getUpdates Conflict, owner
@@ -1723,7 +1738,12 @@ def login_pinned_here(uid, identity=None, path=None):
     # sync, process_up read stale) — «در حال راه‌اندازیه» forever.
     # After login the session replicates and assignment/lease
     # hands the account to its split server.
-    return bool(identity["is_active_server"])
+    # Edit 87 SAFE ROLLBACK supersedes Edit 85: login ONLY on
+    # the OLD server, wherever the webhook/mini-app landed.
+    # Mini-app api.php on the new server proxies to old, so
+    # code_requested is written in old's DB and consumed here;
+    # a session created on new died with every moved account.
+    return identity["this_server"] == OWNER_HOME_SERVER
 
 
 def known_session_uids(uids):
@@ -2213,7 +2233,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 86,
+        "action": "server_sync", "v": 2, "sync_v": 87,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -2395,13 +2415,19 @@ def refresh_split(running_uids, live_uids, state):
         if (_r_at > cfg.get("updated_at", 0)
                 or (_r_at == cfg.get("updated_at", 0)
                     and _r_epoch > cfg.get("epoch", 0))):
-            cfg = {"mode": data73.get("mode") or "off",
-                   "explicit": bool(data73.get("explicit")),
+            _exp87 = bool(data73.get("explicit87"))
+            cfg = {"mode": (data73.get("mode") or "off")
+                   if _exp87 else "off",
+                   "explicit": bool(data73.get("explicit"))
+                   and _exp87,
+                   "explicit87": _exp87,
                    "ratio_new": int(data73.get("ratio_new") or 50),
                    "epoch": _r_epoch, "updated_at": _r_at}
             _main_state_set("split_mode", cfg["mode"])
             _main_state_set("split_explicit",
-                            "1" if data73.get("explicit") else "0")
+                            "1" if cfg["explicit"] else "0")
+            _main_state_set("split_explicit87",
+                            "1" if _exp87 else "0")
             _main_state_set("split_ratio_new", str(cfg["ratio_new"]))
             _main_state_set("split_epoch", str(cfg["epoch"]))
             _main_state_set("split_updated_at",
@@ -2507,10 +2533,11 @@ def refresh_split(running_uids, live_uids, state):
         if state.get("failover"):
             log("split: peer is back — leaving failover")
         state["failover"] = False
-    elif not state.get("failover") \
+    elif cfg["mode"] == "split" and not state.get("failover") \
             and now - state.get("last_peer_ok", now) \
             > SPLIT_FAILOVER_AFTER_SEC \
             and not _peer_health_ok(identity["peer_domain"]):
+        # Edit 87: no failover in safe rollback (cfg off).
         state["failover"] = True
         log("split: peer unreachable for >%ds and health probe "
             "failed — FAILOVER: running all accounts here"
@@ -19374,9 +19401,9 @@ class SelfBot:
                             run_here70.add(uid70)
                     elif target70 == ident70["this_server"]:
                         run_here70.add(uid70)
-                # Edit 85: pending login runs HERE if this is the
-                # active server, even if split assigns peer.
-                if ident70["is_active_server"]:
+                # Edit 87: pending login runs ONLY on old
+                # (supersedes Edit 85 active-server rule).
+                if ident70["this_server"] == OWNER_HOME_SERVER:
                     for uid70 in list(active - run_here70):
                         try:
                             _lr = get_login_row(user_db_path(uid70)) or {}

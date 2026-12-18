@@ -392,8 +392,12 @@ def _gate_assigned_helpers(out, main_db):
         if not ident["has_peer"]:
             _STOOD_DOWN70[0] = frozenset()
             return out
+        # Edit 87: failover exemption only post-87 explicit
+        # split; safe rollback = new server polls NO helper.
         failover = M._main_state_get(
-            "split_failover", "0", main_db) == "1"
+            "split_failover", "0", main_db) == "1" and \
+            M._main_state_get(
+                "split_explicit87", "0", main_db) == "1"
         if failover:
             _STOOD_DOWN70[0] = frozenset()
             return out
