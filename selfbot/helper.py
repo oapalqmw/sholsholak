@@ -1775,6 +1775,11 @@ def handle_inline_query(uid, token, query, db_path=None):
         })
     state = M.get_panel_state(uid, path=db_path)
     file_id = str(state.get("panel_photo_file_id") or "")
+    # Edit 97: a photo file_id from a PREVIOUS helper bot (or a
+    # diverged db) makes Telegram reject answerInlineQuery —
+    # the self saw no_result forever (main owners). Answer,
+    # CHECK the result, and on rejection clear the file_id
+    # (mirrored to both dbs) and answer the text article.
     if file_id:
         result = {
             "type": "photo",
@@ -1787,18 +1792,31 @@ def handle_inline_query(uid, token, query, db_path=None):
             "reply_markup": {"inline_keyboard": home_keyboard(
                 M.get_state("panel_pending_token", "", path=db_path))},
         }
-    else:
-        result = {
-            "type": "article",
-            "id": "panel",
-            "title": "پنل سلف اتکر",
-            "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
-            "input_message_content": {
-                "message_text": MENU_TEXT, "parse_mode": "HTML",
-            },
-            "reply_markup": {"inline_keyboard": main_menu_keyboard(
-                M.get_state("panel_pending_token", "", path=db_path))},
-        }
+        res = bot_api(token, "answerInlineQuery", {
+            "inline_query_id": qid, "cache_time": 0,
+            "results": json.dumps([result], ensure_ascii=False),
+        })
+        if res and res.get("ok"):
+            return res
+        log("helper %d: photo inline answer rejected (%s) — "
+            "clearing stale file_id, answering text"
+            % (int(uid), (res or {}).get("description") or res))
+        try:
+            M.set_panel_state(uid, panel_photo_file_id="",
+                              panel_photo_pending=0)
+        except Exception:
+            pass
+    result = {
+        "type": "article",
+        "id": "panel",
+        "title": "پنل سلف اتکر",
+        "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
+        "input_message_content": {
+            "message_text": MENU_TEXT, "parse_mode": "HTML",
+        },
+        "reply_markup": {"inline_keyboard": main_menu_keyboard(
+            M.get_state("panel_pending_token", "", path=db_path))},
+    }
     return bot_api(token, "answerInlineQuery", {
         "inline_query_id": qid, "cache_time": 0,
         "results": json.dumps([result], ensure_ascii=False),

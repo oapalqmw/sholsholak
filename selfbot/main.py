@@ -896,12 +896,31 @@ def _ensure_state_table96(c, path=None):
     _STATE_TABLE_DONE96.add(_key96)
 
 
+_PANEL_STATE_KEYS97 = ("panel_pending_token", "panel_photo_minute",
+                      "inline_outbox")
+
+
+def _is_panel_state_key97(key):
+    k = str(key or "")
+    return k in _PANEL_STATE_KEYS97 or k.startswith("inline_reg_")
+
+
 def get_state(key, default="", path=None):
     try:
         with db(path) as c:
             _ensure_state_table96(c, path)
             r = c.execute("SELECT value FROM selfbot_state WHERE key = ?", (key,)).fetchone()
-            return r[0] if r else default
+            if r and r[0] not in (None, ""):
+                return r[0]
+            if r and not _is_panel_state_key97(key):
+                return r[0]
+        # Edit 97: panel keys may live in the main db (helper
+        # discovered there) while the self reads its own — check
+        # both before declaring the key empty.
+        if path is None and _is_panel_state_key97(key) and \
+                os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
+            return get_state(key, default, path=MAIN_DB_PATH)
+        return r[0] if r else default
     except Exception as e:
         log("state read failed:", e)
         return default
@@ -918,6 +937,13 @@ def set_state(key, value, path=None):
             )
     except Exception as e:
         log("state write failed:", e)
+    # Edit 97: mirror panel keys to the main db too.
+    if path is None and _is_panel_state_key97(key):
+        try:
+            if os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
+                set_state(key, value, path=MAIN_DB_PATH)
+        except Exception:
+            pass
 
 
 
@@ -2347,7 +2373,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 96,
+        "action": "server_sync", "v": 2, "sync_v": 97,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -3837,56 +3863,108 @@ def ensure_helper_table(path=None):
         )
 
 
+def _helper_row_one(uid, path):
+    ensure_helper_table(path)
+    with db(path) as c:
+        r = c.execute(
+            "SELECT * FROM self_helper WHERE user_id = ?",
+            (uid,)).fetchone()
+        return dict(r) if r else None
+
+
 def get_helper(user_id=None, path=None):
-    """The stored helper-bot row for one account, or None when no
-    helper is set for them. user_id defaults to this process's
-    account."""
+    """The stored helper row. Edit 97: rows can exist in BOTH the
+    own db and the main db (oldest/main-owner accounts) with
+    different tokens — the self summoned one helper while the
+    poller answered another, so inline never landed. Newest
+    set_at wins and is mirrored into the other db (self-heal)."""
     uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
-    try:
-        ensure_helper_table(path)
-        with db(path) as c:
-            r = c.execute(
-                "SELECT * FROM self_helper WHERE user_id = ?", (uid,)
-            ).fetchone()
-            if r:
-                return dict(r)
-        # Edit 89: a NEW user's helper row can land in the MAIN
-        # db (sync/bundle) while their self reads its own db —
-        # summon said no_helper and پنل broke for new users.
-        if path is None and os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
-            return get_helper(uid, path=MAIN_DB_PATH)
+    if path is not None:
+        try:
+            return _helper_row_one(uid, path)
+        except Exception as e:
+            log("helper read failed:", e)
+            return None
+    rows = []
+    for pth in _panel_db_paths(None):
+        try:
+            row = _helper_row_one(uid, pth)
+            if row and (row.get("token") or ""):
+                rows.append((int(row.get("set_at") or 0), pth, row))
+        except Exception as e:
+            log("helper read failed:", e)
+    if not rows:
         return None
-    except Exception as e:
-        log("helper read failed:", e)
-        return None
+    rows.sort(key=lambda t: t[0])
+    _ts, _pth, best = rows[-1]
+    if len(rows) > 1 and len({r[2].get("token") for r in rows}) > 1:
+        log("panel: divergent helper rows healed "
+            "(newest @%s wins)" % (best.get("username") or "?"))
+        for _t, pth, _r in rows:
+            try:
+                ensure_helper_table(pth)
+                with db(pth) as c:
+                    c.execute(
+                        "INSERT OR REPLACE INTO self_helper "
+                        "(user_id, token, bot_id, username, set_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (uid, best.get("token"),
+                         best.get("bot_id"),
+                         best.get("username") or "",
+                         int(best.get("set_at") or time.time())))
+            except Exception:
+                pass
+    return best
 
 
 def set_helper_row(token, bot_id, username, user_id=None, path=None):
     uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
-    ensure_helper_table(path)
-    with db(path) as c:
-        c.execute(
-            "INSERT OR REPLACE INTO self_helper "
-            "(user_id, token, bot_id, username, set_at) VALUES (?, ?, ?, ?, ?)",
-            (uid, token, int(bot_id) if bot_id else None,
-             username or "", int(time.time())),
-        )
+    old = None
+    try:
+        old = get_helper(uid, path=path)
+    except Exception:
+        pass
+    for pth in _panel_db_paths(path):
+        ensure_helper_table(pth)
+        with db(pth) as c:
+            c.execute(
+                "INSERT OR REPLACE INTO self_helper "
+                "(user_id, token, bot_id, username, set_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (uid, token, int(bot_id) if bot_id else None,
+                 username or "", int(time.time())))
+    # Edit 97: a DIFFERENT helper bot invalidates the stored
+    # panel photo file_id (file_ids are per-bot) — answering
+    # inline with it is rejected forever. Clear it on change.
+    if old and (old.get("token") or "") != (token or ""):
+        try:
+            set_panel_state(uid, panel_photo_file_id="",
+                            panel_photo_pending=0)
+            log("panel: helper changed — stale photo cleared")
+        except Exception:
+            pass
 
 
 def delete_helper_row(user_id=None, path=None):
-    """Edit 39 — remove one account's helper row (command 20,
-    second form). Returns True when a row was actually deleted."""
     uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
-    try:
-        ensure_helper_table(path)
-        with db(path) as c:
-            cur = c.execute(
-                "DELETE FROM self_helper WHERE user_id = ?", (uid,)
-            )
-            return cur.rowcount > 0
-    except Exception as e:
-        log("helper delete failed:", e)
-        return False
+    deleted = False
+    for pth in _panel_db_paths(path):
+        try:
+            ensure_helper_table(pth)
+            with db(pth) as c:
+                cur = c.execute(
+                    "DELETE FROM self_helper WHERE user_id = ?",
+                    (uid,))
+                deleted = deleted or cur.rowcount > 0
+        except Exception as e:
+            log("helper delete failed:", e)
+    if deleted:
+        try:
+            set_panel_state(uid, panel_photo_file_id="",
+                            panel_photo_pending=0)
+        except Exception:
+            pass
+    return deleted
 
 
 # ---- Edit 42: the helper panel state + actions (glass menu) ----
@@ -3986,32 +4064,80 @@ def _ensure_panel_tables(path=None):
         )
 
 
-def get_panel_state(user_id=None, path=None):
-    """The helper panel state for one account (defaults when no row
-    exists yet). user_id defaults to this process's account."""
-    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
+def _panel_db_paths(path=None):
+    """Edit 97 ROOT (panel dead ONLY for the two main owners):
+    panel state lived in TWO places — the account's own db (self
+    writes panel_photo_file_id / clears it on retry) and the MAIN
+    db (helper discovered from a main-db helper row reads/writes
+    THERE). For the oldest accounts (Rudi + the added main owner)
+    the rows diverged: the helper kept answering inline with a
+    stale/invalid photo file_id from the main db, Telegram
+    rejected every answer, and the self's clear/retry wrote the
+    OTHER db — a loop that could never heal, while newer users
+    (single consistent db) were fine. Now every panel-state
+    read merges both dbs and every write mirrors to both, so
+    divergence is impossible going forward and legacy divergence
+    self-heals on the first summon."""
+    if path is not None:
+        return [path]
+    paths = [DB_PATH]
     try:
-        _ensure_panel_tables(path)
-        with db(path) as c:
-            r = c.execute(
-                "SELECT * FROM helper_panel_state WHERE user_id = ?", (uid,)
-            ).fetchone()
-            state = dict(_PANEL_STATE_DEFAULTS)
-            if r:
-                for k in _PANEL_STATE_FIELDS:
-                    if k in r.keys() and r[k] is not None:
-                        state[k] = r[k]
-            return state
-    except Exception as e:
-        log("panel state read failed:", e)
+        if os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
+            paths.append(MAIN_DB_PATH)
+    except Exception:
+        pass
+    return paths
+
+
+def _get_panel_state_one(uid, path):
+    _ensure_panel_tables(path)
+    with db(path) as c:
+        r = c.execute(
+            "SELECT * FROM helper_panel_state WHERE user_id = ?",
+            (uid,)).fetchone()
+    if not r:
+        return None
+    state = dict(_PANEL_STATE_DEFAULTS)
+    for k in _PANEL_STATE_FIELDS:
+        if k in r.keys() and r[k] is not None:
+            state[k] = r[k]
+    state["_updated_at"] = int(r["updated_at"] or 0) \
+        if "updated_at" in r.keys() else 0
+    return state
+
+
+def get_panel_state(user_id=None, path=None):
+    """Merged panel state across own+main db (newest row wins;
+    a legacy non-empty photo survives a newer empty one until a
+    mirrored clear lands in both)."""
+    uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
+    rows = []
+    for pth in _panel_db_paths(path):
+        try:
+            row = _get_panel_state_one(uid, pth)
+            if row:
+                rows.append(row)
+        except Exception as e:
+            log("panel state read failed:", e)
+    if not rows:
         return dict(_PANEL_STATE_DEFAULTS)
+    rows.sort(key=lambda r: r.get("_updated_at", 0))
+    state = dict(rows[-1])
+    if not str(state.get("panel_photo_file_id") or ""):
+        for row in reversed(rows[:-1]):
+            if str(row.get("panel_photo_file_id") or ""):
+                state["panel_photo_file_id"] = \
+                    row["panel_photo_file_id"]
+                break
+    state.pop("_updated_at", None)
+    return state
 
 
 def set_panel_state(user_id=None, path=None, **fields):
-    """Upsert panel state fields for one account (user_id defaults
-    to this process's account). Unknown fields are ignored."""
+    """Upsert panel state, mirrored to own+main db (Edit 97)."""
     uid = SELFBOT_OWNER_ID if user_id is None else int(user_id)
-    fields = {k: v for k, v in fields.items() if k in _PANEL_STATE_FIELDS}
+    fields = {k: v for k, v in fields.items()
+              if k in _PANEL_STATE_FIELDS}
     if not fields:
         return
     for k in _PANEL_STATE_INT_FIELDS:
@@ -4020,22 +4146,24 @@ def set_panel_state(user_id=None, path=None, **fields):
                 fields[k] = int(fields[k])
             except (TypeError, ValueError):
                 fields[k] = 0
-    try:
-        _ensure_panel_tables(path)
-        with db(path) as c:
-            cols = list(fields.keys())
-            placeholders = ", ".join("?" for _ in cols)
-            sets = ", ".join(
-                "%s = excluded.%s" % (k, k) for k in cols + ["updated_at"]
-            )
-            c.execute(
-                "INSERT INTO helper_panel_state (user_id, %s, updated_at) "
-                "VALUES (?, %s, ?) ON CONFLICT(user_id) DO UPDATE SET %s"
-                % (", ".join(cols), placeholders, sets),
-                [uid] + [fields[k] for k in cols] + [int(time.time())],
-            )
-    except Exception as e:
-        log("panel state write failed:", e)
+    for pth in _panel_db_paths(path):
+        try:
+            _ensure_panel_tables(pth)
+            with db(pth) as c:
+                cols = list(fields.keys())
+                placeholders = ", ".join("?" for _ in cols)
+                sets = ", ".join(
+                    "%s = excluded.%s" % (k, k)
+                    for k in cols + ["updated_at"])
+                c.execute(
+                    "INSERT INTO helper_panel_state "
+                    "(user_id, %s, updated_at) VALUES (?, %s, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET %s"
+                    % (", ".join(cols), placeholders, sets),
+                    [uid] + [fields[k] for k in cols]
+                    + [int(time.time())])
+        except Exception as e:
+            log("panel state write failed:", e)
 
 
 def clear_panel_spam(user_id=None, path=None):
@@ -10526,8 +10654,8 @@ class SelfBot:
                 hint = None
         clicked, token = await self._summon_inline(
             event.chat_id, "پنل", "panel", hint=hint)
-        if clicked is False and self._panel_last_fail == "no_result" \
-                and (helper or {}).get("token"):
+        if clicked is False and (helper or {}).get("token") \
+                and self._panel_last_fail != "timeout":
             # Edit 88: no inline result = helper not answering:
             # its webhook may still point at the new server
             # (proxy) so getUpdates on old never sees the
@@ -10541,13 +10669,17 @@ class SelfBot:
                     timeout=10)
             except Exception:
                 pass
-            if photo_ready:
-                set_panel_state(self.owner_id,
-                                panel_photo_file_id="",
-                                panel_photo_pending=0)
-                photo_ready = False
-            log("panel: no inline result — webhook cleared, "
-                "retrying text panel")
+            # Edit 97: ALWAYS clear the photo (mirrored to both
+            # dbs) — a stale file_id in either db poisoned every
+            # retry for the main owners.
+            set_panel_state(self.owner_id,
+                            panel_photo_file_id="",
+                            panel_photo_pending=0)
+            self._last_panel_file_id = ""
+            photo_ready = False
+            log("panel: summon failed (%s) — webhook+photo "
+                "cleared, retrying text panel"
+                % self._panel_last_fail)
             # Edit 89: a NEW helper may not be polled yet
             # (rescan/takeover) — retry a few times over ~6s
             # instead of one 1s retry then text fallback.
@@ -12125,6 +12257,8 @@ class SelfBot:
                 evt = _PanelChatEvent(self, chat_id)
                 if await self.summon_helper_panel(evt):
                     done("پنل فرستاده شد")
+                elif await self._panel_text_fallback(evt):
+                    done("پنل متنی فرستاده شد")
                 else:
                     done("پنل هلپر احضار نشد — هلپر ست شده؟ "
                          "دستور «پنل» رو توی چت بزن")
