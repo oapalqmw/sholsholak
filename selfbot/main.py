@@ -1121,6 +1121,26 @@ def server_identity(state=None, path=None):
     if sid not in ("old", "new"):
         sid = "new" if own and new_domain and own == new_domain else "old"
     active = "new" if state.get("active") == "new" else "old"
+    # Edit 71 — ROOT CAUSE of «پنل اصلا کار نمیکنه» after Edit 70:
+    # state['active'] lives in each volume's OWN railway_migration
+    # copy and the copies DIVERGE on switch/rollback (switch sets
+    # active=new on the OLD copy; rollback sets active=old on the
+    # NEW copy). Both instances then believed the OTHER was
+    # webhook-active, each cached an assignment giving every
+    # account to the peer, and BOTH disconnected the owner self
+    # and stood their helpers down — پنل dead everywhere. The
+    # only authority both sides can agree on is Telegram itself:
+    # getWebhookInfo's URL domain. refresh_split probes it and
+    # caches webhook_active_server; a fresh cache (<10 min) wins
+    # over the diverging state copy here.
+    try:
+        _wa = _main_state_get("webhook_active_server", "", path)
+        _wa_at = float(_main_state_get(
+            "webhook_active_at", "0", path) or 0)
+        if _wa in ("old", "new") and time.time() - _wa_at < 600:
+            active = _wa
+    except Exception:
+        pass
     peer = "old" if sid == "new" else "new"
     return {
         "this_server": sid,
@@ -1224,6 +1244,12 @@ def account_assigned_here(uid, identity=None, path=None):
         return True
     if _main_state_get("split_failover", "0", path) == "1":
         return True
+    if _main_state_get("split_mode", "off", path) != "split":
+        # Edit 71: split OFF = everything on the webhook-active
+        # server. A stale assignment cache (written while the
+        # diverging state copies disagreed) must never override
+        # that — it disconnected the owner on BOTH servers.
+        return identity["is_active_server"]
     assignment = assignment_cache_load(path)
     if int(uid) not in assignment:
         # Unknown account: only the active server adopts it (it
@@ -1278,6 +1304,72 @@ def _peer_health_ok(domain, timeout=5):
         return False
 
 
+def _resolve_webhook_active(identity):
+    """Edit 71: ask Telegram which domain holds the webhook —
+    the one fact both diverging DB copies must agree on.
+    Cached 60s in selfbot_state; on success also self-heals the
+    local railway_migration copy's active flag. Returns
+    'old'/'new'/None (probe failed / domain unknown)."""
+    now = time.time()
+    try:
+        cached = _main_state_get("webhook_active_server", "")
+        cached_at = float(_main_state_get(
+            "webhook_active_at", "0") or 0)
+    except Exception:
+        cached, cached_at = "", 0
+    if cached in ("old", "new") and now - cached_at < 60:
+        return cached
+    token = os.environ.get("BOT_TOKEN", "") or ""
+    if not token:
+        return cached if cached in ("old", "new") else None
+    try:
+        req = urllib.request.Request(
+            "https://api.telegram.org/bot%s/getWebhookInfo" % token,
+            headers={"User-Agent": "teror-server-sync"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        url = ((data.get("result") or {}).get("url") or "")
+        domain = _clean_domain(url)
+    except Exception as e:
+        log("webhook probe failed (keeping last known active):",
+            e.__class__.__name__)
+        return cached if cached in ("old", "new") else None
+    resolved = None
+    if domain and domain == identity.get("old_domain"):
+        resolved = "old"
+    elif domain and domain == identity.get("new_domain"):
+        resolved = "new"
+    elif domain and domain == identity.get("this_domain"):
+        resolved = identity["this_server"]
+    if not resolved:
+        return cached if cached in ("old", "new") else None
+    _main_state_set("webhook_active_server", resolved)
+    _main_state_set("webhook_active_at", str(int(now)))
+    st = migration_state()
+    if st.get("active") != resolved:
+        log("split: local migration copy said active=%s, "
+            "Telegram webhook says %s — self-healing"
+            % (st.get("active"), resolved))
+        st["active"] = resolved
+        try:
+            with db(MAIN_DB_PATH) as c:
+                c.execute(
+                    "CREATE TABLE IF NOT EXISTS railway_migration "
+                    "(id INTEGER PRIMARY KEY CHECK (id = 1), "
+                    "state_json TEXT NOT NULL, "
+                    "updated_at INTEGER NOT NULL)")
+                c.execute(
+                    "INSERT INTO railway_migration "
+                    "(id, state_json, updated_at) VALUES (1, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET "
+                    "state_json = excluded.state_json, "
+                    "updated_at = excluded.updated_at",
+                    (json.dumps(st, ensure_ascii=False), int(now)))
+        except Exception as e:
+            log("migration active self-heal failed:", e)
+    return resolved
+
+
 def refresh_split(running_uids, live_uids, state):
     """One supervisor split tick (blocking; call via to_thread).
 
@@ -1291,6 +1383,12 @@ def refresh_split(running_uids, live_uids, state):
     failing — a partition can still double-run, see the UI note.
     """
     identity = server_identity()
+    if identity["has_peer"]:
+        # Edit 71: resolve active from Telegram's webhook before
+        # deciding who runs what (diverging state copies made
+        # BOTH sides peer and killed پنل everywhere).
+        if _resolve_webhook_active(identity):
+            identity = server_identity()
     now = time.time()
     state.setdefault("started_at", now)
     state.setdefault("last_peer_ok", state["started_at"])
