@@ -8,6 +8,8 @@ require_once "config.php";
 require_once "database.php";
 require_once "security.php";
 require_once "functions.php";
+// Edit 87: webhook state only on old (proxy from new).
+terorProxyToOld87("/index.php");
 
 $update = json_decode(
     file_get_contents("php://input"),

@@ -2226,7 +2226,7 @@ if (!defined('RM_PEER_STALE_SEC')) {
 // other service never redeployed (the «users still on new»
 // confusion after switching back to old).
 if (!defined('RM_SYNC_V')) {
-    define('RM_SYNC_V', 86);
+    define('RM_SYNC_V', 87);
 }
 
 /* Edit 77 — ONE canonical label per server, used by every
@@ -2362,7 +2362,11 @@ function rm_split_config($pdo)
 {
     $mode = (string)rm_state_kv_get($pdo, 'split_mode', 'off');
     // Edit 72: only an explicit owner enable counts.
-    if ((string)rm_state_kv_get($pdo, 'split_explicit', '0') !== '1') {
+    // Edit 87 SAFE ROLLBACK: pre-87 split_explicit=1 is void;
+    // split stays OFF until Ali re-enables after Edit 87
+    // (rm_split_config_set sets split_explicit87=1).
+    if ((string)rm_state_kv_get($pdo, 'split_explicit', '0') !== '1'
+        || (string)rm_state_kv_get($pdo, 'split_explicit87', '0') !== '1') {
         $mode = 'off';
     }
     if ($mode !== 'split') {
@@ -2373,6 +2377,7 @@ function rm_split_config($pdo)
     return [
         'mode' => $mode,
         'explicit' => $mode === 'split',
+        'explicit87' => $mode === 'split',
         'ratio_new' => $ratio,
         'epoch' => (int)rm_state_kv_get($pdo, 'split_epoch', '0'),
         'updated_at' => (int)rm_state_kv_get($pdo, 'split_updated_at', '0'),
@@ -2387,6 +2392,9 @@ function rm_split_config_set($pdo, $mode, $ratioNew, $now = null)
     $epoch = $cur['epoch'] + 1;
     rm_state_kv_set($pdo, 'split_mode', $mode);
     rm_state_kv_set($pdo, 'split_explicit',
+        $mode === 'split' ? '1' : '0');
+    // Edit 87: this explicit set IS the post-87 re-enable.
+    rm_state_kv_set($pdo, 'split_explicit87',
         $mode === 'split' ? '1' : '0');
     rm_state_kv_set($pdo, 'split_ratio_new', (string)$ratioNew);
     rm_state_kv_set($pdo, 'split_epoch', (string)$epoch);
@@ -2421,10 +2429,14 @@ function rm_split_config_adopt($pdo, $remote)
             && $rEpoch <= $cur['epoch'])) {
         return false;
     }
+    // Edit 87: stale pre-87 config (no explicit87) adopts OFF.
     $mode = (($remote['mode'] ?? '') === 'split'
-        && !empty($remote['explicit'])) ? 'split' : 'off';
+        && !empty($remote['explicit'])
+        && !empty($remote['explicit87'])) ? 'split' : 'off';
     rm_state_kv_set($pdo, 'split_mode', $mode);
     rm_state_kv_set($pdo, 'split_explicit',
+        $mode === 'split' ? '1' : '0');
+    rm_state_kv_set($pdo, 'split_explicit87',
         $mode === 'split' ? '1' : '0');
     rm_state_kv_set($pdo, 'split_ratio_new',
         (string)max(0, min(100, (int)($remote['ratio_new'] ?? 50))));
@@ -2893,6 +2905,7 @@ function rm_split_view($pdo, $state, $cfg, $accounts, $ownerId = 0)
     return [
         'identity' => $identity,
         'mode' => $split['mode'],
+        'explicit87' => !empty($split['explicit87']),
         'ratio_new' => $split['ratio_new'],
         'epoch' => $split['epoch'],
         'updated_at' => $split['updated_at'],

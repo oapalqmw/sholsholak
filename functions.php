@@ -9266,6 +9266,66 @@ function terorServerIdentity()
     ];
 }
 
+
+/* Edit 87 SAFE ROLLBACK proxy: webhook + mini-app api may land
+ * on the NEW server (webhook-active=new), but ALL state writes
+ * and login must happen on OLD only — divergent DB copies and
+ * sessions created on new are what killed every moved account.
+ * On new, forward the raw request to old (HMAC-signed with the
+ * bot token so old can tell a real proxy hop) and relay the
+ * response verbatim. If old is unreachable: mini-app gets a
+ * visible Persian error, webhook gets 500 so Telegram retries
+ * — never write locally on new and diverge. */
+function terorProxyToOld87($path)
+{
+    if (!empty($_SERVER['HTTP_X_TEROR_PROXY87'])) {
+        return; // already a proxy hop; process locally
+    }
+    $id = terorServerIdentity();
+    if (($id['this_server'] ?? 'old') !== 'new') {
+        return;
+    }
+    $old = trim((string)($id['old_domain'] ?? ''));
+    $own = trim((string)($id['this_domain'] ?? ''));
+    if ($old === '' || $old === $own) {
+        return;
+    }
+    $body = (string)file_get_contents('php://input');
+    $sig = hash_hmac('sha256', $body, (string)TOKEN);
+    $ctx = stream_context_create(['http' => [
+        'method' => 'POST',
+        'header' => "Content-Type: application/json\r\n"
+            . "X-Teror-Proxy87: " . $sig . "\r\n",
+        'content' => $body,
+        'timeout' => 25,
+        'ignore_errors' => true,
+    ]]);
+    $resp = @file_get_contents('https://' . $old . $path, false, $ctx);
+    if ($resp === false) {
+        error_log('proxy87: old server unreachable for ' . $path);
+        if (strpos($path, 'api.php') !== false) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code(502);
+            echo json_encode(['ok' => false, 'error' =>
+                'سرور اصلی در دسترس نیست — چند لحظه دیگه دوباره تلاش کن.'],
+                JSON_UNESCAPED_UNICODE);
+        } else {
+            http_response_code(500);
+            echo 'proxy87 old unreachable';
+        }
+        exit;
+    }
+    $code = 200;
+    foreach (($http_response_header ?? []) as $h) {
+        if (preg_match('#^HTTP/\S+ (\d+)#', $h, $m)) {
+            $code = (int)$m[1];
+        }
+    }
+    http_response_code($code);
+    echo $resp;
+    exit;
+}
+
 /* One-line Persian indicator for مشخصات-style text surfaces. */
 function terorServerLineFa()
 {
