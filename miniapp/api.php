@@ -358,7 +358,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 82, "legacy_route" => true,
+        "ok" => true, "sync_v" => 83, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
@@ -694,6 +694,13 @@ switch ($action) {
         }
         removeMainOwner((int)$target["id"]);
         apiOut(["ok" => true, "message" => "اونر اصلی حذف شد."]);
+
+    case "reset_all_accounts_login":
+        if (!$isMain) apiOut(["ok" => false, "error" => "فقط اونر اصلی."], 403);
+        if (empty($input["confirm"])) apiOut(["ok" => false, "error" => "اول تأیید کن."], 400);
+        $n83 = resetAllAccountsLogin();
+        apiOut(["ok" => true, "count" => $n83,
+            "message" => "🧹 اطلاعات ورود " . $n83 . " اکانت پاک شد — همه دوباره لاگین بزنن."]);
 
     case "tokens_backup":
         // Edit 63: backup of ALL bot tokens (توکن‌ها box).

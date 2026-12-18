@@ -2365,7 +2365,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=82", {
+      return fetch("api.php?v=83", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3716,11 +3716,11 @@
         var page = phb ? (phb.age_sec || 0) : null;
         var psync = phb && phb.sync_v !== null
           && phb.sync_v !== undefined ? phb.sync_v : null;
-        if ((psync !== null && psync < 82)
+        if ((psync !== null && psync < 83)
             || page === null || page > 300) {
           peerWarn77 = "⚠️ " + srvLabel77(ident70.peer_server)
             + " (سرور مقابل) به‌روز/زنده نیست"
-            + (psync !== null && psync < 82
+            + (psync !== null && psync < 83
               ? ": نسخه‌ی همگام‌سازیش قدیمیه (sync_v=" + psync
                 + "، باید 80 باشه)" : "")
             + (page === null
@@ -3736,7 +3736,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=82 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=83 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -3981,7 +3981,38 @@
     host.appendChild(box);
     paintList();
   }
+  function buildResetAccountsBox(host){
+    if (myRole !== "main_owner") return;
+    var box = manageBox("پاکسازی اطلاعات اکانت‌ها");
+    box.id = "resetAccountsBox";
+    var note = document.createElement("div");
+    note.className = "list-empty";
+    note.textContent = "سشن و وضعیت ورود همه اکانت‌ها (خودت و کاربرا) پاک می‌شه تا تمیز دوباره لاگین بزنن. اشتراک و هلپرها می‌مونن.";
+    box.appendChild(note);
+    var armed = false;
+    var btn = submitBtn("پاکسازی اطلاعات اکانت‌ها", function(b){
+      if (!armed) {
+        armed = true;
+        b.textContent = "مطمئنی؟ دوباره بزن تا پاک بشه";
+        setTimeout(function(){ armed = false;
+          b.textContent = "پاکسازی اطلاعات اکانت‌ها"; }, 6000);
+        return;
+      }
+      b.disabled = true;
+      api("reset_all_accounts_login", {confirm: 1}).then(function(res){
+        b.disabled = false; armed = false;
+        b.textContent = "پاکسازی اطلاعات اکانت‌ها";
+        if (res && res.ok) { toast("✅ " + res.message); haptic("success"); }
+        else toast("❌ " + ((res && res.error) || t("err_generic")), true);
+      }).catch(function(){ b.disabled = false;
+        toast("❌ " + t("err_conn"), true); });
+    });
+    btn.id = "resetAccountsBtn";
+    box.appendChild(btn);
+    host.appendChild(box);
+  }
   function buildAdvancedSettings(host){
+    buildResetAccountsBox(host);
     buildSpeedBox(host);
     buildAnonAccessBox(host);
     buildMainOwnerBox(host);
