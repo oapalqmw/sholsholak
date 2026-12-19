@@ -497,6 +497,11 @@ DL_MAX_BYTES = 100 * 1024 * 1024
 CACHE_GLOBAL_MAX_BYTES = 80 * 1024 * 1024
 STORAGE_RESERVE_BYTES = 40 * 1024 * 1024
 TEMP_MAX_AGE_SECONDS = 900
+# Edit 105 — Ali asked for the manual پاکسازی فضای ذخیره on a
+# 30-minute timer. Protect only the last 2 minutes (in-flight
+# download/panel temp); everything older disposable goes.
+AUTO_WIPE105_INTERVAL_SECONDS = 1800
+AUTO_WIPE105_PROTECT_SECONDS = 120
 # Edit 60 — emergency headroom: cleanup evicts oldest dl/cache
 # until at least this much of the volume is free again, so DB
 # writes (webhook dedupe, state, sessions) never hit a full disk.
@@ -2588,7 +2593,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 104,
+        "action": "server_sync", "v": 2, "sync_v": 105,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -3174,6 +3179,7 @@ def counter_state_save(counter, path=None):
         "inline_message_id": str(
             counter.get("inline_message_id") or ""),
         "reg": str(counter.get("reg") or ""),
+        "started_at": int(counter.get("started_at") or 0),
     }), path=path)
 
 
@@ -3185,17 +3191,18 @@ def counter_state_load(path=None):
         data = json.loads(get_state("counter_state", "", path) or "{}")
     except Exception:
         data = {}
-    if not isinstance(data, dict) or not data.get("chat_id"):
-        # Pre-fix rows only knew the chat: resume counting there
-        # from zero (the old counter message is unknown).
-        try:
-            chat_id = int(get_state("counter_chat", "0", path) or 0)
-        except (TypeError, ValueError):
-            chat_id = 0
-        if not chat_id:
-            return None
-        data = {"chat_id": chat_id, "count": 0, "msg_id": 0,
-                "via_helper": False}
+    if not isinstance(data, dict) or not data.get("chat_id") \
+            or not (data.get("msg_id")
+                    or data.get("inline_message_id")):
+        # Edit 105 ROOT («یهو وسط چت میاد پیام های شمارش شده رو
+        # میفرسته»): a persisted counter with NO edit target
+        # (pre-fix row / start send failed / message deleted)
+        # used to RECREATE its message on the next chat message
+        # — a surprise send mid-chat, possibly days later after
+        # a restart. No target = dead counter: clear it, never
+        # send. Only an explicit شمارش پیام روشن sends one.
+        counter_state_save(None, path=path)
+        return None
     return {
         "chat_id": int(data.get("chat_id") or 0),
         "count": int(data.get("count") or 0),
@@ -3203,6 +3210,7 @@ def counter_state_load(path=None):
         "via_helper": bool(data.get("via_helper")),
         "inline_message_id": str(data.get("inline_message_id") or ""),
         "reg": str(data.get("reg") or ""),
+        "started_at": int(data.get("started_at") or 0),
     }
 
 
@@ -3754,6 +3762,53 @@ def cleanup_storage(base_dir=None, now=None, dl_max_bytes=None,
     if any(stats.values()):
         log("storage cleanup:", stats)
     return stats
+
+
+def auto_storage_wipe105(base_dir=None, now=None,
+                         protect_seconds=None):
+    """Edit 105 — automatic پاکسازی فضای ذخیره every 30 min
+    (Ali: manual tap freed 466 files / 60.3 MB and he kept
+    doing it by hand). Same disposable set as the manual wipe
+    (dl/ + every selfbot/anon cache recursive + root temp/log),
+    with ONE safety difference: files touched in the last
+    AUTO_WIPE105_PROTECT_SECONDS are kept, so an in-flight
+    download/conversion/panel temp is never pulled mid-write.
+    DBs, sessions, pidfiles and state are never included
+    (_disposable_entries101). Recent rows pointing at deleted
+    cache files have media_path cleared; the dl ledger is
+    pruned to files that still exist. Returns (files, bytes)."""
+    base = _storage_base_dir(base_dir)
+    now = time.time() if now is None else float(now)
+    protect = (AUTO_WIPE105_PROTECT_SECONDS
+               if protect_seconds is None
+               else float(protect_seconds))
+    files = 0
+    freed = 0
+    for mtime, fpath, size in _disposable_entries101(base):
+        if mtime > now - protect:
+            continue
+        try:
+            os.remove(fpath)
+        except OSError:
+            continue
+        files += 1
+        freed += size
+        db_path = _db_path_for_cache_dir(
+            os.path.dirname(fpath), base)
+        if db_path:
+            _clear_recent_media_path(fpath, db_path)
+    try:
+        ledger = _dl_ledger()
+        live = {k: v for k, v in ledger.items()
+                if os.path.exists(os.path.join(base, "dl", k))}
+        if len(live) != len(ledger):
+            _dl_ledger_save(live)
+    except Exception:
+        pass
+    if files:
+        log("auto storage wipe105: %d files, %.1f MB freed"
+            % (files, freed / 1048576.0))
+    return files, freed
 
 
 def prune_old_db_rows(base_dir=None, now=None):
@@ -9102,13 +9157,28 @@ class _AutoclickerTransport:
         await self.bot.client(LeaveChannelRequest(ent))
 
     async def click(self, msg, button_text):
-        """Edit 95: click on the FRESHEST copy of the message.
-        Uploader bots edit their gate message in place («✅ عضو
-        شدم | فعال سازی»); clicking the stored object raised
-        GetBotCallbackAnswerRequest "message ID is invalid"
-        while Ali's manual tap on the edited message worked.
-        Refetch by id from the same peer first; fall back to
-        the stored object when the refetch finds nothing."""
+        """Edit 95/105: click the stored message FIRST; only a
+        stale/invalid-id failure refetches the freshest copy
+        (same id, edited in place) and retries once. Edit 95
+        refetched history before EVERY click and the engine
+        refetched again in _click_fresh — two extra MTProto
+        history requests per episode; in a fast 11-12 episode
+        run that burst hits Telegram's request flood limit
+        around episode 10 (Telethon then sleeps silently),
+        which is exactly Ali's «قسمت ۱۰ کند میشه بعدش سریع
+        میشه». Direct-first keeps the stale recovery, drops
+        the redundant requests."""
+        try:
+            await msg.click(text=button_text)
+            return
+        except Exception as e:
+            blob = str(e)
+            if not ("message ID is invalid" in blob
+                    or "MESSAGE_ID_INVALID" in blob
+                    or "GetBotCallbackAnswerRequest" in blob
+                    or "message_id_invalid" in blob.lower()):
+                raise
+            log("autoclicker click stale, refetching:", e)
         fresh = None
         try:
             peer = getattr(msg, "peer_id", None) \
@@ -9625,6 +9695,8 @@ class SelfBot:
         # Edit 52 — متفرقه/بازی/پاکسازی/اتو کلیکر runtime state.
         self._presence_chat = 0       # chat the typing action targets
         self._counter = None          # {chat_id, count, msg_id}
+        self._counter_editing105 = False  # Edit 105 tick serializer
+        self._counter_dirty105 = False
         self._games = {}              # (chat_id,msg_id) -> game dict
         self._cleanup_scan = None     # last پاکسازی اکانت scan
         self._lastseen_state = None   # last known online bool
@@ -13160,7 +13232,10 @@ class SelfBot:
                          "همون‌جا بزن")
                 else:
                     total = await self._counter_set(on, chat_id)
-                    if on:
+                    if on and total < 0:
+                        done("🔢 شمارش پیام روشن نشد — پیام شمارش "
+                             "فرستاده نشد، دوباره تلاش کن.")
+                    elif on:
                         done("🔢 شمارش پیام روشن شد — از پیام بعدی "
                              "شمرده می‌شه.")
                     else:
@@ -17994,7 +18069,8 @@ class SelfBot:
 
         self._counter = {"chat_id": int(chat_id), "count": 0,
                          "msg_id": 0, "via_helper": False,
-                         "inline_message_id": ""}
+                         "inline_message_id": "",
+                         "started_at": int(time.time())}
         counter_state_save(self._counter)
         text = "<b>🔢 شمارش پیام: 0</b>"
         reg = "hreg:counter:" + secrets.token_hex(4)
@@ -18018,6 +18094,14 @@ class SelfBot:
                     getattr(msg, "id", 0) or 0)
             except Exception as e:
                 log("counter start failed:", e)
+        if not (self._counter.get("msg_id")
+                or self._counter.get("inline_message_id")):
+            # Edit 105: the counter message never landed — do
+            # NOT persist an armed counter that would surprise-
+            # send on some later chat message. Report failure.
+            self._counter = None
+            counter_state_save(None)
+            return -1
         counter_state_save(self._counter)
         return 0
 
@@ -18026,7 +18110,12 @@ class SelfBot:
             or self._panel_chat_id(payload)
         on = bool(payload.get("on"))
         total = await self._counter_set(on, chat_id)
-        if on:
+        if on and total < 0:
+            self.edit_panel(
+                "<b>🔢 شمارش پیام روشن نشد</b> — پیام شمارش "
+                "فرستاده نشد، دوباره تلاش کن.",
+                keyboard=panel_back_keyboard())
+        elif on:
             self.edit_panel(
                 "<b>🔢 شمارش پیام روشن شد</b> — از پیام بعدی شمرده می‌شه.",
                 keyboard=panel_back_keyboard())
@@ -19053,6 +19142,11 @@ class SelfBot:
         running number. خاموش stops and reports the total."""
         chat_id = int(getattr(event, "chat_id", 0) or 0)
         total = await self._counter_set(on, chat_id)
+        if on and total < 0:
+            await self._notify(
+                event, "شمارش پیام روشن نشد — پیام شمارش "
+                       "فرستاده نشد، دوباره تلاش کن")
+            return
         if not on:
             await self._notify(
                 event, "شمارش پیام خاموش شد — جمعاً %d پیام" % total)
@@ -19064,11 +19158,26 @@ class SelfBot:
 
     async def _counter_tick(self, event):
         """One more counted message (called for every message in
-        the counter chat after it was turned on)."""
+        the counter chat after it was turned on).
+
+        Edit 105 ROOT («یهو وسط چت میاد پیام های شمارش شده رو
+        میفرسته»): ticks are spawned per message, so a busy chat
+        ran many ticks concurrently; their edits collided
+        (not-modified/flood), the edit "failed", and the old
+        code RECREATED the counter message — a brand-new send
+        mid-chat. A persisted counter whose message was deleted
+        (or a legacy row with no target) did the same days
+        later. Now: ticks only INCREMENT; one serialized editor
+        edits the EXISTING message with the latest count
+        (coalesced); a tick NEVER sends a message. If the edit
+        target is really gone (3 consecutive failures) the
+        counter stops silently and clears its state — only an
+        explicit شمارش پیام روشن ever sends a counter."""
         if not self_is_on():
             return
         if self._counter is None:
             # Restart (or a fresh instance): resume persisted.
+            # counter_state_load clears target-less rows (105).
             self._counter = counter_state_load()
         counter = self._counter
         if not counter:
@@ -19083,63 +19192,69 @@ class SelfBot:
             return
         counter["count"] += 1
         counter_state_save(counter)
-        text = "<b>🔢 شمارش پیام: %d</b>" % counter["count"]
-        # Edit 54 — شمارش پیام counts until turned off (no
-        # expiry, persisted across restart/deploy). If the edit
-        # target died (message deleted / stale inline id from an
-        # aged state), recreate the counter message in the same
-        # chat WITHOUT losing the count, instead of counting
-        # silently into a dead message forever.
-        edited = False
+        if getattr(self, "_counter_editing105", False):
+            # Editor already running: it re-reads the latest
+            # count when it loops, so just mark dirty.
+            self._counter_dirty105 = True
+            return
+        self._counter_editing105 = True
         try:
-            if counter.get("inline_message_id"):
-                # Edit 62: sync Bot API HTTP off the event loop.
-                edited = await asyncio.to_thread(
-                    self._helper_inline_edit,
-                    counter["inline_message_id"], text,
-                    keyboard=[[{"text": "توقف شمارش",
-                                "callback_data":
-                                    counter.get("reg") or "hreg:counter:x",
-                                "style": "danger"}]]
-                    if counter.get("reg") else None)
-            elif counter["msg_id"]:
-                await self.client.edit_message(
-                    counter["chat_id"], counter["msg_id"], text,
-                    parse_mode="html")
-                edited = True
-        except Exception as e:
-            log("counter edit failed:", e)
-        if not edited and not counter.get("_recreating"):
-            counter["_recreating"] = True
-            try:
-                import secrets
-                reg = "hreg:counter:" + secrets.token_hex(4)
-                sent = await self._helper_inline_send(
-                    counter["chat_id"], text,
-                    keyboard=[[{"text": "توقف شمارش",
-                                "callback_data": reg,
-                                "style": "danger"}]],
-                    register=reg)
-                if sent is not None:
-                    counter["msg_id"] = int(
-                        sent.get("msg_id") or 0)
-                    counter["via_helper"] = True
-                    counter["inline_message_id"] = str(
-                        sent.get("inline_message_id") or "")
-                    counter["reg"] = reg
-                elif self.client:
-                    msg = await self.client.send_message(
-                        counter["chat_id"], text,
-                        parse_mode="html")
-                    self._mark_own(msg)
-                    counter["msg_id"] = int(
-                        getattr(msg, "id", 0) or 0)
-                    counter["inline_message_id"] = ""
-                counter_state_save(counter)
-            except Exception as e:
-                log("counter recreate failed:", e)
-            finally:
-                counter.pop("_recreating", None)
+            while True:
+                self._counter_dirty105 = False
+                counter = self._counter
+                if not counter:
+                    return
+                text = "<b>🔢 شمارش پیام: %d</b>" % counter["count"]
+                edited = False
+                try:
+                    if counter.get("inline_message_id"):
+                        # Edit 62: sync Bot API HTTP off loop.
+                        edited = await asyncio.to_thread(
+                            self._helper_inline_edit,
+                            counter["inline_message_id"], text,
+                            keyboard=[[{"text": "توقف شمارش",
+                                        "callback_data":
+                                            counter.get("reg")
+                                            or "hreg:counter:x",
+                                        "style": "danger"}]]
+                            if counter.get("reg") else None)
+                    elif counter["msg_id"] and self.client:
+                        await self.client.edit_message(
+                            counter["chat_id"], counter["msg_id"],
+                            text, parse_mode="html")
+                        edited = True
+                except Exception as e:
+                    # «message is not modified» = already showing
+                    # this count: success, not a dead target.
+                    if "not modified" in str(e).lower():
+                        edited = True
+                    else:
+                        log("counter edit failed:", e)
+                if edited:
+                    counter["_edit_fails105"] = 0
+                else:
+                    counter["_edit_fails105"] = int(
+                        counter.get("_edit_fails105") or 0) + 1
+                    if counter["_edit_fails105"] >= 3:
+                        # Target really gone (deleted/stale id):
+                        # stop silently, NEVER recreate/send.
+                        log("counter target gone; stopping "
+                            "counter (count=%d, no resend)"
+                            % counter["count"])
+                        if self._counter is counter:
+                            self._counter = None
+                        counter_state_save(None)
+                        return
+                if not self._counter_dirty105 and edited:
+                    return
+                if not self._counter_dirty105 and \
+                        counter.get("_edit_fails105", 0) >= 3:
+                    return
+                # Coalesce a burst: brief pause, then edit once
+                # with the newest count instead of per message.
+                await asyncio.sleep(0.4)
+        finally:
+            self._counter_editing105 = False
 
     # ----- Edit 52: پروکسی -----
     async def proxy_command(self, event):
@@ -20014,19 +20129,20 @@ class SelfBot:
 
         async def edit_checklist(snapshot):
             # Edit 100: ONE progress message for the whole run.
-            # Running snapshots are coalesced (max ~1 edit/0.7s,
+            # Running snapshots are coalesced (max ~1 edit/1.5s,
+            # Edit 105: 0.7s edits flood-limited around ep.10;
             # latest wins) so many episodes cannot flood edits
             # into failure; prompts/final states edit at once.
             important = bool(snapshot.get("prompt")) or \
                 snapshot.get("status") != "running"
             now = time.time()
             if not important and holder["last_edit_at"] and \
-                    now - holder["last_edit_at"] < 0.7:
+                    now - holder["last_edit_at"] < 1.5:
                 holder["pending"] = snapshot
                 if holder["flush_task"] is None or \
                         holder["flush_task"].done():
                     async def _flush100():
-                        await asyncio.sleep(0.75)
+                        await asyncio.sleep(1.55)
                         pend = holder.get("pending")
                         holder["pending"] = None
                         if pend is not None:
@@ -21753,6 +21869,7 @@ class SelfBot:
         asyncio.create_task(self.panel_idle_loop())
         last_beat = 0
         last_prune = time.time()
+        last_auto_wipe105 = time.time()  # Edit 105: first in 30m
         last_reconnect_check = 0
         while True:
             now = time.time()
@@ -21868,6 +21985,18 @@ class SelfBot:
             # Edit 79: supervisor runs in _supervisor_loop task
             # (started at run() entry), not here — this loop may
             # never be reached on an unconfigured fresh peer.
+            # Edit 105 — automatic پاکسازی فضای ذخیره every
+            # 30 minutes, owner process only (it wipes the whole
+            # volume's disposable set, like Ali's manual tap),
+            # off the event loop, 2-minute in-flight protection.
+            if self.is_owner and \
+                    now - last_auto_wipe105 >= \
+                    AUTO_WIPE105_INTERVAL_SECONDS:
+                last_auto_wipe105 = now
+                try:
+                    await asyncio.to_thread(auto_storage_wipe105)
+                except Exception as e:
+                    log("auto storage wipe105 failed:", e)
             try:
                 await self._check_reset_all_requested()
             except Exception as e:

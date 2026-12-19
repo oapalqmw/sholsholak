@@ -2485,10 +2485,11 @@ class AutoclickerEngine:
             self._last_bot_text = text
         return msg
 
-    async def _history_msgs(self):
+    async def _history_msgs(self, limit=None):
         try:
             history = await self.transport.history(
-                self.bot, self.history_limit)
+                self.bot,
+                self.history_limit if limit is None else int(limit))
         except Exception:
             return []
         out = []
@@ -2535,8 +2536,22 @@ class AutoclickerEngine:
                 break
             self._remember(msg)
             msgs[_msg_id(msg) or id(msg)] = msg
-        for msg in await self._history_msgs():
-            msgs.setdefault(_msg_id(msg) or id(msg), msg)
+        # Edit 105: in fast episodes the history merge is one
+        # more MTProto request per episode; with the click
+        # refetches it burst past Telegram's request flood
+        # limit around episode 10 of 11-12 (slow, then fast
+        # again once the bucket refilled — Ali's report). The
+        # live feed already delivers new+edited bot messages,
+        # so when the burst already carries media or buttons
+        # (everything the gate needs) skip history entirely;
+        # a bare-text burst still merges history (Morphin).
+        actionable105 = any(
+            _msg_media(m) or message_buttons(m)
+            for m in msgs.values())
+        if not (self._fast100 and actionable105):
+            for msg in await self._history_msgs(
+                    limit=5 if self._fast100 else None):
+                msgs.setdefault(_msg_id(msg) or id(msg), msg)
         return list(msgs.values())
 
     # -- problem / question asking ---------------------------------------
@@ -3248,7 +3263,12 @@ class AutoclickerEngine:
         actually clicked; non-stale errors raise at once."""
         last_exc = None
         for attempt in range(3):
-            if attempt == 2:
+            # Edit 105: fast episodes click the live message
+            # directly first (no history request); only a stale
+            # error falls into the Edit 95 refetch ladder below.
+            if attempt == 0 and self._fast100:
+                fmsg, ftext = None, None
+            elif attempt == 2:
                 fmsg, ftext = await self._fresh_button_msg(
                     text, exclude_id=_msg_id(msg))
             else:
@@ -4797,6 +4817,7 @@ class AutoclickerEngine:
             self.chain = []
             index = 0
             self._queue_len100 = len(queue)
+            _last_ep_start105 = None
             while index < len(queue):
                 item = queue[index]
                 index += 1
@@ -4830,6 +4851,18 @@ class AutoclickerEngine:
                 self.chain.append((self.bot, self.start_param))
                 self._round_saved = 0
                 self._episode_index100 = index
+                # Edit 105 smooth pacing: fast episodes used to
+                # fire start+history+click+forward back-to-back
+                # (~1-1.5s apart) until Telegram flood-limited
+                # the burst around episode 10, then recovered.
+                # Spread episode starts to >=2.5s apart — a few
+                # seconds over a 12-episode run, no flood cliff.
+                if index > 1 and _last_ep_start105 is not None:
+                    _gap105 = 2.5 - (self.clock.now()
+                                     - _last_ep_start105)
+                    if _gap105 > 0:
+                        await self._sleep(_gap105)
+                _last_ep_start105 = self.clock.now()
                 # Edit 100: every episode after the first is
                 # fast (channels already joined / none seen);
                 # _gate drops to slow only on a NEW channel.
