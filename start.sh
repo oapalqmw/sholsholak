@@ -1,8 +1,10 @@
 #!/bin/sh
 # Edit 62: return freed heap to the OS (OOM 137 loop) and cap PHP.
-export MALLOC_TRIM_THRESHOLD_=65536
-export MALLOC_ARENA_MAX=2
+export MALLOC_TRIM_THRESHOLD_=32768
+export MALLOC_MMAP_THRESHOLD_=65536
+export MALLOC_ARENA_MAX=1
 export PYTHONMALLOC=malloc
+export PYTHONDONTWRITEBYTECODE=1
 # Sholsholak start: PHP webhook bot + Telethon self attacker (Edit 27).
 # Railway gives the port in $PORT; default 8080 for local runs.
 for f in *.php; do php -l "$f" > /dev/null || exit 1; done
@@ -37,9 +39,10 @@ echo "starting selfbot supervisor+self (Edit 94, unbuffered)..."
 echo "starting helper (Edit 94, unbuffered)..." 
 (while true; do python3 -u selfbot/helper.py; echo "helper exited ($?), restarting in 10s"; sleep 10; done) &
 # Edit 81 ROOT (miniapp «خطا در اتصال به سرور»): php -S is
-# single-threaded by default; webhook + 30s bundle sync +
-# miniapp api serialized on ONE worker, so api.php queued
-# behind sync/webhook and the fetch died. 4 workers (PHP>=8.1
-# non-Windows) keep miniapp responsive.
-export PHP_CLI_SERVER_WORKERS=4
-exec php -d memory_limit=160M -d opcache.enable_cli=1 -S 0.0.0.0:${PORT:-8080} router.php
+# single-threaded by default; webhook + miniapp api serialized
+# on ONE worker queued and the fetch died. Edit 102 RAM
+# (983MB/1GB): 2 workers (sync is gone since Edit 92, so
+# webhook+api is the whole load) and opcache shared memory
+# capped at 32MB (default 128MB sat in RAM forever).
+export PHP_CLI_SERVER_WORKERS=2
+exec php -d memory_limit=96M -d opcache.enable_cli=1 -d opcache.memory_consumption=32 -d opcache.interned_strings_buffer=4 -d opcache.max_accelerated_files=2000 -d opcache.jit=0 -S 0.0.0.0:${PORT:-8080} router.php
