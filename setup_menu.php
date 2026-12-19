@@ -21,7 +21,7 @@ start.sh now runs this file on EVERY boot (background, retried):
      queued updates are delivered, not thrown away.
   2. getWebhookInfo verify — the result is printed (CLI log /
      browser JSON) so a wrong webhook is visible, never silent.
-  3. setChatMenuButton -> mini app on THIS domain (?v=98).
+  3. setChatMenuButton -> mini app on THIS domain (?v=99).
 
 Guard: a process that identifies as the second server
 (TEROR_SERVER_ID=new) must NEVER steal the webhook back — it
@@ -51,7 +51,7 @@ if ($serverId94 === "new") {
 $ownDomain94 = getenv("RAILWAY_PUBLIC_DOMAIN")
     ?: "sholsholak-production.up.railway.app";
 $webhookUrl94 = "https://" . $ownDomain94 . "/";
-$miniUrl94 = "https://" . $ownDomain94 . "/miniapp/?v=98";
+$miniUrl94 = "https://" . $ownDomain94 . "/miniapp/?v=99";
 
 // Preserve whatever allowed_updates Telegram already has and add
 // the ones index.php handles — a bare setWebhook would silently
@@ -79,7 +79,7 @@ $result = bot("setChatMenuButton", [
     "menu_button" => json_encode([
         "type" => "web_app",
         "text" => "مینی اپ",
-        // ?v=98 cache-buster: Telegram caches the mini app page,
+        // ?v=99 cache-buster: Telegram caches the mini app page,
         // a new query string forces the new version.
         "web_app" => ["url" => $miniUrl94],
     ]),
