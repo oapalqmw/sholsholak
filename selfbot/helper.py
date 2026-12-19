@@ -95,10 +95,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import main as M  # noqa: E402  (reuse: state/action/toggle/guide/DB code)
 
-try:
-    import requests  # noqa: E402
-except ImportError:  # the Docker image installs it; urllib is the fallback
-    requests = None
+# Edit 102 RAM: no requests import — Bot API is plain urllib
+# (requests was only ever needed for the gfwdev host, Edit 39,
+# and it sat in this process's RSS forever).
 
 LOG_TAG = "[helper]"
 # Long-polling: Telegram holds getUpdates up to this long; the HTTP
@@ -216,9 +215,6 @@ def bot_api(token, method, data, timeout=API_TIMEOUT):
     can monkeypatch it (like main._helper_bot_api)."""
     url = "https://api.telegram.org/bot%s/%s" % (token, method)
     try:
-        if requests is not None:
-            r = requests.post(url, json=data or {}, timeout=timeout)
-            return r.json()
         body = json.dumps(data or {}).encode("utf-8")
         req = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"},
@@ -3561,7 +3557,7 @@ async def run():
     import concurrent.futures
     asyncio.get_running_loop().set_default_executor(
         concurrent.futures.ThreadPoolExecutor(
-            max_workers=32, thread_name_prefix="helper"))  # Edit 101 memory
+            max_workers=16, thread_name_prefix="helper"))  # Edit 102 memory (7 polls + inline headroom)
     log("helper: startup pid=%d — rescanning helper rows"
         % __import__("os").getpid())
     ensure_poll_tables()
@@ -3605,6 +3601,11 @@ async def run():
                 log("helper %d: token picked up, starting poll" % uid)
         except Exception as e:
             log("helper rescan failed:", e)
+        # Edit 102: return heap ~every 5 min (rescan cadence).
+        _trim_n102 = getattr(run, "_trim_n102", 0) + 1
+        run._trim_n102 = _trim_n102
+        if _trim_n102 % 10 == 0:
+            await asyncio.to_thread(M._malloc_trim102)
         await asyncio.sleep(RESCAN_SECONDS)
 
 

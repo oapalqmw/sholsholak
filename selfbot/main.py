@@ -59,31 +59,64 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# Edit 39 — requests at module level (the gfwdev Shorts API JSON:
-# plain urllib truncates that host's ~19 KB response behind some
-# proxies; requests does not). Tests monkeypatch main.requests to
-# stub it. The video download itself is plain urllib (Edit 41 —
-# the downloader bot's ranged structure).
-try:
-    import requests  # noqa: E402
-except ImportError:  # the Docker image installs it; urllib is the fallback
-    requests = None
+# Edit 102 RAM (983MB/1GB, 7 selves + helper + PHP): heavy
+# imports are LAZY. helper.py imports this module for state/DB
+# code, so every module-level import here also sat in the
+# helper's RSS forever — telethon+requests+curl_cffi+ai+gfw
+# were ~half the helper process for code it never calls.
+# requests (Edit 39, gfwdev Shorts JSON only) loads on first
+# use; tests may still monkeypatch main.requests to stub it.
+requests = None
+_requests_tried102 = False
 
-# Edit 41 — curl-cffi lets yt-dlp impersonate Chrome (the
-# downloader bot's structure): when it is installed, the yt-dlp
-# fallback sends Chrome's TLS fingerprint instead of a plain
-# Python one. The Dockerfile installs it; without it yt-dlp runs
-# as before (no --impersonate flag, which would error out).
-try:
-    import curl_cffi  # noqa: F401,E402
-    _HAS_CURL_CFFI = True
-except ImportError:
-    _HAS_CURL_CFFI = False
+
+def _load_requests102():
+    global requests, _requests_tried102
+    if requests is not None or _requests_tried102:
+        return requests
+    _requests_tried102 = True
+    try:
+        import requests as _r102
+        requests = _r102
+    except ImportError:  # urllib is the fallback
+        requests = None
+    return requests
+
+
+# Edit 41 — curl-cffi lets yt-dlp impersonate Chrome. Only its
+# PRESENCE matters here (yt-dlp loads it in its own process);
+# find_spec checks that without importing the native lib.
+import importlib.util as _ilu102  # noqa: E402
+_HAS_CURL_CFFI = _ilu102.find_spec("curl_cffi") is not None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import ai_assistant as _ai61  # noqa: E402
-import gfw_ai as _gfw69  # noqa: E402
+
+class _LazyModule102:
+    """Import-on-first-attribute module proxy (ai/gfw tools are
+    used minutes a day; their code need not sit in 8 processes
+    forever). except-clauses (_gfw69.GfwError) resolve the real
+    class on first use, same as a direct import would."""
+
+    def __init__(self, name):
+        object.__setattr__(self, "_name102", name)
+        object.__setattr__(self, "_mod102", None)
+
+    def _load102(self):
+        mod = object.__getattribute__(self, "_mod102")
+        if mod is None:
+            import importlib
+            mod = importlib.import_module(
+                object.__getattribute__(self, "_name102"))
+            object.__setattr__(self, "_mod102", mod)
+        return mod
+
+    def __getattr__(self, item):
+        return getattr(self._load102(), item)
+
+
+_ai61 = _LazyModule102("ai_assistant")
+_gfw69 = _LazyModule102("gfw_ai")
 from util import (  # noqa: E402
     CHAT_FORMAT_COMMANDS,
     clean_session_string,
@@ -163,88 +196,139 @@ from util import (  # noqa: E402
     VIDEO_LINK_MAX_BYTES,
 )
 
-from telethon import TelegramClient, events  # noqa: E402
-from telethon.errors import (  # noqa: E402
-    AuthKeyDuplicatedError,
-    AuthKeyUnregisteredError,
-    ChatAdminRequiredError,
-    FloodWaitError,
-    PhoneCodeExpiredError,
-    PhoneCodeInvalidError,
-    SendCodeUnavailableError,
-    SessionPasswordNeededError,
-    UserNotParticipantError,
-)
-from telethon.sessions import StringSession  # noqa: E402
-from telethon.tl.functions import PingRequest  # noqa: E402
-from telethon.tl.functions.account import (  # noqa: E402
-    DeleteAccountRequest,
-    GetPasswordRequest,
-    GetPrivacyRequest,
-    SetPrivacyRequest,
-    UpdateProfileRequest,
-    UpdateStatusRequest,
-)
-from telethon.tl.functions.contacts import (  # noqa: E402
-    BlockRequest,
-    GetContactsRequest,
-    UnblockRequest,
-)
-from telethon.tl.functions.channels import (  # noqa: E402
-    DeleteMessagesRequest as ChannelDeleteMessagesRequest,
-    EditAdminRequest,
-    EditBannedRequest,
-    InviteToChannelRequest,
-    LeaveChannelRequest,
-)
-from telethon.tl.functions.messages import (  # noqa: E402
-    AddChatUserRequest,
-    DeleteMessagesRequest as MessageDeleteMessagesRequest,
-    GetMessagesRequest as MessageGetMessagesRequest,
-    DeleteHistoryRequest,
-    ForwardMessagesRequest,
-    SetTypingRequest,
-    UpdatePinnedMessageRequest,
-)
-from telethon.tl.functions.users import GetFullUserRequest  # noqa: E402
-# Edit 86: raw SendCodeRequest — Telethon's send_code_request()
-# auto-issues ResendCodeRequest when the code lands in the app,
-# and Telegram answers SEND_CODE_UNAVAILABLE («all options used»)
-# AFTER a valid code was already sent, failing the whole login.
-# One explicit user tap = exactly one SendCode, never a resend.
-from telethon.tl.functions.auth import (  # noqa: E402
-    SendCodeRequest as AuthSendCodeRequest,
-)
-from telethon.tl.types import (  # noqa: E402
-    ChatAdminRights,
-    ChatBannedRights,
-    CodeSettings,
-    DocumentAttributeAnimated,
-    DocumentAttributeSticker,
-    InputPrivacyKeyStatusTimestamp,
-    InputChannel,
-    InputPrivacyValueAllowAll,
-    InputPrivacyValueAllowChatParticipants,
-    InputPrivacyValueAllowContacts,
-    InputPrivacyValueAllowPremium,
-    InputPrivacyValueAllowUsers,
-    InputPrivacyValueDisallowAll,
-    InputPrivacyValueDisallowChatParticipants,
-    InputPrivacyValueDisallowContacts,
-    InputPeerChannel,
-    InputPeerChat,
-    InputPeerSelf,
-    InputPeerUser,
-    InputPrivacyValueDisallowUsers,
-    InputUser,
-    InputMediaDice,
-    InputStickerSetEmpty,
-    SendMessageGamePlayAction,
-    SendMessageTypingAction,
-    SendMessageUploadVideoAction,
-    UserStatusOffline,
-    UserStatusOnline,
-)  # noqa: E402
+# Edit 102 RAM: Telethon classes are lazy proxies — importing
+# telethon at module level put its whole TL schema in the
+# HELPER process too (helper imports main for DB/state code
+# and never speaks MTProto). A self loads telethon on first
+# client/exception use; the helper never does. Proxies keep
+# every existing use site unchanged: calling constructs the
+# real class, isinstance/except resolve the real class.
+class _LazyClass102:
+    def __init__(self, module, attr):
+        object.__setattr__(self, "_m102", module)
+        object.__setattr__(self, "_a102", attr)
+        object.__setattr__(self, "_real102", None)
+
+    def _load102(self):
+        real = object.__getattribute__(self, "_real102")
+        if real is None:
+            import importlib
+            real = getattr(importlib.import_module(
+                object.__getattribute__(self, "_m102")),
+                object.__getattribute__(self, "_a102"))
+            object.__setattr__(self, "_real102", real)
+        return real
+
+    def __call__(self, *a, **k):
+        # First real use (client creation in a self): swap ALL
+        # lazy globals for the real classes, so except-clauses
+        # (except FloodWaitError) see real exception classes —
+        # a proxy instance cannot be caught. The helper never
+        # calls any of these, so it never loads telethon.
+        _activate_telethon102()
+        return self._load102()(*a, **k)
+
+    def __instancecheck__(self, obj):
+        return isinstance(obj, self._load102())
+
+    def __subclasscheck__(self, cls):
+        return issubclass(cls, self._load102())
+
+    def __getattr__(self, item):
+        return getattr(self._load102(), item)
+
+
+class _LazyEvents102:
+    """telethon.events proxy (events.NewMessage(...) etc.)."""
+
+    def __getattr__(self, item):
+        _activate_telethon102()
+        import importlib
+        return getattr(importlib.import_module("telethon"),
+                       "events").__getattribute__(item)
+
+
+_telethon_active102 = False
+
+
+def _activate_telethon102():
+    global _telethon_active102
+    if _telethon_active102:
+        return
+    _telethon_active102 = True
+    for _name102, _val102 in list(globals().items()):
+        if isinstance(_val102, _LazyClass102):
+            try:
+                globals()[_name102] = _val102._load102()
+            except Exception:
+                pass
+
+
+events = _LazyEvents102()
+TelegramClient = _LazyClass102("telethon", "TelegramClient")
+AuthKeyDuplicatedError = _LazyClass102("telethon.errors", "AuthKeyDuplicatedError")
+AuthKeyUnregisteredError = _LazyClass102("telethon.errors", "AuthKeyUnregisteredError")
+ChatAdminRequiredError = _LazyClass102("telethon.errors", "ChatAdminRequiredError")
+FloodWaitError = _LazyClass102("telethon.errors", "FloodWaitError")
+PhoneCodeExpiredError = _LazyClass102("telethon.errors", "PhoneCodeExpiredError")
+PhoneCodeInvalidError = _LazyClass102("telethon.errors", "PhoneCodeInvalidError")
+SendCodeUnavailableError = _LazyClass102("telethon.errors", "SendCodeUnavailableError")
+SessionPasswordNeededError = _LazyClass102("telethon.errors", "SessionPasswordNeededError")
+UserNotParticipantError = _LazyClass102("telethon.errors", "UserNotParticipantError")
+StringSession = _LazyClass102("telethon.sessions", "StringSession")
+PingRequest = _LazyClass102("telethon.tl.functions", "PingRequest")
+DeleteAccountRequest = _LazyClass102("telethon.tl.functions.account", "DeleteAccountRequest")
+GetPasswordRequest = _LazyClass102("telethon.tl.functions.account", "GetPasswordRequest")
+GetPrivacyRequest = _LazyClass102("telethon.tl.functions.account", "GetPrivacyRequest")
+SetPrivacyRequest = _LazyClass102("telethon.tl.functions.account", "SetPrivacyRequest")
+UpdateProfileRequest = _LazyClass102("telethon.tl.functions.account", "UpdateProfileRequest")
+UpdateStatusRequest = _LazyClass102("telethon.tl.functions.account", "UpdateStatusRequest")
+BlockRequest = _LazyClass102("telethon.tl.functions.contacts", "BlockRequest")
+GetContactsRequest = _LazyClass102("telethon.tl.functions.contacts", "GetContactsRequest")
+UnblockRequest = _LazyClass102("telethon.tl.functions.contacts", "UnblockRequest")
+ChannelDeleteMessagesRequest = _LazyClass102("telethon.tl.functions.channels", "DeleteMessagesRequest")
+EditAdminRequest = _LazyClass102("telethon.tl.functions.channels", "EditAdminRequest")
+EditBannedRequest = _LazyClass102("telethon.tl.functions.channels", "EditBannedRequest")
+InviteToChannelRequest = _LazyClass102("telethon.tl.functions.channels", "InviteToChannelRequest")
+LeaveChannelRequest = _LazyClass102("telethon.tl.functions.channels", "LeaveChannelRequest")
+AddChatUserRequest = _LazyClass102("telethon.tl.functions.messages", "AddChatUserRequest")
+MessageDeleteMessagesRequest = _LazyClass102("telethon.tl.functions.messages", "DeleteMessagesRequest")
+MessageGetMessagesRequest = _LazyClass102("telethon.tl.functions.messages", "GetMessagesRequest")
+DeleteHistoryRequest = _LazyClass102("telethon.tl.functions.messages", "DeleteHistoryRequest")
+ForwardMessagesRequest = _LazyClass102("telethon.tl.functions.messages", "ForwardMessagesRequest")
+SetTypingRequest = _LazyClass102("telethon.tl.functions.messages", "SetTypingRequest")
+UpdatePinnedMessageRequest = _LazyClass102("telethon.tl.functions.messages", "UpdatePinnedMessageRequest")
+GetFullUserRequest = _LazyClass102("telethon.tl.functions.users", "GetFullUserRequest")
+AuthSendCodeRequest = _LazyClass102("telethon.tl.functions.auth", "SendCodeRequest")
+ChatAdminRights = _LazyClass102("telethon.tl.types", "ChatAdminRights")
+ChatBannedRights = _LazyClass102("telethon.tl.types", "ChatBannedRights")
+CodeSettings = _LazyClass102("telethon.tl.types", "CodeSettings")
+DocumentAttributeAnimated = _LazyClass102("telethon.tl.types", "DocumentAttributeAnimated")
+DocumentAttributeSticker = _LazyClass102("telethon.tl.types", "DocumentAttributeSticker")
+InputPrivacyKeyStatusTimestamp = _LazyClass102("telethon.tl.types", "InputPrivacyKeyStatusTimestamp")
+InputChannel = _LazyClass102("telethon.tl.types", "InputChannel")
+InputPrivacyValueAllowAll = _LazyClass102("telethon.tl.types", "InputPrivacyValueAllowAll")
+InputPrivacyValueAllowChatParticipants = _LazyClass102("telethon.tl.types", "InputPrivacyValueAllowChatParticipants")
+InputPrivacyValueAllowContacts = _LazyClass102("telethon.tl.types", "InputPrivacyValueAllowContacts")
+InputPrivacyValueAllowPremium = _LazyClass102("telethon.tl.types", "InputPrivacyValueAllowPremium")
+InputPrivacyValueAllowUsers = _LazyClass102("telethon.tl.types", "InputPrivacyValueAllowUsers")
+InputPrivacyValueDisallowAll = _LazyClass102("telethon.tl.types", "InputPrivacyValueDisallowAll")
+InputPrivacyValueDisallowChatParticipants = _LazyClass102("telethon.tl.types", "InputPrivacyValueDisallowChatParticipants")
+InputPrivacyValueDisallowContacts = _LazyClass102("telethon.tl.types", "InputPrivacyValueDisallowContacts")
+InputPeerChannel = _LazyClass102("telethon.tl.types", "InputPeerChannel")
+InputPeerChat = _LazyClass102("telethon.tl.types", "InputPeerChat")
+InputPeerSelf = _LazyClass102("telethon.tl.types", "InputPeerSelf")
+InputPeerUser = _LazyClass102("telethon.tl.types", "InputPeerUser")
+InputPrivacyValueDisallowUsers = _LazyClass102("telethon.tl.types", "InputPrivacyValueDisallowUsers")
+InputUser = _LazyClass102("telethon.tl.types", "InputUser")
+InputMediaDice = _LazyClass102("telethon.tl.types", "InputMediaDice")
+InputStickerSetEmpty = _LazyClass102("telethon.tl.types", "InputStickerSetEmpty")
+SendMessageGamePlayAction = _LazyClass102("telethon.tl.types", "SendMessageGamePlayAction")
+SendMessageTypingAction = _LazyClass102("telethon.tl.types", "SendMessageTypingAction")
+SendMessageUploadVideoAction = _LazyClass102("telethon.tl.types", "SendMessageUploadVideoAction")
+UserStatusOffline = _LazyClass102("telethon.tl.types", "UserStatusOffline")
+UserStatusOnline = _LazyClass102("telethon.tl.types", "UserStatusOnline")
+
 
 DB_PATH = os.environ.get("DB_PATH", "/data/attack.db")
 if not os.path.exists(DB_PATH):
@@ -473,8 +557,8 @@ def db(path=None):
             conn.execute("PRAGMA wal_autocheckpoint=256")
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA cache_size=-2000")  # Edit 101: 8MB/conn x many conns fed OOM
-        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA cache_size=-1000")  # Edit 102: 1MB/conn (was 2MB, 8MB before)
+        conn.execute("PRAGMA temp_store=FILE")  # Edit 102: temp b-trees on disk, not RAM
     except Exception:
         pass
     return conn
@@ -2383,7 +2467,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 101,
+        "action": "server_sync", "v": 2, "sync_v": 102,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5221,6 +5305,10 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
                 except Exception:
                     pass
             _rows.clear()
+            # Edit 102: the 3716-entry map goes too — it sat in
+            # every self forever for seconds of use per summon;
+            # reloading the JSON on next compose is milliseconds.
+            _emoji_atlas_cache.pop("data", None)
         except Exception:
             pass
         try:
@@ -5920,21 +6008,21 @@ def _helper_bot_api(token, method, data):
     so tests can monkeypatch it (like _bot_api)."""
     url = "https://api.telegram.org/bot%s/%s" % (token, method)
     try:
-        if requests is not None:
-            r = requests.post(url, json=data or {}, timeout=15)
-            payload = r.json()
-            if isinstance(payload, dict) and not payload.get("ok") \
-                    and payload.get("description"):
-                log("helper api %s rejected: %s %s" % (
-                    method, payload.get("error_code", "?"),
-                    str(payload.get("description"))[:300]))
-            return payload
+        # Edit 102: urllib only — Bot API never needed requests
+        # (that was the gfwdev host, Edit 39), and loading
+        # requests here put it in the helper process forever.
         body = json.dumps(data or {}).encode("utf-8")
         req = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+        if isinstance(payload, dict) and not payload.get("ok") \
+                and payload.get("description"):
+            log("helper api %s rejected: %s %s" % (
+                method, payload.get("error_code", "?"),
+                str(payload.get("description"))[:300]))
+        return payload
     except Exception as e:
         # Edit 99: surface Telegram's real rejection description
         # (was discarded -> "HTTPError" told us nothing).
@@ -6323,7 +6411,7 @@ def _download_part_sync(url, start, end, part_path, attempts=3,
                         url, resp.status, "unexpected status", {}, None)
                 with open(part_path, "wb") as f:
                     while True:
-                        chunk = resp.read(1024 * 1024)
+                        chunk = resp.read(256 * 1024)
                         if not chunk:
                             break
                         f.write(chunk)
@@ -6401,7 +6489,7 @@ def _download_ranged_sync(url, dest, total, attempts=3, error_out=None,
             for p in part_paths:
                 with open(p, "rb") as f:
                     while True:
-                        chunk = f.read(1024 * 1024)
+                        chunk = f.read(256 * 1024)
                         if not chunk:
                             break
                         out.write(chunk)
@@ -6445,7 +6533,7 @@ def _download_single_stream_sync(url, dest, attempts=3, total_size=None,
                 size = 0
                 with open(dest, "wb") as f:
                     while True:
-                        chunk = resp.read(1024 * 1024)
+                        chunk = resp.read(256 * 1024)
                         if not chunk:
                             break
                         f.write(chunk)
@@ -6637,10 +6725,11 @@ def _gfwdev_api_json(api_url, urlopen=None, retry_delay=1.0):
         with urlopen(req, timeout=30) as r:
             return json.loads(r.read().decode("utf-8", "replace"))
     last_err = None
-    if requests is not None:
+    _req102 = _load_requests102()
+    if _req102 is not None:
         for attempt in range(3):
             try:
-                r = requests.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+                r = _req102.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
                 r.raise_for_status()
                 return r.json()
             except Exception as e:
@@ -8386,7 +8475,10 @@ def classify_chat_kind(event):
     return ""
 
 
-MAIN_RIGHTS = ChatAdminRights(
+def _main_rights102():
+    # Edit 102: built on first install, not at import (would
+    # force telethon into the helper process).
+    return ChatAdminRights(
     change_info=True,
     post_messages=True,
     edit_messages=True,
@@ -8398,9 +8490,12 @@ MAIN_RIGHTS = ChatAdminRights(
     anonymous=False,
     manage_call=True,
     other=True,
-)
-# Relay attackers: admin, but only the message right — no management.
-RELAY_RIGHTS = ChatAdminRights(post_messages=True)
+    )
+
+
+def _relay_rights102():
+    # Relay attackers: admin, but only the message right.
+    return ChatAdminRights(post_messages=True)
 
 SEP = "--------------------"
 # Edit 29 — Ali's own panel format: only the part after '=' is
@@ -9137,6 +9232,40 @@ def convert_video_to_animation(src, out):
 convert_video_to_gif = convert_video_to_animation
 
 
+
+# Edit 102 RAM: periodic heap return + Telethon entity-cache cap.
+def _malloc_trim102():
+    try:
+        import gc as _gc102
+        _gc102.collect()
+        import ctypes as _ct102
+        _ct102.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def _trim_entity_cache102(client, cap=300):
+    """Cap Telethon's in-memory entity cache (session._entities
+    grows with every peer ever seen — groups/channels/users —
+    and never shrinks; 7 selves x thousands of entities was a
+    steady RSS climb). Keeps the most recent `cap`; a trimmed
+    peer simply re-resolves on next use (panel resolve already
+    handles uncached peers). Guarded: private API, any shape
+    change just no-ops. Returns entries dropped."""
+    dropped = 0
+    try:
+        sess = getattr(client, "session", None)
+        for attr in ("_entities", "_mb_entity_cache"):
+            cache = getattr(sess, attr, None)
+            if isinstance(cache, dict) and len(cache) > cap:
+                for key in list(cache)[:len(cache) - cap]:
+                    cache.pop(key, None)
+                    dropped += 1
+    except Exception:
+        pass
+    return dropped
+
+
 class SelfBot:
     def __init__(self, owner_id=None):
         # The account this instance acts as: Ali by default; a
@@ -9340,8 +9469,8 @@ class SelfBot:
             chat_id = getattr(msg, "chat_id", None)
             if mid and chat_id is not None:
                 self._own_ids.add((int(chat_id), int(mid)))
-                if len(self._own_ids) > 1000:
-                    self._own_ids = set(list(self._own_ids)[-500:])
+                if len(self._own_ids) > 400:  # Edit 102 cap
+                    self._own_ids = set(list(self._own_ids)[-200:])
         except Exception:
             pass
 
@@ -9359,7 +9488,7 @@ class SelfBot:
             if msg_id:
                 self._self_deleted[(int(chat_id or 0),
                                     int(msg_id))] = time.time()
-                if len(self._self_deleted) > 2000:
+                if len(self._self_deleted) > 600:  # Edit 102 cap
                     cutoff = time.time() - 3600
                     self._self_deleted = {
                         k: v for k, v in self._self_deleted.items()
@@ -15078,19 +15207,19 @@ class SelfBot:
         if is_creator or perms is None:
             # Creator: full rights. Permission check failed: try the
             # full set too — the promote reports the real error then.
-            main_rights, relay_rights = MAIN_RIGHTS, RELAY_RIGHTS
+            main_rights, relay_rights = _main_rights102(), _relay_rights102()
             dropped = []
         else:
-            main_rights = self._intersect_rights(MAIN_RIGHTS, my_rights)
+            main_rights = self._intersect_rights(main_rights, my_rights)
             main_rights = self._rights_with(
                 main_rights, add_admins=False, anonymous=False
             )
-            relay_rights = self._intersect_rights(RELAY_RIGHTS, my_rights)
+            relay_rights = self._intersect_rights(relay_rights, my_rights)
             if not self._rights_names(relay_rights):
                 relay_rights = ChatAdminRights()
             dropped = [
                 name
-                for name in self._rights_names(MAIN_RIGHTS)
+                for name in self._rights_names(main_rights)
                 if name not in self._rights_names(main_rights)
             ]
         _group, relays = get_group_and_relays()
@@ -21111,6 +21240,13 @@ class SelfBot:
                         await asyncio.to_thread(prune_dl_dir)
                 except Exception as e:
                     log("periodic storage cleanup failed:", e)
+                # Edit 102: cap entity cache + return heap every
+                # prune cycle (10 min) instead of sitting on it.
+                try:
+                    _trim_entity_cache102(self.client)
+                    await asyncio.to_thread(_malloc_trim102)
+                except Exception:
+                    pass
                 last_prune = now
             # Edit 79: supervisor runs in _supervisor_loop task
             # (started at run() entry), not here — this loop may
@@ -21141,7 +21277,7 @@ def main():
         _loop90 = asyncio.new_event_loop()
         asyncio.set_event_loop(_loop90)
         _loop90.set_default_executor(
-            ThreadPoolExecutor(max_workers=24,  # Edit 101 memory
+            ThreadPoolExecutor(max_workers=12,  # Edit 102 memory
                                thread_name_prefix="teror90"))
     except Exception:
         pass
