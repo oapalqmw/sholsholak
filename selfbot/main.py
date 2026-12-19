@@ -2467,7 +2467,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 102,
+        "action": "server_sync", "v": 2, "sync_v": 103,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -9244,6 +9244,71 @@ def _malloc_trim102():
         pass
 
 
+MEMORY_TRIM_SECONDS103 = 180  # Edit 103: every few minutes
+
+
+def _memory_trim103(bot=None):
+    """Edit 103 — periodic safe memory emptying (Ali: «هر چند
+    دقیقه حافظه رو خالی کنه جوری که همه چی سالم بمونه»).
+    Drops only disposable in-memory caches: Telethon entities
+    beyond the recent cap, stale panel-photo entries, done
+    tasks, expired cooldown/deleted markers. NEVER touches
+    sessions, DB rows, helper/panel state, active tasks, the
+    current panel photo, or anything a command needs to finish.
+    Then gc + malloc_trim returns the heap to the OS. Runs in a
+    thread (gc/trim off the event loop). Returns counts."""
+    counts = {"entities": 0, "panel_cache": 0, "tasks": 0,
+              "markers": 0}
+    try:
+        if bot is not None:
+            counts["entities"] = _trim_entity_cache102(
+                getattr(bot, "client", None))
+            now = time.time()
+            cache = getattr(bot, "_panel_photo_cache", None)
+            if isinstance(cache, dict):
+                for key in [k for k, v in cache.items()
+                            if now - float((v or (0, 0))[1] or 0)
+                            > 180]:
+                    cache.pop(key, None)
+                    counts["panel_cache"] += 1
+            for attr in ("_action_tasks", "_bg_tasks"):
+                tasks = getattr(bot, attr, None)
+                if isinstance(tasks, set):
+                    for t in [t for t in tasks
+                              if getattr(t, "done", lambda: False)()]:
+                        tasks.discard(t)
+                        counts["tasks"] += 1
+            deleted = getattr(bot, "_self_deleted", None)
+            if isinstance(deleted, dict):
+                for key in [k for k, v in deleted.items()
+                            if now - float(v or 0) > 3600]:
+                    deleted.pop(key, None)
+                    counts["markers"] += 1
+            enemy = getattr(bot, "_enemy_last_reply", None)
+            if isinstance(enemy, dict):
+                for key in [k for k, v in enemy.items()
+                            if now - float(v or 0) > 3600]:
+                    enemy.pop(key, None)
+                    counts["markers"] += 1
+            for attr, cap in (("_own_ids", 400),
+                              ("_ai_msg_ids", 200)):
+                ids = getattr(bot, attr, None)
+                if isinstance(ids, set) and len(ids) > cap:
+                    setattr(bot, attr,
+                            set(list(ids)[-cap // 2:]))
+                    counts["markers"] += 1
+            notices = getattr(bot, "_ai_notice_at", None)
+            if isinstance(notices, dict):
+                for key in [k for k, v in notices.items()
+                            if now - float(v or 0) > 86400]:
+                    notices.pop(key, None)
+                    counts["markers"] += 1
+    except Exception:
+        pass
+    _malloc_trim102()
+    return counts
+
+
 def _trim_entity_cache102(client, cap=300):
     """Cap Telethon's in-memory entity cache (session._entities
     grows with every peer ever seen — groups/channels/users —
@@ -9383,6 +9448,26 @@ class SelfBot:
         self._bg_tasks = set()
         self._autoclicker_engine = None
         self._account_deleted = False
+
+    async def _memory_loop103(self):
+        """Edit 103: every ~3 minutes, staggered per account so
+        7 selves never gc/trim in the same second. Safe caches
+        only (see _memory_trim103); a failure never kills it."""
+        try:
+            await asyncio.sleep(30 + (self.owner_id % 60))
+            while True:
+                try:
+                    counts = await asyncio.to_thread(
+                        _memory_trim103, self)
+                    if any(counts.values()):
+                        log("memory trim103:", counts)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log("memory trim103 failed:", e)
+                await asyncio.sleep(MEMORY_TRIM_SECONDS103)
+        except asyncio.CancelledError:
+            raise
 
     def _start_lease_thread(self):
         """Edit 61 — renew the lease from a dedicated thread.
@@ -9646,6 +9731,56 @@ class SelfBot:
                 pass
         return True
 
+    async def _panel_minute_loop103(self):
+        """Edit 103: pre-compose the fresh panel photo right
+        after each minute flip (staggered per account, global
+        compose lock serializes), but only for accounts whose
+        panel was summoned in the last 30 minutes — so پنل
+        summons an already-current photo instantly instead of
+        waiting on compose+handoff or showing last minute."""
+        try:
+            while True:
+                await asyncio.sleep(
+                    seconds_until_next_minute(epsilon=0.4)
+                    + (self.owner_id % 7))
+                try:
+                    if not self.client or not self.me:
+                        continue
+                    last = float(getattr(
+                        self, "_panel_last_summon103", 0) or 0)
+                    if not last:
+                        try:
+                            last = float(get_state(
+                                "panel_last_summon103", "0") or 0)
+                        except (TypeError, ValueError):
+                            last = 0
+                    if time.time() - last > 1800:
+                        continue
+                    helper = get_helper(self.owner_id) or {}
+                    username = helper.get("username") or ""
+                    if not username:
+                        continue
+                    try:
+                        minute = int(get_state(
+                            "panel_photo_minute", "0") or 0)
+                    except (TypeError, ValueError):
+                        minute = 0
+                    if minute == int(time.time() // 60):
+                        continue
+                    if getattr(self, "_panel_refresh_task",
+                               None) is None or \
+                            self._panel_refresh_task.done():
+                        self._panel_refresh_task = \
+                            asyncio.create_task(
+                                self._panel_photo_handoff_slow(
+                                    username))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log("panel minute refresh103 failed:", e)
+        except asyncio.CancelledError:
+            raise
+
     async def _panel_warmup(self):
         try:
             await asyncio.wait_for(
@@ -9760,8 +9895,49 @@ class SelfBot:
         if self.me is not None:
             first = getattr(self.me, "first_name", "") or ""
             last = getattr(self.me, "last_name", "") or ""
-        name = (first + " " + last).strip()
-        return name or "سلف اتکر"
+        name = (first + " " + last).strip() or "سلف اتکر"
+        # Edit 103: profile propagation lags 1-3 minutes, so the
+        # drawn name showed 11:24 on an 11:25 panel summoned at
+        # 11:26. When the name clock is on, redraw its suffix
+        # with the CURRENT minute (same font rotation as the
+        # tick) over the real base name — panel top clock, name
+        # clock and bio clock can never disagree again.
+        try:
+            if clock_is_on() and self_is_on():
+                base = strip_clock_suffix(name)
+                hhmm = tehran_hhmm()
+                if font_clock_is_on():
+                    tz = datetime.timezone(
+                        datetime.timedelta(seconds=TEHRAN_OFFSET))
+                    hhmm = style_clock_digits(
+                        hhmm, font_index_for_minute(
+                            clock_font_selection(),
+                            datetime.datetime.now(tz).minute))
+                name = (base + " " + hhmm).strip()
+        except Exception:
+            pass
+        return name
+
+    def _panel_display_bio103(self, bio):
+        """Edit 103: same current-minute redraw for the bio
+        clock prefix (see _panel_display_name)."""
+        if bio is None:
+            return None
+        try:
+            if bio_clock_is_on() and self_is_on():
+                base = strip_bio_clock_prefix(bio or "")
+                hhmm = tehran_hhmm()
+                if font_bio_clock_is_on():
+                    tz = datetime.timezone(
+                        datetime.timedelta(seconds=TEHRAN_OFFSET))
+                    hhmm = style_clock_digits(
+                        hhmm, font_index_for_minute(
+                            bio_clock_font_selection(),
+                            datetime.datetime.now(tz).minute))
+                return (hhmm + " " + base).strip()
+        except Exception:
+            pass
+        return bio
 
     def _panel_state_hash(self, name, bio, currencies, specs,
                           sub_value, color="purple"):
@@ -9870,13 +10046,15 @@ class SelfBot:
             pass
         return True
 
-    def _stamp_panel_photo_minute(self):
-        """Edit 94: record which minute the stored panel photo
-        was composed in, so the summon knows whether the drawn
-        clock is current (instant) or stale (wait for fresh)."""
+    def _stamp_panel_photo_minute(self, minute=None):
+        """Edit 94/103: record which minute the stored panel
+        photo was COMPOSED in (not when the helper stored it or
+        when an edit was attempted — stamping 'now' for an old
+        photo froze the clock while claiming it was current)."""
         try:
-            set_state("panel_photo_minute",
-                      str(int(time.time() // 60)))
+            set_state("panel_photo_minute", str(
+                int(minute) if minute is not None
+                else int(time.time() // 60)))
         except Exception:
             pass
 
@@ -9931,12 +10109,13 @@ class SelfBot:
                     return self._panel_photo_fallback(
                         last, "cached same-minute, refresh in bg")
                 try:
-                    # Edit 100: 2.2s budget (was 5s — «پنل دیر
+                    # Edit 100/103: 4.0s budget (stale minute waits
+                    # for the fresh photo; same-minute is instant — «پنل دیر
                     # آپدیت میشه»); cached summons after that
                     # and _panel_update_in_place swaps the photo.
                     fresh_ok = await asyncio.wait_for(
                         asyncio.shield(self._panel_refresh_task),
-                        timeout=2.2)
+                        timeout=4.0)
                 except Exception:
                     fresh_ok = False
                 if fresh_ok:
@@ -9979,6 +10158,7 @@ class SelfBot:
         at all yet."""
         composed_path = None
         compose_done = False
+        _compose_minute103 = int(time.time() // 60)
         sent = None
         pending_ts = 0
         last_file_id = self._remember_panel_file_id(
@@ -10021,6 +10201,7 @@ class SelfBot:
 
             _r, bio, profile_path = await asyncio.gather(
                 _refresh(), _bio(), _profile())
+            bio = self._panel_display_bio103(bio)
             name = self._panel_display_name()
             sub_value = subscription_box_value(
                 self.owner_id, get_account_row(self.owner_id))
@@ -10073,7 +10254,11 @@ class SelfBot:
                     self.owner_id,
                     panel_photo_file_id=cached[0],
                     panel_photo_pending=0)
-                self._stamp_panel_photo_minute()
+                # Edit 103: stamp the minute it was composed,
+                # never 'now' for a cached photo.
+                self._stamp_panel_photo_minute(
+                    cached[2] if len(cached) > 2
+                    else int(cached[1] // 60))
                 return True
             # Unique per summon: concurrent composes/sends/deletes
             # can never clobber each other (Edit 62).
@@ -10134,9 +10319,10 @@ class SelfBot:
                               or "")
                 if file_id and file_id != last_file_id:
                     self._remember_panel_file_id(file_id)
-                    self._stamp_panel_photo_minute()
+                    self._stamp_panel_photo_minute(
+                        _compose_minute103)
                     self._panel_photo_cache[state_hash] = (
-                        file_id, time.time())
+                        file_id, time.time(), _compose_minute103)
                     if len(self._panel_photo_cache) > 2:  # Edit 101 memory
                         oldest = min(
                             self._panel_photo_cache.items(),
@@ -10469,7 +10655,8 @@ class SelfBot:
                 return int(getattr(m, "id", 0) or 0)
         return 0
 
-    async def _summon_inline(self, chat_id, query, want_id, hint=None):
+    async def _summon_inline(self, chat_id, query, want_id, hint=None,
+                             reply_to=None):
         """inline_query the helper and click the `want_id` result
         into chat_id. Returns (clicked_message_or_None, token) or
         (False, token) on failure. The token is stored as pending
@@ -10526,8 +10713,27 @@ class SelfBot:
                 % (want_id, username))
             return False, token
         try:
-            return await asyncio.wait_for(
-                target.click(entity), timeout=10), token
+            # Edit 103: پنل lands as a REPLY to the command
+            # message (Ali's ask). A clear rejection of the
+            # reply (command deleted / reply not allowed here)
+            # retries once without it — never a timeout, which
+            # may already have landed (no duplicate panel).
+            try:
+                return await asyncio.wait_for(
+                    target.click(
+                        entity,
+                        reply_to=int(reply_to) if reply_to
+                        else None),
+                    timeout=10), token
+            except Exception as e:
+                if not reply_to or _panel_fail_reason(e) == \
+                        "timeout":
+                    raise
+                log("helper summon: reply click rejected (%s), "
+                    "retrying without reply"
+                    % _err_detail101(e))
+                return await asyncio.wait_for(
+                    target.click(entity), timeout=10), token
         except Exception as e:
             # Edit 77: disconnected/entity click failures mean
             # the request was never sent — retryable once. A
@@ -10790,6 +10996,12 @@ class SelfBot:
         photo/token state); پینگ does not take this lock and
         answers immediately during a compose."""
         chat_id = int(getattr(event, "chat_id", 0) or 0)
+        self._panel_last_summon103 = time.time()  # Edit 103
+        try:
+            set_state("panel_last_summon103",
+                      str(int(time.time())))
+        except Exception:
+            pass
         log("panel: پنل received (chat=%s uid=%s connected=%s)"
             % (chat_id, self.owner_id, self._client_connected()))
         prev = self._panel_summon_tasks.get(chat_id)
@@ -11022,8 +11234,11 @@ class SelfBot:
                         break
             except Exception:
                 hint = None
+        _cmd_id103 = int(getattr(
+            getattr(event, "message", None), "id", 0) or 0)
         clicked, token = await self._summon_inline(
-            event.chat_id, "پنل", "panel", hint=hint)
+            event.chat_id, "پنل", "panel", hint=hint,
+            reply_to=_cmd_id103 or None)
         if clicked is False and (helper or {}).get("token") \
                 and self._panel_last_fail != "timeout":
             # Edit 88: no inline result = helper not answering:
@@ -11056,7 +11271,8 @@ class SelfBot:
             for _try89 in range(3):
                 await asyncio.sleep(0.8 if _try89 == 0 else 2.0)
                 clicked, token = await self._summon_inline(
-                    event.chat_id, "پنل", "panel", hint=hint)
+                    event.chat_id, "پنل", "panel", hint=hint,
+                    reply_to=_cmd_id103 or None)
                 if clicked is not False:
                     break
         if clicked is False:
@@ -11076,7 +11292,8 @@ class SelfBot:
             # is looking at, not only on the next پنل.
             try:
                 asyncio.create_task(
-                    self._panel_update_in_place(token))
+                    self._panel_update_in_place(
+                        token, shown_id=self._last_panel_file_id))
             except Exception:
                 pass
         log("helper summon: panel clicked into chat %s via @%s (%s)"
@@ -11084,7 +11301,8 @@ class SelfBot:
                "photo" if photo_ready else "text"))
         return True
 
-    async def _panel_update_in_place(self, token=""):
+    async def _panel_update_in_place(self, token="",
+                                     shown_id=None):
         """Edit 94 — when the background fresh panel photo lands
         after a stale-minute summon, swap THIS panel message's
         photo via the helper's editMessageMedia (same caption +
@@ -11096,11 +11314,15 @@ class SelfBot:
             task = getattr(self, "_panel_refresh_task", None)
             if task is None:
                 return
-            # Edit 100: a refresh that finished BEFORE the
-            # summon recorded the panel still swaps in place
-            # (the old done() early-return froze the clock).
-            shown_id = str(get_panel_state(self.owner_id).get(
-                "panel_photo_file_id") or "")
+            # Edit 100/103: shown_id is the photo the summon
+            # actually clicked (passed in). Reading state here
+            # raced the refresh: state already held the FRESH
+            # id, fresh==shown, and the swap was skipped while
+            # the visible panel stayed stale.
+            if shown_id is None:
+                shown_id = str(get_panel_state(
+                    self.owner_id).get(
+                        "panel_photo_file_id") or "")
             try:
                 await asyncio.wait_for(
                     asyncio.shield(task), timeout=20.0)
@@ -11113,7 +11335,6 @@ class SelfBot:
             if (state.get("panel_kind") or "") != "photo" \
                     or (state.get("page") or "") != "home":
                 return
-            self._stamp_panel_photo_minute()
             suffix = (":" + token) if token else ""
             keyboard = [
                 [{"text": "گزینه ها",
@@ -11169,6 +11390,13 @@ class SelfBot:
                     log("panel in-place update failed: %s" % last_desc)
                     continue
                 if res and res.get("ok"):
+                    # Edit 103: stamp only after the swap lands.
+                    try:
+                        self._stamp_panel_photo_minute(int(
+                            get_state("panel_photo_minute",
+                                      "0") or 0) or None)
+                    except Exception:
+                        pass
                     log("panel photo updated in place "
                         "(fresh clock)")
                     return
@@ -21125,6 +21353,8 @@ class SelfBot:
         except Exception as e:
             log("counter restore failed:", e)
         asyncio.create_task(self.clock_loop())
+        asyncio.create_task(self._memory_loop103())  # Edit 103
+        asyncio.create_task(self._panel_minute_loop103())
         # Edit 42 — the helper panel action queue (spam/ping/
         # install/specs/helper_delete from the glass menu).
         asyncio.create_task(self.helper_action_loop())

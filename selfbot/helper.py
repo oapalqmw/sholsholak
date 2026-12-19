@@ -3601,11 +3601,13 @@ async def run():
                 log("helper %d: token picked up, starting poll" % uid)
         except Exception as e:
             log("helper rescan failed:", e)
-        # Edit 102: return heap ~every 5 min (rescan cadence).
-        _trim_n102 = getattr(run, "_trim_n102", 0) + 1
-        run._trim_n102 = _trim_n102
-        if _trim_n102 % 10 == 0:
-            await asyncio.to_thread(M._malloc_trim102)
+        # Edit 103: safe memory emptying every ~3 minutes in
+        # the helper process too (gc + malloc_trim, caches only
+        # — poll tasks/state untouched).
+        import time as _time103
+        if _time103.time() - getattr(run, "_trim_at103", 0) >= 180:
+            run._trim_at103 = _time103.time()
+            await asyncio.to_thread(M._memory_trim103)
         await asyncio.sleep(RESCAN_SECONDS)
 
 
