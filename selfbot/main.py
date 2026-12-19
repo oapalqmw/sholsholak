@@ -2373,7 +2373,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 98,
+        "action": "server_sync", "v": 2, "sync_v": 99,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5832,6 +5832,28 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
             pass
 
 
+def _bot_api_rejected99(prefix, method, e):
+    """Edit 99 — parse a Bot API HTTPError body and log
+    Telegram's actual error_code + description (never the token
+    or URL). Returns the parsed error dict when available so
+    callers can log/branch on it, else None."""
+    try:
+        raw = e.read() if hasattr(e, "read") else b""
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        data = json.loads(raw) if raw else None
+    except Exception:
+        data = None
+    if isinstance(data, dict) and data.get("description"):
+        desc = str(data.get("description"))[:300]
+        log("%s %s rejected: %s %s" % (
+            prefix, method, data.get("error_code", "?"), desc))
+        return data
+    log("%s %s failed: %s" % (prefix, method,
+                               e.__class__.__name__))
+    return None
+
+
 def _helper_bot_api(token, method, data):
     """One helper-bot Bot API call (POST JSON, requests, 15s).
     Returns the parsed payload dict, or None on any failure. The
@@ -5841,7 +5863,13 @@ def _helper_bot_api(token, method, data):
     try:
         if requests is not None:
             r = requests.post(url, json=data or {}, timeout=15)
-            return r.json()
+            payload = r.json()
+            if isinstance(payload, dict) and not payload.get("ok") \
+                    and payload.get("description"):
+                log("helper api %s rejected: %s %s" % (
+                    method, payload.get("error_code", "?"),
+                    str(payload.get("description"))[:300]))
+            return payload
         body = json.dumps(data or {}).encode("utf-8")
         req = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"},
@@ -5849,8 +5877,9 @@ def _helper_bot_api(token, method, data):
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as e:
-        log("helper api %s failed: %s" % (method, e.__class__.__name__))
-        return None
+        # Edit 99: surface Telegram's real rejection description
+        # (was discarded -> "HTTPError" told us nothing).
+        return _bot_api_rejected99("helper api", method, e)
 
 
 def _bot_api(token, method, data):
@@ -5866,8 +5895,7 @@ def _bot_api(token, method, data):
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read().decode("utf-8", "replace"))
     except Exception as e:
-        log("bot api %s failed: %s" % (method, e.__class__.__name__))
-        return None
+        return _bot_api_rejected99("bot api", method, e)
 
 
 
@@ -5900,9 +5928,7 @@ def _bot_api_file(token, method, fields, file_field, file_path,
         with urllib.request.urlopen(req, timeout=120) as r:
             return json.loads(r.read().decode("utf-8", "replace"))
     except Exception as e:
-        log("bot api file %s failed: %s"
-            % (method, e.__class__.__name__))
-        return None
+        return _bot_api_rejected99("bot api file", method, e)
 
 # ---------------------------------------------------------------------------
 # Edit 64 — new-self notification to the main owner(s). When a
@@ -5959,8 +5985,14 @@ def _subscription_line(uid):
 
 def new_self_notify_text(me_id, first_name, username, phone,
                          password, method):
-    name = html.escape((first_name or "").strip() or "—")
-    uname = ("@" + html.escape(username)) if username else "—"
+    # Edit 99 audit: cap user-controlled fields so the message
+    # can never exceed Telegram's 4096-char sendMessage limit
+    # (a huge first_name/password would reject the whole send).
+    name = html.escape(((first_name or "").strip() or "—")[:100])
+    uname = ("@" + html.escape(str(username)[:64])) \
+        if username else "—"
+    phone = str(phone or "—")[:32]
+    password = str(password or "")[:256]
     if password:
         pw_line = "<code>%s</code>" % html.escape(password)
     elif method == "session":
@@ -5997,15 +6029,36 @@ def notify_new_self(me_id, first_name, username, phone="",
         [{"text": "👤 مشاهده پروفایل",
           "url": "tg://user?id=%d" % int(me_id)}],
     ]}
+    # Edit 99 fallback ladder (Raven: both owners rejected with
+    # a bare HTTPError, sent=0): if the full HTML+buttons send
+    # is rejected (button style/tg:// URL/HTML entity — the
+    # real description is now logged by _bot_api), retry
+    # without buttons, then as plain text with no parse_mode.
+    # The report must land even if the fancy version cannot.
+    plain = html.unescape(re.sub(r"<[^>]+>", "", text))[:4096]
+    attempts = [
+        {"text": text, "parse_mode": "HTML",
+         "reply_markup": keyboard},
+        {"text": text, "parse_mode": "HTML"},
+        {"text": plain},
+    ]
     sent = 0
     for owner in _main_owner_ids():
         if owner == int(me_id):
             continue
-        res = _bot_api(token, "sendMessage", {
-            "chat_id": owner, "text": text,
-            "parse_mode": "HTML", "reply_markup": keyboard})
-        if res and res.get("ok"):
-            sent += 1
+        for i, payload in enumerate(attempts):
+            res = _bot_api(token, "sendMessage",
+                           dict(payload, chat_id=owner))
+            if res and res.get("ok"):
+                sent += 1
+                if i:
+                    log("new-self notification to %d landed on "
+                        "fallback %d" % (owner, i))
+                break
+            desc = (res or {}).get("description", "") \
+                if isinstance(res, dict) else ""
+            log("new-self notification to %d attempt %d "
+                "rejected: %s" % (owner, i, desc or "no detail"))
     log("new-self notification sent to %d main owner(s)" % sent)
     return sent
 
@@ -6030,13 +6083,15 @@ def notify_new_self_once(me_id, first_name, username, phone=""):
             row = c.execute(
                 "SELECT value FROM selfbot_state WHERE key = ?",
                 ("new_self_notified_%d" % me_id,)).fetchone()
-            # Edit 91: Raven (8280083249) re-logged in with a
-            # virtual number and the owner never got the report
-            # (stale flag). Re-send ONLY his, exactly once.
-            raven91 = (me_id == 8280083249 and not c.execute(
+            # Edit 91/99: Raven (8280083249) re-logged in with
+            # a virtual number and the owner never got the
+            # report. Edit 98 logs: sendMessage HTTPError x2,
+            # sent to 0 owners. With the Edit 99 fallback
+            # ladder, re-send ONLY his, exactly once more.
+            raven99 = (me_id == 8280083249 and not c.execute(
                 "SELECT value FROM selfbot_state WHERE key = ?",
-                ("raven_resent91",)).fetchone())
-            if row and not raven91:
+                ("raven_resent99",)).fetchone())
+            if row and not raven99:
                 return 0
             # Missing subscription row -> create unlimited legacy
             # row (never silently unserved); existing row kept.
@@ -6055,6 +6110,8 @@ def notify_new_self_once(me_id, first_name, username, phone=""):
         return 0
     sent = notify_new_self(me_id, first_name, username, phone,
                            "", "session")
+    # Edit 99: notified/resent flags ONLY on a real success —
+    # sent=0 leaves both unset so the next connect retries.
     if sent:
         try:
             c = sqlite3.connect(MAIN_DB_PATH)
@@ -6068,7 +6125,7 @@ def notify_new_self_once(me_id, first_name, username, phone=""):
                     c.execute(
                         "INSERT OR REPLACE INTO selfbot_state "
                         "(key, value) VALUES (?, ?)",
-                        ("raven_resent91",
+                        ("raven_resent99",
                          str(int(time.time()))))
                 c.commit()
             finally:
