@@ -139,7 +139,7 @@ _KNOWN_PAGES = (
     "delete", "delete_count", "delete_running", "pv", "panelopts",
     "fontclock", "fontbio",
     # Edit 52 — متفرقه/پروکسی/اتو کلیکر/گروه/بازی/پاکسازی/چت/ریست.
-    "misc", "proxy", "autoclicker", "clicker100", "group", "games", "cleanup",
+    "misc", "proxy", "autoclicker", "group", "games", "cleanup",
     "chat", "reset_all",
     # Edit 53 — قیمت ارز currency picker page.
     "panelcurrency",
@@ -179,6 +179,36 @@ def log(*a):
     print(LOG_TAG, *a, flush=True)
 
 
+def _api_err_detail101(e, token=""):
+    """Edit 101: Telegram's real rejection (code+description),
+    never the token/URL. «helper api failed: HTTPError» alone
+    hid why inline answers were rejected."""
+    detail = ""
+    try:
+        body = None
+        resp = getattr(e, "response", None)
+        if resp is not None:
+            try:
+                body = resp.json()
+            except Exception:
+                body = None
+        if body is None and hasattr(e, "read"):
+            try:
+                body = json.loads(e.read().decode("utf-8", "replace"))
+            except Exception:
+                body = None
+        if isinstance(body, dict):
+            detail = "%s %s" % (body.get("error_code") or "",
+                                body.get("description") or "")
+    except Exception:
+        pass
+    if not detail.strip():
+        detail = "%s: %s" % (type(e).__name__, str(e or "") or repr(e))
+    if token:
+        detail = detail.replace(str(token), "***")
+    return detail.strip()[:300]
+
+
 def bot_api(token, method, data, timeout=API_TIMEOUT):
     """One Bot API call as a helper bot (POST JSON). Returns the
     parsed payload dict, or None on any failure. The token — and
@@ -196,8 +226,21 @@ def bot_api(token, method, data, timeout=API_TIMEOUT):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as e:
-        log("helper api %s failed: %s" % (method, e.__class__.__name__))
+        log("helper api %s failed: %s"
+            % (method, _api_err_detail101(e, token)))
         return None
+
+
+def _answer_inline101(uid, token, data):
+    """answerInlineQuery with the rejection logged in detail
+    (Edit 101) — every inline path, not only the photo panel."""
+    res = bot_api(token, "answerInlineQuery", data)
+    if not (res and res.get("ok")):
+        log("helper %d: inline query answer rejected: %s"
+            % (int(uid or 0),
+               ((res or {}).get("description") or res
+                or "no response (see helper api line above)")))
+    return res
 
 
 # ---------- poll state (main db): offsets + seen update_ids ----------
@@ -591,7 +634,7 @@ def main_menu_keyboard(token=""):
         # placeholder (danger); هوش مصنوعی / دیلیت اکانت placeholders.
         [btn("شناسایی جوین اجباری", "hm:autoclicker", "primary")],
         [btn("دستورات گروه", "hm:group", "danger"), btn("بازی", "hm:games", "danger")],
-        [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hm:clicker100", "danger")],
+        [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hsoon:autoclicker", "danger")],  # Edit 101 placeholder
         [btn("هوش مصنوعی", "hm:ai", "danger"), btn("دیلیت اکانت", "hdel:start", "danger")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
@@ -604,7 +647,7 @@ def main_menu_keyboard(token=""):
             d = str(b.get("callback_data") or "")
             if d.startswith("hm:"):
                 _p = d[3:].split(":")[0]
-                return "autoclicker_soon" if _p == "clicker100" else _p
+                return _p
             if d.startswith("hsoon:"):
                 return d[6:] + "_soon" if d == "hsoon:autoclicker" else d[6:]
             if d.startswith("hdel:"):
@@ -983,34 +1026,6 @@ def render_page(uid, page, state, extra=None, db_path=None):
             kb.append(row)
         kb.append([btn("➖ ۱ ثانیه", "hac:gap:-1", "danger"),
                    btn("➕ ۱ ثانیه", "hac:gap:+1", "success")])
-        kb.append([btn("↩️ بازگشت", "hm:menu", "danger")])
-        return text, kb
-    if page == "clicker100":
-        # Edit 100: real autoclicker builder page (was به زودی).
-        try:
-            clickers = json.loads(
-                M.get_state("clickers100", "[]",
-                            path=db_path) or "[]")
-        except Exception:
-            clickers = []
-        text = ("<b>🖱 اتو کلیکر:</b>\n\n"
-                "روی پیام دکمه‌دار ربات ریپلای کن و بنویس "
-                "<code>شروع</code> تا کلیکر جدید بسازی یا "
-                "ذخیره‌شده فعال بشه.\n"
-                "<code>کلیکرها</code> — لیست و مدیریت")
-        kb = [[btn("➕ کلیکر جدید", "hckpanel:new", "success")]]
-        for c in (clickers or [])[:15]:
-            kb.append([
-                btn("▶️ " + str(c.get("name") or "کلیکر")[:24],
-                    "hckpanel:run:" + str(c.get("id")), "success"),
-                btn("🧪", "hckpanel:test:" + str(c.get("id")),
-                    "primary"),
-                btn("⏹", "hckpanel:stop:" + str(c.get("id")),
-                    "danger"),
-                btn("✏️", "hckpanel:edit:" + str(c.get("id")),
-                    "primary"),
-                btn("🗑", "hckpanel:delete:" + str(c.get("id")),
-                    "danger")])
         kb.append([btn("↩️ بازگشت", "hm:menu", "danger")])
         return text, kb
     if page == "group":
@@ -1716,7 +1731,7 @@ def handle_inline_query(uid, token, query, db_path=None):
     # exact token, payload must be fresh.
     if qtext.startswith("msg:"):
         if from_id != int(uid):
-            return bot_api(token, "answerInlineQuery", {
+            return _answer_inline101(uid, token, {
                 "inline_query_id": qid, "cache_time": 0,
                 "results": "[]",
             })
@@ -1730,7 +1745,7 @@ def handle_inline_query(uid, token, query, db_path=None):
             payload = None
         if not isinstance(payload, dict) or \
                 int(time.time()) - int(payload.get("ts") or 0) > 300:
-            return bot_api(token, "answerInlineQuery", {
+            return _answer_inline101(uid, token, {
                 "inline_query_id": qid, "cache_time": 0,
                 "results": "[]",
             })
@@ -1778,12 +1793,12 @@ def handle_inline_query(uid, token, query, db_path=None):
             }
         if keyboard:
             result["reply_markup"] = {"inline_keyboard": keyboard}
-        return bot_api(token, "answerInlineQuery", {
+        return _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0,
             "results": json.dumps([result], ensure_ascii=False),
         })
     if from_id != int(uid) or qtext not in ("پنل", "گزینه ها"):
-        return bot_api(token, "answerInlineQuery", {
+        return _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0, "results": "[]",
         })
     if qtext == "گزینه ها":
@@ -1798,7 +1813,7 @@ def handle_inline_query(uid, token, query, db_path=None):
             "reply_markup": {"inline_keyboard": main_menu_keyboard(
                 M.get_state("panel_pending_token", "", path=db_path))},
         }
-        return bot_api(token, "answerInlineQuery", {
+        return _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0,
             "results": json.dumps([result], ensure_ascii=False),
         })
@@ -1821,7 +1836,7 @@ def handle_inline_query(uid, token, query, db_path=None):
             "reply_markup": {"inline_keyboard": home_keyboard(
                 M.get_state("panel_pending_token", "", path=db_path))},
         }
-        res = bot_api(token, "answerInlineQuery", {
+        res = _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0,
             "results": json.dumps([result], ensure_ascii=False),
         })
@@ -1846,7 +1861,7 @@ def handle_inline_query(uid, token, query, db_path=None):
         "reply_markup": {"inline_keyboard": main_menu_keyboard(
             M.get_state("panel_pending_token", "", path=db_path))},
     }
-    return bot_api(token, "answerInlineQuery", {
+    return _answer_inline101(uid, token, {
         "inline_query_id": qid, "cache_time": 0,
         "results": json.dumps([result], ensure_ascii=False),
     })
@@ -2174,7 +2189,7 @@ def handle_callback(uid, token, cb, db_path=None):
     # either (specs/counter/autoclicker inline messages).
     if data.startswith(("hq:", "hreg:", "hsp:", "hac54:",
                         "hac:continue", "hac:leave", "hls:",
-                        "hdel:", "hck100:", "hckpanel:")):
+                        "hdel:")):
         # Edit 54 — autoclicker checklist taps, lastseen
         # destination and delete-account confirms are NOT the
         # panel either; recording them would hijack the panel
@@ -2199,7 +2214,7 @@ def handle_callback(uid, token, cb, db_path=None):
     # activity (non-panel taps above do not count).
     if not data.startswith(("hq:", "hreg:", "hsp:", "hac54:",
                             "hac:continue", "hac:leave", "hls:",
-                            "hdel:", "hck100:", "hckpanel:")):
+                            "hdel:")):
         try:
             M.touch_panel_instance(
                 panel_token, chat_id, msg_id, inline_id,
@@ -2227,8 +2242,6 @@ def handle_callback(uid, token, cb, db_path=None):
         _gfeat = None
         if data.startswith("hm:"):
             _gfeat = data[3:].split(":")[0]
-            if _gfeat == "clicker100":
-                _gfeat = "autoclicker_soon"
         elif data.startswith("ht:"):
             _gfeat = {"recent_on": "recent",
                       "downloader_on": "downloader",
@@ -2472,21 +2485,6 @@ def handle_callback(uid, token, cb, db_path=None):
                 inline_message_id=inline_id or None))
         # Edit 53 — placeholders (اتو کلیکر/هوش مصنوعی/دیلیت اکانت):
         # completed next update; a clean «به زودی» alert only.
-        if data.startswith(("hck100:", "hckpanel:")):
-            payload = _action_target(
-                uid, chat_id, msg_id, is_inline, db_path=db_path,
-                instance=instance)
-            payload["data"] = data
-            # inline callbacks carry no chat id: panel identity
-            # in payload is the wizard/chat fallback; the self
-            # wizard state holds the real chat.
-            M.queue_helper_action(
-                uid,
-                "clicker100_choice" if data.startswith("hck100:")
-                else "clicker100_panel",
-                payload, path=db_path)
-            answer_ok()
-            return True
         if data.startswith("hsoon:"):
             answer(token, cb_id, "به زودی ✨", alert=True)
             answered[0] = True
@@ -3563,7 +3561,7 @@ async def run():
     import concurrent.futures
     asyncio.get_running_loop().set_default_executor(
         concurrent.futures.ThreadPoolExecutor(
-            max_workers=64, thread_name_prefix="helper"))
+            max_workers=32, thread_name_prefix="helper"))  # Edit 101 memory
     log("helper: startup pid=%d — rescanning helper rows"
         % __import__("os").getpid())
     ensure_poll_tables()

@@ -716,33 +716,6 @@ def parse_proxy_command(text):
     return (True, None) if text.strip() == "پروکسی" else (False, None)
 
 
-def parse_clicker100_command(text):
-    """Edit 100 autoclicker builder commands:
-    'شروع' / 'شروع <نام>' (reply) -> ('start', name)
-    'کلیکرها' -> ('list', None); 'کلیکر جدید' -> ('new', None)
-    'کلیکر توقف <نام>' / 'کلیکر حذف <نام>' / 'کلیکر تست <نام>'
-    'کلیکر ویرایش <نام>'"""
-    if not isinstance(text, str):
-        return (False, None)
-    t = text.strip()
-    if t == "شروع":
-        return (True, ("start", ""))
-    if t.startswith("شروع "):
-        return (True, ("start", t[5:].strip()))
-    if t in ("کلیکرها", "لیست کلیکرها"):
-        return (True, ("list", None))
-    if t == "کلیکر جدید":
-        return (True, ("new", None))
-    for word, act in (("توقف", "stop"), ("حذف", "delete"),
-                      ("تست", "test"), ("ویرایش", "edit"),
-                      ("اجرا", "run")):
-        if t == "کلیکر " + word:
-            return (True, (act, ""))
-        if t.startswith("کلیکر " + word + " "):
-            return (True, (act, t[len(word) + 7:].strip()))
-    return (False, None)
-
-
 def parse_autoclicker_command(text):
     """'شناسایی جوین اجباری' exact -> (True, None). Used as a reply
     to a bot message / with a bot link in the replied message."""
@@ -1457,9 +1430,6 @@ def parse_command(text):
     ok, _none = parse_autoclicker_command(t)
     if ok:
         return ("autoclicker", None)
-    ok, ck = parse_clicker100_command(t)
-    if ok:
-        return ("clicker100", ck)
     ok, grp = parse_group_command(t)
     if ok:
         return ("group", grp)
