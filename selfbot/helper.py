@@ -771,10 +771,10 @@ def render_page(uid, page, state, extra=None, db_path=None):
     back = back_keyboard()
     if page == "home":
         return MENU_TEXT, home_keyboard(
-            M.get_state("panel_pending_token", "", path=db_path))
+            M.panel_pending_token104(uid, path=db_path))
     if page == "menu":
         return MENU_TEXT, main_menu_keyboard(
-            M.get_state("panel_pending_token", "", path=db_path))
+            M.panel_pending_token104(uid, path=db_path))
     if page == "selfstatus":
         # Edit 48 — وضعیت سلف: the status + its toggle + بازگشت.
         on = M.self_is_on(path=db_path)
@@ -1662,8 +1662,7 @@ def _panel_instance(uid, token, db_path=None):
     if not token:
         return None
     try:
-        data = json.loads(
-            M.get_state("panel_instances", "", path=db_path) or "{}")
+        data = M.panel_instances104(uid, path=db_path)
         inst = data.get(token)
         return inst if isinstance(inst, dict) else None
     except Exception:
@@ -1793,10 +1792,26 @@ def handle_inline_query(uid, token, query, db_path=None):
             "inline_query_id": qid, "cache_time": 0,
             "results": json.dumps([result], ensure_ascii=False),
         })
-    if from_id != int(uid) or qtext not in ("پنل", "گزینه ها"):
+    # Edit 104: exact-summon query 'پنل:<summon_id>' /
+    # 'گزینه ها:<summon_id>' — answer ONLY the record the self
+    # parked for this summon (exact file_id/token), never
+    # whatever panel state holds when the query lands. A
+    # missing/expired record answers empty; the self retries
+    # pre-click. Legacy bare queries keep working.
+    _summon104 = None
+    _base104 = qtext
+    for _pfx in ("پنل:", "گزینه ها:"):
+        if qtext.startswith(_pfx):
+            _base104 = _pfx[:-1]
+            _summon104 = M.get_panel_summon104(
+                uid, qtext[len(_pfx):], path=db_path)
+            break
+    if from_id != int(uid) or _base104 not in ("پنل", "گزینه ها") \
+            or (":" in qtext and _summon104 is None):
         return _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0, "results": "[]",
         })
+    qtext = _base104
     if qtext == "گزینه ها":
         result = {
             "type": "article",
@@ -1807,14 +1822,19 @@ def handle_inline_query(uid, token, query, db_path=None):
                 "message_text": MENU_TEXT, "parse_mode": "HTML",
             },
             "reply_markup": {"inline_keyboard": main_menu_keyboard(
-                M.get_state("panel_pending_token", "", path=db_path))},
+                (_summon104 or {}).get("token")
+                or M.panel_pending_token104(uid, path=db_path))},
         }
         return _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0,
             "results": json.dumps([result], ensure_ascii=False),
         })
     state = M.get_panel_state(uid, path=db_path)
-    file_id = str(state.get("panel_photo_file_id") or "")
+    # Edit 104: exact file_id from the summon record wins;
+    # legacy bare query falls back to recorded state.
+    file_id = str((_summon104 or {}).get("file_id")
+                  if _summon104 is not None
+                  else state.get("panel_photo_file_id") or "")
     # Edit 97: a photo file_id from a PREVIOUS helper bot (or a
     # diverged db) makes Telegram reject answerInlineQuery —
     # the self saw no_result forever (main owners). Answer,
@@ -1830,7 +1850,8 @@ def handle_inline_query(uid, token, query, db_path=None):
             "caption": MENU_TEXT,
             "parse_mode": "HTML",
             "reply_markup": {"inline_keyboard": home_keyboard(
-                M.get_state("panel_pending_token", "", path=db_path))},
+                (_summon104 or {}).get("token")
+                or M.panel_pending_token104(uid, path=db_path))},
         }
         res = _answer_inline101(uid, token, {
             "inline_query_id": qid, "cache_time": 0,
@@ -1842,20 +1863,22 @@ def handle_inline_query(uid, token, query, db_path=None):
             "clearing stale file_id, answering text"
             % (int(uid), (res or {}).get("description") or res))
         try:
-            M.set_panel_state(uid, panel_photo_file_id="",
-                              panel_photo_pending=0)
+            M.clear_panel_photo104(uid, path=db_path)
         except Exception:
             pass
     result = {
         "type": "article",
-        "id": "panel",
+        # Edit 104: distinct id so the self records kind=text
+        # (it used to record photo and caption-edit a text).
+        "id": "panel-text",
         "title": "پنل سلف اتکر",
         "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
         "input_message_content": {
             "message_text": MENU_TEXT, "parse_mode": "HTML",
         },
         "reply_markup": {"inline_keyboard": main_menu_keyboard(
-            M.get_state("panel_pending_token", "", path=db_path))},
+            (_summon104 or {}).get("token")
+            or M.panel_pending_token104(uid, path=db_path))},
     }
     return _answer_inline101(uid, token, {
         "inline_query_id": qid, "cache_time": 0,
@@ -1941,6 +1964,33 @@ def handle_message(uid, token, message, db_path=None):
             key=lambda p: (int(p.get("width") or 0)
                            * int(p.get("height") or 0),
                            int(p.get("file_size") or 0)))
+        # Edit 104: caption panel-photo:<ts_ms>:<minute>:<uid>
+        # — store monotonic by (minute, ts): a late old handoff
+        # never overwrites the fresh photo. Legacy
+        # panel-photo:<ts> keeps working (minute from ts).
+        _parts = caption.split(":")
+        try:
+            _ts = float(_parts[1]) if len(_parts) > 1 else 0
+            if _ts > 1e11:
+                _ts /= 1000.0
+            _minute = int(_parts[2]) if len(_parts) > 2 \
+                else int(_ts // 60)
+        except (TypeError, ValueError):
+            _ts, _minute = time.time(), int(time.time() // 60)
+        if len(_parts) > 3:
+            try:
+                if int(_parts[3]) != int(uid):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        _meta = M.set_panel_photo_meta104(
+            uid, str(largest["file_id"]), _minute, ts=_ts,
+            path=db_path)
+        if str(_meta.get("file_id") or "") != \
+                str(largest["file_id"]):
+            log("helper %d: stale panel photo ignored "
+                "(minute %s)" % (int(uid), _minute))
+            return False
         M.set_panel_state(uid, path=db_path,
                           panel_photo_file_id=str(largest["file_id"]),
                           panel_photo_pending=0)
@@ -2214,7 +2264,7 @@ def handle_callback(uid, token, cb, db_path=None):
         try:
             M.touch_panel_instance(
                 panel_token, chat_id, msg_id, inline_id,
-                path=db_path)
+                path=db_path, uid=uid)
         except Exception:
             pass
     try:

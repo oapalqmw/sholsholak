@@ -991,12 +991,108 @@ def _ensure_state_table96(c, path=None):
 
 
 _PANEL_STATE_KEYS97 = ("panel_pending_token", "panel_photo_minute",
-                      "inline_outbox")
+                      "inline_outbox", "panel_instances")
 
 
 def _is_panel_state_key97(key):
     k = str(key or "")
-    return k in _PANEL_STATE_KEYS97 or k.startswith("inline_reg_")
+    # Edit 104: per-account panel keys (panel_pending_token_<uid>,
+    # panel_photo_minute_<uid>, panel_photo_meta104_<uid>,
+    # panel_summon104_<uid>, panel_instances_<uid>) — the old
+    # un-namespaced keys mirrored into the MAIN db let every
+    # account overwrite every other account's token/minute, so a
+    # fresh stamp from one account marked another's stale photo
+    # current (screenshot: 11:36 summon, 11:24 photo).
+    return k in _PANEL_STATE_KEYS97 or k.startswith((
+        "inline_reg_", "panel_pending_token_",
+        "panel_photo_minute_", "panel_photo_meta104_",
+        "panel_summon104_", "panel_instances_"))
+
+
+def panel_key104(name, uid=None):
+    """Per-account panel state key (Edit 104)."""
+    try:
+        uid = SELFBOT_OWNER_ID if uid is None else int(uid)
+    except (TypeError, ValueError):
+        uid = SELFBOT_OWNER_ID
+    return "%s_%d" % (name, uid)
+
+
+def panel_pending_token104(uid=None, path=None):
+    """This account's pending panel token (namespaced; legacy
+    un-namespaced key only from the caller's own db, never the
+    shared main db where another account may have written)."""
+    v = get_state(panel_key104("panel_pending_token", uid),
+                  "", path=path)
+    if v:
+        return v
+    try:
+        with db(path) as c:
+            _ensure_state_table96(c, path)
+            r = c.execute(
+                "SELECT value FROM selfbot_state WHERE key = ?",
+                ("panel_pending_token",)).fetchone()
+        return str(r[0] or "") if r else ""
+    except Exception:
+        return ""
+
+
+def panel_instances104(uid=None, path=None):
+    """This account's panel instances dict (namespaced, with
+    the same own-db-only legacy fallback)."""
+    raw = get_state(panel_key104("panel_instances", uid),
+                    "", path=path)
+    if not raw:
+        try:
+            with db(path) as c:
+                _ensure_state_table96(c, path)
+                r = c.execute(
+                    "SELECT value FROM selfbot_state "
+                    "WHERE key = ?", ("panel_instances",)
+                ).fetchone()
+            raw = str(r[0] or "") if r else ""
+        except Exception:
+            raw = ""
+    try:
+        data = json.loads(raw or "{}")
+    except Exception:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def panel_photo_minute104(uid=None, path=None):
+    meta = None
+    try:
+        meta = panel_photo_meta104(uid, path=path)
+    except Exception:
+        meta = None
+    if meta is not None:
+        return int(meta.get("minute") or 0)
+    try:
+        return int(get_state(
+            panel_key104("panel_photo_minute", uid), "0",
+            path=path) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _panel_state_paths104(path=None):
+    """Every db a panel key may live in, de-duplicated:
+    the caller's path first, then this process's db, then main.
+    Edit 104: helper calls pass path=<discovered db>; the old
+    code then read/wrote ONLY that db while the self merged
+    own+main, so divergence (and the stale photo) perpetuated."""
+    out = []
+    for pth in (path, DB_PATH, MAIN_DB_PATH):
+        if not pth:
+            continue
+        try:
+            ap = os.path.abspath(pth)
+        except Exception:
+            ap = str(pth)
+        if ap not in [os.path.abspath(x) for x in out]:
+            out.append(pth)
+    return out
 
 
 def get_state(key, default="", path=None):
@@ -1008,12 +1104,25 @@ def get_state(key, default="", path=None):
                 return r[0]
             if r and not _is_panel_state_key97(key):
                 return r[0]
-        # Edit 97: panel keys may live in the main db (helper
-        # discovered there) while the self reads its own — check
-        # both before declaring the key empty.
-        if path is None and _is_panel_state_key97(key) and \
-                os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
-            return get_state(key, default, path=MAIN_DB_PATH)
+        # Edit 97/104: panel keys may live in any of own/main/
+        # discovered db — check them all (per-account keys make
+        # this safe across accounts) before declaring empty.
+        if _is_panel_state_key97(key):
+            _seen = {os.path.abspath(path or DB_PATH)}
+            for _pth in _panel_state_paths104(path):
+                if os.path.abspath(_pth) in _seen:
+                    continue
+                _seen.add(os.path.abspath(_pth))
+                try:
+                    with db(_pth) as _c:
+                        _ensure_state_table96(_c, _pth)
+                        _r = _c.execute(
+                            "SELECT value FROM selfbot_state "
+                            "WHERE key = ?", (key,)).fetchone()
+                    if _r and _r[0] not in (None, ""):
+                        return _r[0]
+                except Exception:
+                    pass
         return r[0] if r else default
     except Exception as e:
         log("state read failed:", e)
@@ -1031,13 +1140,25 @@ def set_state(key, value, path=None):
             )
     except Exception as e:
         log("state write failed:", e)
-    # Edit 97: mirror panel keys to the main db too.
-    if path is None and _is_panel_state_key97(key):
-        try:
-            if os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
-                set_state(key, value, path=MAIN_DB_PATH)
-        except Exception:
-            pass
+    # Edit 97/104: mirror panel keys to EVERY panel db
+    # (own + main + discovered), whoever wrote them — a
+    # path-scoped write was how stale state survived.
+    if _is_panel_state_key97(key):
+        _seen = {os.path.abspath(path or DB_PATH)}
+        for _pth in _panel_state_paths104(path):
+            if os.path.abspath(_pth) in _seen:
+                continue
+            _seen.add(os.path.abspath(_pth))
+            try:
+                with db(_pth) as _c:
+                    _ensure_state_table96(_c, _pth)
+                    _c.execute(
+                        "INSERT INTO selfbot_state (key, value) "
+                        "VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
+                        "SET value = excluded.value",
+                        (str(key), str(value)))
+            except Exception:
+                pass
 
 
 
@@ -2467,7 +2588,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 103,
+        "action": "server_sync", "v": 2, "sync_v": 104,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -2922,14 +3043,13 @@ def pv_banned_users(path=None):
 
 
 def touch_panel_instance(token, chat_id, msg_id, inline_id,
-                         path=None):
+                         path=None, uid=None):
     """Edit 54 — panel idle auto-close: refresh the tapped
     panel instance's last-activity ts. Token first, then the
     instance matching chat/message, then the newest instance
     (inline callbacks carry no chat/message ids)."""
     try:
-        data = json.loads(
-            get_state("panel_instances", "", path) or "{}")
+        data = panel_instances104(uid, path=path)
         if not isinstance(data, dict) or not data:
             return False
         now = int(time.time())
@@ -2950,7 +3070,8 @@ def touch_panel_instance(token, chat_id, msg_id, inline_id,
                              "ts", 0))[0]
         data[target]["ts"] = now
         data[target]["last_tap"] = now
-        set_state("panel_instances", json.dumps(data), path=path)
+        set_state(panel_key104("panel_instances", uid),
+                  json.dumps(data), path=path)
         return True
     except Exception:
         return False
@@ -4081,8 +4202,7 @@ def set_helper_row(token, bot_id, username, user_id=None, path=None):
     # inline with it is rejected forever. Clear it on change.
     if old and (old.get("token") or "") != (token or ""):
         try:
-            set_panel_state(uid, panel_photo_file_id="",
-                            panel_photo_pending=0)
+            clear_panel_photo104(uid)
             log("panel: helper changed — stale photo cleared")
         except Exception:
             pass
@@ -4103,8 +4223,7 @@ def delete_helper_row(user_id=None, path=None):
             log("helper delete failed:", e)
     if deleted:
         try:
-            set_panel_state(uid, panel_photo_file_id="",
-                            panel_photo_pending=0)
+            clear_panel_photo104(uid)
         except Exception:
             pass
     return deleted
@@ -4221,15 +4340,10 @@ def _panel_db_paths(path=None):
     read merges both dbs and every write mirrors to both, so
     divergence is impossible going forward and legacy divergence
     self-heals on the first summon."""
-    if path is not None:
-        return [path]
-    paths = [DB_PATH]
-    try:
-        if os.path.abspath(MAIN_DB_PATH) != os.path.abspath(DB_PATH):
-            paths.append(MAIN_DB_PATH)
-    except Exception:
-        pass
-    return paths
+    # Edit 104: ALWAYS all panel dbs, even when a path is
+    # given (helper discovered-row path) — path-scoped panel
+    # state was the stale-photo perpetuator.
+    return _panel_state_paths104(path)
 
 
 def _get_panel_state_one(uid, path):
@@ -4266,7 +4380,15 @@ def get_panel_state(user_id=None, path=None):
         return dict(_PANEL_STATE_DEFAULTS)
     rows.sort(key=lambda r: r.get("_updated_at", 0))
     state = dict(rows[-1])
-    if not str(state.get("panel_photo_file_id") or ""):
+    # Edit 104: the photo is chosen by its own metadata
+    # (compose minute/ts), never by whichever row an unrelated
+    # page/awaiting write touched last — that let an 11:24
+    # file_id in one db beat the fresh 11:36 one in the other.
+    meta = panel_photo_meta104(uid, path=path)
+    if meta is not None:
+        state["panel_photo_file_id"] = str(
+            meta.get("file_id") or "")
+    elif not str(state.get("panel_photo_file_id") or ""):
         for row in reversed(rows[:-1]):
             if str(row.get("panel_photo_file_id") or ""):
                 state["panel_photo_file_id"] = \
@@ -4304,9 +4426,114 @@ def set_panel_state(user_id=None, path=None, **fields):
                     "ON CONFLICT(user_id) DO UPDATE SET %s"
                     % (", ".join(cols), placeholders, sets),
                     [uid] + [fields[k] for k in cols]
-                    + [int(time.time())])
+                    + [int(time.time() * 1000)])
         except Exception as e:
             log("panel state write failed:", e)
+
+
+def panel_photo_meta104(uid=None, path=None):
+    """Edit 104 photo metadata {file_id, minute, ts, bot_id}
+    for one account, or None when never recorded. Stored under
+    a per-account key mirrored to every panel db."""
+    try:
+        uid = SELFBOT_OWNER_ID if uid is None else int(uid)
+    except (TypeError, ValueError):
+        return None
+    raw = get_state(panel_key104("panel_photo_meta104", uid),
+                    "", path=path)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def set_panel_photo_meta104(uid, file_id, minute, ts=None,
+                            bot_id=0, path=None):
+    """Record a panel photo ONLY if it is not older than the
+    recorded one (monotonic): a late-processed old handoff
+    (minute loop vs summon race) must never overwrite the
+    fresh photo — the 11:24-on-11:36 screenshot. Returns the
+    winning metadata."""
+    uid = int(uid)
+    ts = float(ts if ts is not None else time.time())
+    minute = int(minute or 0)
+    cur = panel_photo_meta104(uid, path=path) or {}
+    cur_ts = float(cur.get("ts") or 0)
+    cur_min = int(cur.get("minute") or 0)
+    if cur.get("file_id") and (minute, ts) < (cur_min, cur_ts):
+        log("panel photo: ignoring stale handoff "
+            "(minute %s < %s)" % (minute, cur_min))
+        return cur
+    meta = {"file_id": str(file_id or ""), "minute": minute,
+            "ts": ts, "bot_id": int(bot_id or 0)}
+    set_state(panel_key104("panel_photo_meta104", uid),
+              json.dumps(meta), path=path)
+    set_state(panel_key104("panel_photo_minute", uid),
+              str(minute), path=path)
+    return meta
+
+
+def clear_panel_photo104(uid, path=None):
+    """Clear photo + metadata everywhere (helper changed /
+    stale file_id rejected): the empty meta stops the legacy
+    row-merge resurrecting the cleared photo."""
+    uid = int(uid)
+    set_state(panel_key104("panel_photo_meta104", uid),
+              json.dumps({"file_id": "", "minute": 0,
+                          "ts": time.time(), "bot_id": 0}),
+              path=path)
+    set_state(panel_key104("panel_photo_minute", uid), "0",
+              path=path)
+    set_panel_state(uid, path=path, panel_photo_file_id="",
+                    panel_photo_pending=0)
+
+
+def panel_summon_record104(uid, summon_id, token, file_id,
+                           minute, chat_id=0, cmd_id=0,
+                           kind="photo", path=None):
+    """Edit 104: the exact panel ONE summon must answer —
+    {summon_id, token, file_id, minute, chat, cmd, kind, ts}
+    under a per-account key. The helper answers THIS record
+    for query 'پنل:<summon_id>', never whatever panel state
+    happens to hold when the inline query lands (the race
+    behind fresh-then-stale panels seconds apart)."""
+    uid = int(uid)
+    rec = {"summon_id": str(summon_id), "token": str(token),
+           "file_id": str(file_id or ""),
+           "minute": int(minute or 0),
+           "chat_id": int(chat_id or 0),
+           "cmd_id": int(cmd_id or 0), "kind": str(kind),
+           "ts": time.time()}
+    set_state(panel_key104("panel_summon104", uid),
+              json.dumps(rec), path=path)
+    return rec
+
+
+def get_panel_summon104(uid, summon_id, path=None):
+    """The summon record iff it matches summon_id and is
+    fresh (<10 min); else None (helper answers empty and the
+    self retries pre-click with a new record)."""
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return None
+    raw = get_state(panel_key104("panel_summon104", uid),
+                    "", path=path)
+    if not raw:
+        return None
+    try:
+        rec = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(rec, dict) \
+            or str(rec.get("summon_id") or "") != str(summon_id):
+        return None
+    if time.time() - float(rec.get("ts") or 0) > 600:
+        return None
+    return rec
 
 
 def clear_panel_spam(user_id=None, path=None):
@@ -9439,6 +9666,12 @@ class SelfBot:
         self._panel_last_fail = ""
         self._panel_summon_retry = False
         self._last_panel_file_id = ""
+        # Edit 104: exactly-one panel guards.
+        self._panel_cmd_tasks104 = {}   # (chat,cmd) -> Task
+        self._panel_click_attempted104 = False
+        self._panel_click_ambiguous104 = False
+        self._last_summon_kind104 = "photo"
+        self._panel_inplace_tasks104 = {}  # token -> Task
         self._ai_assistant = None
         self._ai_msg_ids = set()
         self._ai_notice_at = {}          # chat_id -> ts
@@ -9761,8 +9994,8 @@ class SelfBot:
                     if not username:
                         continue
                     try:
-                        minute = int(get_state(
-                            "panel_photo_minute", "0") or 0)
+                        minute = panel_photo_minute104(
+                            self.owner_id)
                     except (TypeError, ValueError):
                         minute = 0
                     if minute == int(time.time() // 60):
@@ -10027,6 +10260,15 @@ class SelfBot:
         been handed over."""
         if not last_file_id:
             return False
+        # Edit 104: a stale-minute photo is NOT a fallback any
+        # more — summoning it was the 11:24 panel at 11:36.
+        # The caller then summons the fresh TEXT panel instead
+        # (exactly one panel, current, replying to the command).
+        if panel_photo_minute104(self.owner_id) != \
+                int(time.time() // 60):
+            log("panel photo: %s; last photo is stale-minute, "
+                "not summoning it" % why)
+            return False
         log("panel photo: %s; summoning last known photo" % why)
         try:
             # Edit 94: never overwrite a FRESHER stored photo
@@ -10052,7 +10294,8 @@ class SelfBot:
         when an edit was attempted — stamping 'now' for an old
         photo froze the clock while claiming it was current)."""
         try:
-            set_state("panel_photo_minute", str(
+            set_state(panel_key104(
+                "panel_photo_minute", self.owner_id), str(
                 int(minute) if minute is not None
                 else int(time.time() // 60)))
         except Exception:
@@ -10101,8 +10344,8 @@ class SelfBot:
                     self._panel_refresh_task = asyncio.create_task(
                         self._panel_photo_handoff_slow(username))
                 try:
-                    photo_minute = int(get_state(
-                        "panel_photo_minute", "0") or 0)
+                    photo_minute = panel_photo_minute104(
+                        self.owner_id)
                 except (TypeError, ValueError):
                     photo_minute = 0
                 if photo_minute == int(time.time() // 60):
@@ -10118,18 +10361,28 @@ class SelfBot:
                         timeout=4.0)
                 except Exception:
                     fresh_ok = False
-                if fresh_ok:
+                if fresh_ok and panel_photo_minute104(
+                        self.owner_id) == int(time.time() // 60):
                     now_id = str(get_panel_state(
                         self.owner_id).get(
                             "panel_photo_file_id") or "")
-                    if now_id and now_id != last:
+                    if now_id:
                         self._remember_panel_file_id(now_id)
                         return True
-                return self._panel_photo_fallback(
-                    last, "fresh photo late, in-place update armed")
+                # Edit 104: refresh did not land a current-minute
+                # photo — one forced compose/handoff, then the
+                # fresh text panel. Never the stale photo, and
+                # no in-place second panel later.
+                if await self._panel_photo_handoff_slow(username) \
+                        and panel_photo_minute104(
+                            self.owner_id) == int(
+                                time.time() // 60):
+                    return True
+                return False
         return await self._panel_photo_handoff_slow(username)
 
-    async def _panel_photo_handoff_slow(self, username):
+    async def _panel_photo_handoff_slow(self, username,
+                                        _retry104=False):
         """Compose the panel photo and hand it to the helper bot
         so the inline result can be a cached photo.
 
@@ -10247,7 +10500,12 @@ class SelfBot:
             state_hash = self._panel_state_hash(
                 name, bio, currencies, specs, sub_value, color)
             cached = self._panel_photo_cache.get(state_hash)
+            _cached_minute = (cached[2] if cached
+                              and len(cached) > 2
+                              else int(cached[1] // 60)
+                              if cached else 0)
             if cached and cached[0] \
+                    and _cached_minute == _compose_minute103 \
                     and time.time() - cached[1] < 120:
                 self._remember_panel_file_id(cached[0])
                 set_panel_state(
@@ -10256,9 +10514,11 @@ class SelfBot:
                     panel_photo_pending=0)
                 # Edit 103: stamp the minute it was composed,
                 # never 'now' for a cached photo.
-                self._stamp_panel_photo_minute(
-                    cached[2] if len(cached) > 2
-                    else int(cached[1] // 60))
+                set_panel_photo_meta104(
+                    self.owner_id, cached[0], _cached_minute,
+                    ts=cached[1],
+                    bot_id=int((get_helper(self.owner_id)
+                                or {}).get("bot_id") or 0))
                 return True
             # Unique per summon: concurrent composes/sends/deletes
             # can never clobber each other (Edit 62).
@@ -10289,7 +10549,21 @@ class SelfBot:
             if not composed:
                 return self._panel_photo_fallback(
                     last_file_id, "compose failed")
-            pending_ts = int(time.time())
+            if int(time.time() // 60) != _compose_minute103 \
+                    and not _retry104:
+                # Minute flipped mid-compose: this photo is
+                # already stale — recompose once, never send it.
+                log("panel photo: minute flipped mid-compose, "
+                    "recomposing")
+                if composed_path and compose_done:
+                    try:
+                        os.remove(composed_path)
+                    except OSError:
+                        pass
+                    composed_path = None
+                return await self._panel_photo_handoff_slow(
+                    username, _retry104=True)
+            pending_ts = int(time.time() * 1000)
             # Keep the OLD file_id in state while sending: if we
             # time out below, the helper still answers with a
             # photo, never the text article.
@@ -10299,7 +10573,7 @@ class SelfBot:
                 sent = await asyncio.wait_for(
                     self.client.send_file(
                         username, composed_path,
-                        caption="panel-photo:%d" % pending_ts),
+                        caption="panel-photo:%d:%d:%d" % (pending_ts, _compose_minute103, self.owner_id)),
                     timeout=10)
             except Exception as e:
                 log("panel photo: send to helper failed:", e)
@@ -10310,17 +10584,17 @@ class SelfBot:
             # known one). Short when a fallback photo exists —
             # summoning fast with the previous photo beats
             # waiting; longer on the very first summon.
-            wait = 1.5 if last_file_id else min(
-                PANEL_PHOTO_WAIT_SECONDS, 6.0)
+            wait = 6.0 if last_file_id else min(
+                PANEL_PHOTO_WAIT_SECONDS, 8.0)
             deadline = time.time() + wait
             while time.time() < deadline:
-                state = get_panel_state(self.owner_id)
-                file_id = str(state.get("panel_photo_file_id")
-                              or "")
-                if file_id and file_id != last_file_id:
+                meta = panel_photo_meta104(self.owner_id) or {}
+                file_id = str(meta.get("file_id") or "")
+                if file_id and int(meta.get("minute") or 0) == \
+                        _compose_minute103 and float(
+                            meta.get("ts") or 0) * 1000 >= \
+                        pending_ts - 1000:
                     self._remember_panel_file_id(file_id)
-                    self._stamp_panel_photo_minute(
-                        _compose_minute103)
                     self._panel_photo_cache[state_hash] = (
                         file_id, time.time(), _compose_minute103)
                     if len(self._panel_photo_cache) > 2:  # Edit 101 memory
@@ -10606,17 +10880,15 @@ class SelfBot:
         import secrets
 
         token = secrets.token_hex(4)
-        set_state("panel_pending_token", token)
+        set_state(panel_key104(
+            "panel_pending_token", self.owner_id), token)
         return token
 
     def _store_panel_instance(self, token, chat_id, msg_id, kind):
         if not token:
             return
         try:
-            raw = get_state("panel_instances", "") or "{}"
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                data = {}
+            data = panel_instances104(self.owner_id)
         except Exception:
             data = {}
         data[token] = {"chat_id": int(chat_id or 0),
@@ -10628,42 +10900,92 @@ class SelfBot:
                        key=lambda kv: kv[1].get("ts", 0), reverse=True)
         data = {k: v for k, v in items[:20]
                 if time.time() - v.get("ts", 0) < 7 * 86400}
-        set_state("panel_instances", json.dumps(data))
+        set_state(panel_key104(
+            "panel_instances", self.owner_id),
+            json.dumps(data))
 
-    async def _find_panel_message_id(self, chat_id):
-        """click() sometimes returns None (no echo): find the panel
-        message just inserted — the newest message in the chat sent
-        via the helper bot — so the recorded identity is the real
-        one, never a stale id from an earlier panel."""
+    async def _find_panel_message(self, chat_id, cmd_id=0,
+                                  entity=None):
+        """Edit 104: the panel THIS summon landed — newest
+        via-helper message after the command (replying to it
+        when reply_to was used), never any older panel."""
         helper = get_helper(self.owner_id) or {}
         bot_id = int(helper.get("bot_id") or 0)
         try:
-            entity = await self._resolve_chat_entity(chat_id)
-            # Edit 70: bounded — _record_panel runs inside the
-            # summon lock; a hung lookup ate every later پنل.
+            if entity is None:
+                entity = await self._resolve_chat_entity(chat_id)
             msgs = await asyncio.wait_for(
-                self.client.get_messages(entity, limit=10),
+                self.client.get_messages(entity, limit=20),
                 timeout=PANEL_LEG_TIMEOUT)
         except Exception as e:
-            log("panel: message lookup after click failed:", e)
-            return 0
+            log("panel: landed lookup failed:", e)
+            return None
+        best = None
         for m in msgs or []:
             if m is None:
                 continue
             via = getattr(m, "via_bot_id", None)
-            if bot_id and via and int(via) == bot_id:
-                return int(getattr(m, "id", 0) or 0)
-        return 0
+            if bot_id and not (via and int(via) == bot_id):
+                continue
+            mid = int(getattr(m, "id", 0) or 0)
+            if cmd_id and mid <= int(cmd_id):
+                continue
+            text = str(getattr(m, "text", "") or
+                       getattr(m, "message", "") or "")
+            if "پنل باز شد" not in text and \
+                    "گزینه‌های سلف" not in text:
+                continue
+            if best is None or mid > int(
+                    getattr(best, "id", 0) or 0):
+                best = m
+        return best
+
+    async def _find_panel_message_id(self, chat_id, cmd_id=0):
+        m = await self._find_panel_message(chat_id, cmd_id)
+        return int(getattr(m, "id", 0) or 0) if m else 0
+
+    @staticmethod
+    def _panel_click_not_sent104(e):
+        """True only for explicit server rejections that prove
+        the click did NOT land (safe to retry / fall back).
+        Timeout/disconnected/network errors are ambiguous:
+        the panel may already be in the chat."""
+        name = type(e).__name__
+        text = str(e or "").lower()
+        if name in ("ReplyToInvalidError", "MessageIdInvalidError",
+                    "ChatWriteForbiddenError", "PeerIdInvalidError",
+                    "UserBannedInChannelError", "FloodWaitError",
+                    "BotInlineDisabledError", "QueryIdInvalidError",
+                    "InlineResultExpiredError",
+                    "MessageAuthorRequiredError"):
+            return True
+        return any(k in text for k in (
+            "reply message not found", "reply_to_msg_id_invalid",
+            "replytoinvalid", "messageidinvalid",
+            "chatwriteforbidden", "peeridinvalid",
+            "queryidinvalid", "floodwait",
+            "message_id_invalid", "chat_write_forbidden",
+            "peer_id_invalid", "query_id_invalid"))
 
     async def _summon_inline(self, chat_id, query, want_id, hint=None,
-                             reply_to=None):
-        """inline_query the helper and click the `want_id` result
-        into chat_id. Returns (clicked_message_or_None, token) or
-        (False, token) on failure. The token is stored as pending
-        BEFORE the query so the helper embeds it in the keyboard."""
+                             reply_to=None, file_id=None,
+                             minute=0, kind=None):
+        """inline_query the helper and click the result into
+        chat_id EXACTLY ONCE. Edit 104: unique summon id +
+        exact file_id/token record (helper answers that record
+        only); pre-click failures retry the QUERY (safe), a
+        click is never repeated unless Telegram explicitly
+        rejected it as not-sent; ambiguous click outcomes are
+        verified in chat history instead of re-clicking (the
+        duplicate-panel bug). Returns (clicked, token)."""
+        import secrets
         helper = get_helper(self.owner_id)
         username = (helper or {}).get("username") or ""
         token = self._new_panel_token()
+        self._panel_click_attempted104 = False
+        self._panel_click_ambiguous104 = False
+        self._last_summon_kind104 = kind or (
+            "photo" if want_id == "panel" else "menu")
         if not username:
             self._panel_last_fail = "no_helper"
             return False, token
@@ -10671,78 +10993,127 @@ class SelfBot:
             self._panel_last_fail = "disconnected"
             log("helper summon: no client (disconnected)")
             return False, token
-        # Edit 77: reconnect if dropped (also covers the
-        # menu/home swaps, which reach here without
-        # _summon_locked), then deep resolve
-        # (get_input_entity/get_entity/dialogs) — a raw id /
-        # PeerUser here is what raised «PeerUser not found».
         await self._ensure_panel_connected()
         entity = await self._resolve_chat_entity(
             chat_id, hint, deep=True)
-        try:
-            # Edit 62: bounded — a hung inline_query used to block
-            # the summon (and every queued پنل behind it) forever.
-            results = await asyncio.wait_for(
-                self.client.inline_query(
-                    username, query, entity=entity),
-                timeout=10)
-        except Exception as e:
-            # Edit 77: record WHY, so _summon_locked can retry
-            # once on disconnected/entity (pre-click: safe).
-            self._panel_last_fail = _panel_fail_reason(e)
-            log("helper summon: inline query failed (%s): %s"
-                % (self._panel_last_fail, _err_detail101(e)))
-            return False, token
-        if not results:
-            self._panel_last_fail = "no_result"
-            log("helper summon: no inline results from @%s" % username)
-            return False, token
+        summon_id = secrets.token_hex(6)
+        exact_query = query
+        if query in ("پنل", "گزینه ها"):
+            exact_query = "%s:%s" % (query, summon_id)
+            panel_summon_record104(
+                self.owner_id, summon_id, token,
+                file_id if file_id is not None
+                else getattr(self, "_last_panel_file_id", ""),
+                minute or panel_photo_minute104(self.owner_id),
+                chat_id=chat_id, cmd_id=int(reply_to or 0),
+                kind=self._last_summon_kind104)
         target = None
-        for r in results:
-            if getattr(getattr(r, "result", None), "id", None) == want_id:
-                target = r
-                break
-        if target is None:
-            # Never click a different result. Edit 62 ROOT CAUSE:
-            # this returned a bare None (not the (clicked, token)
-            # tuple), so the caller's unpack raised TypeError,
-            # dispatch swallowed it, and پنل got NO answer at all
-            # — Ali had to type it again and again.
-            self._panel_last_fail = "no_result"
-            log("helper summon: no %s result from @%s"
-                % (want_id, username))
-            return False, token
-        try:
-            # Edit 103: پنل lands as a REPLY to the command
-            # message (Ali's ask). A clear rejection of the
-            # reply (command deleted / reply not allowed here)
-            # retries once without it — never a timeout, which
-            # may already have landed (no duplicate panel).
+        for attempt in range(3):
             try:
-                return await asyncio.wait_for(
+                results = await asyncio.wait_for(
+                    self.client.inline_query(
+                        username, exact_query, entity=entity),
+                    timeout=10)
+            except Exception as e:
+                self._panel_last_fail = _panel_fail_reason(e)
+                log("helper summon: inline query failed (%s): %s"
+                    % (self._panel_last_fail,
+                       _err_detail101(e)))
+                if attempt < 2 and self._panel_last_fail in (
+                        "disconnected", "entity", "error"):
+                    await self._ensure_panel_connected()
+                    await asyncio.sleep(0.6)
+                    continue
+                return False, token
+            for r in results or []:
+                rid = getattr(getattr(r, "result", None),
+                              "id", None)
+                if rid == want_id or (
+                        want_id == "panel"
+                        and rid == "panel-text"):
+                    target = r
+                    self._last_summon_kind104 = (
+                        "text" if rid == "panel-text"
+                        else self._last_summon_kind104)
+                    break
+            if target is not None:
+                break
+            self._panel_last_fail = "no_result"
+            log("helper summon: no %s result from @%s "
+                "(attempt %d)" % (want_id, username, attempt + 1))
+            if attempt < 2:
+                # Helper busy/not yet polling: refresh the
+                # record ts and re-query — nothing clicked yet.
+                if query in ("پنل", "گزینه ها"):
+                    panel_summon_record104(
+                        self.owner_id, summon_id, token,
+                        file_id if file_id is not None
+                        else getattr(self, "_last_panel_file_id", ""),
+                        minute or panel_photo_minute104(
+                            self.owner_id),
+                        chat_id=chat_id,
+                        cmd_id=int(reply_to or 0),
+                        kind=self._last_summon_kind104)
+                await asyncio.sleep(0.8)
+        if target is None:
+            return False, token
+
+        async def _verify_landed():
+            for _ in range(6):
+                m = await self._find_panel_message(
+                    chat_id, int(reply_to or 0), entity=entity)
+                if m is not None:
+                    return m
+                await asyncio.sleep(0.5)
+            return None
+
+        # THE click. reply_to first (Ali's ask); bare retry
+        # ONLY on an explicit not-sent reply rejection.
+        for bare in (False, True):
+            if bare and not reply_to:
+                break
+            self._panel_click_attempted104 = True
+            try:
+                clicked = await asyncio.wait_for(
                     target.click(
                         entity,
-                        reply_to=int(reply_to) if reply_to
-                        else None),
-                    timeout=10), token
+                        reply_to=None if bare else (
+                            int(reply_to) if reply_to
+                            else None)),
+                    timeout=10)
             except Exception as e:
-                if not reply_to or _panel_fail_reason(e) == \
-                        "timeout":
-                    raise
-                log("helper summon: reply click rejected (%s), "
-                    "retrying without reply"
+                if reply_to and not bare and \
+                        self._panel_click_not_sent104(e):
+                    log("helper summon: reply explicitly "
+                        "rejected (%s), one bare click"
+                        % _err_detail101(e))
+                    continue
+                # Ambiguous: verify, never re-click.
+                landed = await _verify_landed()
+                if landed is not None:
+                    log("helper summon: click error but panel "
+                        "landed (msg %s)"
+                        % getattr(landed, "id", 0))
+                    self._panel_last_fail = ""
+                    return landed, token
+                self._panel_click_ambiguous104 = True
+                self._panel_last_fail = "ambiguous"
+                log("helper summon: click outcome ambiguous "
+                    "(%s) — not retrying, no duplicate"
                     % _err_detail101(e))
-                return await asyncio.wait_for(
-                    target.click(entity), timeout=10), token
-        except Exception as e:
-            # Edit 77: disconnected/entity click failures mean
-            # the request was never sent — retryable once. A
-            # click TIMEOUT is ambiguous (the panel may have
-            # landed) and is never retried.
-            self._panel_last_fail = _panel_fail_reason(e)
-            log("helper summon: click failed (%s): %s"
-                % (self._panel_last_fail, _err_detail101(e)))
+                return False, token
+            if clicked is not None:
+                return clicked, token
+            # click() echoed nothing: verify in history.
+            landed = await _verify_landed()
+            if landed is not None:
+                return landed, token
+            self._panel_click_ambiguous104 = True
+            self._panel_last_fail = "ambiguous"
+            log("helper summon: click echoed nothing and no "
+                "panel found — not retrying")
             return False, token
+        return False, token
 
     # ----- Edit 53: helper answers INLINE, in the same chat -----
     # Root cause of Ali's «هلپر توی پیوی بات پیام میده»: Edit 52
@@ -10977,8 +11348,9 @@ class SelfBot:
                 panel_chat_id=int(rec_chat or 0),
                 panel_message_id=int(msg_id or 0))
             self._store_panel_instance(token, rec_chat, msg_id, kind)
-            if get_state("panel_pending_token", "") == token:
-                set_state("panel_pending_token", "")
+            if panel_pending_token104(self.owner_id) == token:
+                set_state(panel_key104(
+                    "panel_pending_token", self.owner_id), "")
             if not running:
                 clear_panel_spam(self.owner_id)
         except Exception as e:
@@ -11004,6 +11376,20 @@ class SelfBot:
             pass
         log("panel: پنل received (chat=%s uid=%s connected=%s)"
             % (chat_id, self.owner_id, self._client_connected()))
+        # Edit 104: same command delivered twice (handler
+        # re-register / duplicate update) = ONE panel.
+        _cmd104 = int(getattr(getattr(event, "message", None),
+                              "id", 0) or 0)
+        _key104 = (chat_id, _cmd104)
+        if _cmd104:
+            _dup = self._panel_cmd_tasks104.get(_key104)
+            if _dup is not None:
+                log("panel: duplicate پنل command ignored "
+                    "(chat=%s cmd=%s)" % _key104)
+                try:
+                    return await asyncio.shield(_dup)
+                except Exception:
+                    return True
         prev = self._panel_summon_tasks.get(chat_id)
         if prev is not None and not prev.done():
             async def _chained(prev=prev, event=event):
@@ -11021,21 +11407,33 @@ class SelfBot:
         else:
             task = asyncio.ensure_future(self._summon_locked(event))
         self._panel_summon_tasks[chat_id] = task
+        if _cmd104:
+            self._panel_cmd_tasks104[_key104] = task
+            if len(self._panel_cmd_tasks104) > 50:
+                for _k in list(self._panel_cmd_tasks104)[:25]:
+                    self._panel_cmd_tasks104.pop(_k, None)
         try:
             # Edit 70: overall deadline. A hung leg used to eat
             # this پنل and every later one queued behind it
             # (پینگ worked — it takes no lock). On timeout the
             # summon task is cancelled (releasing the lock) and
             # False makes dispatch send the text panel.
-            _ok72 = await asyncio.wait_for(
-                task, timeout=PANEL_SUMMON_TIMEOUT)
+            # Edit 104: shield — cancelling a summon mid-click
+            # and sending the text fallback was a duplicate
+            # panel factory. Internal legs are bounded; wait
+            # for the one summon to finish.
+            try:
+                _ok72 = await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=PANEL_SUMMON_TIMEOUT)
+            except asyncio.TimeoutError:
+                log("helper summon: پنل slow (>%ss), waiting "
+                    "for the single summon, no fallback panel"
+                    % PANEL_SUMMON_TIMEOUT)
+                _ok72 = await asyncio.shield(task)
             log("panel: پنل answered ok=%s (chat=%s)"
                 % (_ok72, chat_id))
             return _ok72
-        except asyncio.TimeoutError:
-            log("helper summon: پنل timed out after %ss, "
-                "text fallback" % PANEL_SUMMON_TIMEOUT)
-            return False
         except Exception as e:
             # Edit 77: a summon exception must become False
             # (dispatch/mini-app then answer with the text
@@ -11075,6 +11473,9 @@ class SelfBot:
                     self, "_summon_lock_since", 0) or 0)
                 if attempt == 0 and holder is not None \
                         and not holder.done() \
+                        and not getattr(
+                            self,
+                            "_panel_click_attempted104", False) \
                         and holder is not asyncio.current_task():
                     log("helper summon: cancelling stale lock "
                         "holder (held %ss)" % int(age))
@@ -11125,11 +11526,16 @@ class SelfBot:
                     and not self._client_connected() \
                     and self.client is not None:
                 reason = "disconnected"
-            if reason == "timeout":
-                return False
-            # Edit 100: retry ANY failure once (no_result/error
-            # included — «یه وقتایی میاد یه وقتایی نمیاد»);
-            # only an ambiguous click timeout is never retried.
+            # Edit 104: retry ONLY pre-click failures. Any
+            # click attempt (landed, ambiguous, or explicitly
+            # rejected-and-bare-retried inside _summon_inline)
+            # is final — retrying it sent the second panel.
+            if getattr(self, "_panel_click_attempted104",
+                       False) or reason in (
+                           "timeout", "ambiguous"):
+                # Ambiguous = panel may have landed: report
+                # success so dispatch sends no text duplicate.
+                return reason == "ambiguous"
             log("panel: summon failed (%s) — reconnecting and "
                 "retrying once" % reason)
             await self._ensure_panel_connected()
@@ -11194,12 +11600,9 @@ class SelfBot:
             try:
                 photo_ready = bool(self._remember_panel_file_id(
                     str(get_panel_state(self.owner_id).get(
-                        "panel_photo_file_id") or "")))
-                if photo_ready:
-                    set_panel_state(
-                        self.owner_id,
-                        panel_photo_file_id=self._last_panel_file_id,
-                        panel_photo_pending=0)
+                        "panel_photo_file_id") or ""))) \
+                    and panel_photo_minute104(
+                        self.owner_id) == int(time.time() // 60)
             except Exception as e:
                 log("panel: last-photo reuse failed:", e)
                 photo_ready = False
@@ -11236,17 +11639,22 @@ class SelfBot:
                 hint = None
         _cmd_id103 = int(getattr(
             getattr(event, "message", None), "id", 0) or 0)
+        _file104 = self._last_panel_file_id if photo_ready else ""
+        _minute104 = panel_photo_minute104(self.owner_id) \
+            if photo_ready else int(time.time() // 60)
         clicked, token = await self._summon_inline(
             event.chat_id, "پنل", "panel", hint=hint,
-            reply_to=_cmd_id103 or None)
-        if clicked is False and (helper or {}).get("token") \
-                and self._panel_last_fail != "timeout":
-            # Edit 88: no inline result = helper not answering:
-            # its webhook may still point at the new server
-            # (proxy) so getUpdates on old never sees the
-            # query, or the cached panel photo file_id is
-            # stale and Telegram rejects the answer. Clear
-            # webhook + stale photo, retry ONCE as text.
+            reply_to=_cmd_id103 or None,
+            file_id=_file104, minute=_minute104,
+            kind="photo" if photo_ready else "text")
+        if clicked is False and not getattr(
+                self, "_panel_click_attempted104", False) \
+                and (helper or {}).get("token"):
+            # Edit 88/104: helper not answering pre-click (stale
+            # webhook): clear webhook ONCE and re-query. The
+            # photo is NOT cleared (exact record; clearing it
+            # caused text/stale flips) and no click happened,
+            # so this cannot duplicate.
             try:
                 await asyncio.wait_for(asyncio.to_thread(
                     _helper_bot_api, helper["token"],
@@ -11254,48 +11662,39 @@ class SelfBot:
                     timeout=10)
             except Exception:
                 pass
-            # Edit 97: ALWAYS clear the photo (mirrored to both
-            # dbs) — a stale file_id in either db poisoned every
-            # retry for the main owners.
-            set_panel_state(self.owner_id,
-                            panel_photo_file_id="",
-                            panel_photo_pending=0)
-            self._last_panel_file_id = ""
-            photo_ready = False
-            log("panel: summon failed (%s) — webhook+photo "
-                "cleared, retrying text panel"
-                % self._panel_last_fail)
-            # Edit 89: a NEW helper may not be polled yet
-            # (rescan/takeover) — retry a few times over ~6s
-            # instead of one 1s retry then text fallback.
-            for _try89 in range(3):
-                await asyncio.sleep(0.8 if _try89 == 0 else 2.0)
-                clicked, token = await self._summon_inline(
-                    event.chat_id, "پنل", "panel", hint=hint,
-                    reply_to=_cmd_id103 or None)
-                if clicked is not False:
-                    break
+            log("panel: pre-click failure (%s) — webhook "
+                "cleared, one re-query" % self._panel_last_fail)
+            await asyncio.sleep(0.8)
+            clicked, token = await self._summon_inline(
+                event.chat_id, "پنل", "panel", hint=hint,
+                reply_to=_cmd_id103 or None,
+                file_id=_file104, minute=_minute104,
+                kind="photo" if photo_ready else "text")
         if clicked is False:
             if not self._panel_last_fail:
                 self._panel_last_fail = "error"
             return False
         self._panel_last_fail = ""
+        _kind104 = getattr(self, "_last_summon_kind104",
+                           "photo" if photo_ready else "text")
         await self._record_panel(
-            "photo" if photo_ready else "text",
-            "home" if photo_ready else "menu",
+            _kind104,
+            "home" if _kind104 == "photo" else "menu",
             event.chat_id, clicked, token)
-        if photo_ready:
+        if _kind104 == "photo" and panel_photo_minute104(
+                self.owner_id) != int(time.time() // 60):
             # Edit 94: if the background fresh-photo refresh is
             # still running (stale-minute summon that blew the
             # wait budget), edit THIS panel's photo in place
             # when it lands — the clock updates on the panel Ali
             # is looking at, not only on the next پنل.
-            try:
-                asyncio.create_task(
-                    self._panel_update_in_place(
-                        token, shown_id=self._last_panel_file_id))
-            except Exception:
-                pass
+            _old104 = self._panel_inplace_tasks104.get(token)
+            if _old104 is None or _old104.done():
+                self._panel_inplace_tasks104[token] = \
+                    asyncio.create_task(
+                        self._panel_update_in_place(
+                            token,
+                            shown_id=self._last_panel_file_id))
         log("helper summon: panel clicked into chat %s via @%s (%s)"
             % (event.chat_id, username,
                "photo" if photo_ready else "text"))
@@ -11328,9 +11727,19 @@ class SelfBot:
                     asyncio.shield(task), timeout=20.0)
             except Exception:
                 return
+            # Edit 104: a newer summon supersedes this swap.
+            _insts = panel_instances104(self.owner_id)
+            if token and _insts and max(
+                    _insts.items(),
+                    key=lambda kv: (kv[1] or {}).get("ts", 0)
+            )[0] != token:
+                return
             state = get_panel_state(self.owner_id)
             fresh_id = str(state.get("panel_photo_file_id") or "")
             if not fresh_id or fresh_id == shown_id:
+                return
+            if panel_photo_minute104(self.owner_id) != \
+                    int(time.time() // 60):
                 return
             if (state.get("panel_kind") or "") != "photo" \
                     or (state.get("page") or "") != "home":
@@ -11359,8 +11768,8 @@ class SelfBot:
             inst_chat = inst_msg = 0
             if token:
                 try:
-                    _inst = json.loads(get_state(
-                        "panel_instances", "") or "{}").get(token) or {}
+                    _inst = panel_instances104(
+                        self.owner_id).get(token) or {}
                     inst_chat = int(_inst.get("chat_id") or 0)
                     inst_msg = int(_inst.get("message_id") or 0)
                 except Exception:
@@ -11392,9 +11801,9 @@ class SelfBot:
                 if res and res.get("ok"):
                     # Edit 103: stamp only after the swap lands.
                     try:
-                        self._stamp_panel_photo_minute(int(
-                            get_state("panel_photo_minute",
-                                      "0") or 0) or None)
+                        self._stamp_panel_photo_minute(
+                            panel_photo_minute104(
+                                self.owner_id) or None)
                     except Exception:
                         pass
                     log("panel photo updated in place "
@@ -11406,44 +11815,12 @@ class SelfBot:
                     return
                 log("panel in-place update rejected: %s"
                     % (desc or res))
-            # Edit 101 fallback: stale identity (chat/message not
-            # found) must not freeze the clock forever. Clear the
-            # stale recorded identity, delete the old panel via
-            # the self if possible, summon a fresh photo panel
-            # into the same chat (inline click works where the
-            # helper bot cannot edit).
-            _low = last_desc.lower()
-            _fb_chat = inst_chat or chat_id
-            if _fb_chat and any(k in _low for k in (
-                    "chat not found", "message to edit not found",
-                    "message_id_invalid", "peer_id_invalid")):
-                log("panel in-place fallback: fresh summon into "
-                    "chat %s (%s)" % (_fb_chat, last_desc))
-                try:
-                    set_panel_state(self.owner_id,
-                                    inline_message_id="")
-                except Exception:
-                    pass
-                _old_msg = inst_msg or message_id
-                if _old_msg and self.client:
-                    try:
-                        await asyncio.wait_for(
-                            self.client.delete_messages(
-                                _fb_chat, [_old_msg]), timeout=5)
-                    except Exception as e:
-                        log("panel in-place fallback delete: %s"
-                            % _err_detail101(e))
-                clicked, _tok = await self._summon_inline(
-                    _fb_chat, "پنل", "panel")
-                if clicked is not False:
-                    await self._record_panel(
-                        "photo", "home", _fb_chat, clicked, _tok)
-                    log("panel in-place fallback: fresh panel "
-                        "summoned (fresh clock)")
-                else:
-                    log("panel in-place fallback summon failed "
-                        "(%s); fresh photo serves next پنل"
-                        % self._panel_last_fail)
+            # Edit 104: NO fallback summon/delete here — that
+            # was «اولی حذف میشه دومی که ریپ نمیخوره میمونه».
+            # The fresh photo serves the next پنل; this panel
+            # stays exactly one.
+            log("panel in-place: edit not landed (%s); "
+                "keeping the single panel" % last_desc)
         except Exception as e:
             log("panel in-place update failed:", e)
 
@@ -13156,7 +13533,8 @@ class SelfBot:
             return
         try:
             clicked, token = await self._summon_inline(
-                chat_id, "گزینه ها", "menu")
+                chat_id, "گزینه ها", "menu", file_id="",
+                kind="menu")
             if clicked is False:
                 log("panel_menu: menu summon failed")
                 return
@@ -13194,13 +13572,18 @@ class SelfBot:
             photo_ready = await self._panel_photo_handoff(
                 username, fresh=True)
             clicked, token = await self._summon_inline(
-                chat_id, "پنل", "panel")
+                chat_id, "پنل", "panel",
+                file_id=self._last_panel_file_id
+                if photo_ready else "",
+                minute=panel_photo_minute104(self.owner_id),
+                kind="photo" if photo_ready else "text")
             if clicked is False:
                 log("panel_home: home summon failed")
                 return
+            _k104 = getattr(self, "_last_summon_kind104",
+                            "photo" if photo_ready else "text")
             await self._record_panel(
-                "photo" if photo_ready else "text",
-                "home" if photo_ready else "menu",
+                _k104, "home" if _k104 == "photo" else "menu",
                 chat_id, clicked, token)
         finally:
             self._release_summon_lock()
@@ -16850,12 +17233,15 @@ class SelfBot:
                         (self.owner_id,))
             except Exception:
                 pass
-        set_state("panel_pending_token", "")
-        set_state("panel_instances", "{}")
+        set_state(panel_key104(
+            "panel_pending_token", self.owner_id), "")
+        set_state(panel_key104(
+            "panel_instances", self.owner_id), "{}")
         set_state("helper_on", "1")
         set_helper_row(token, bot_id, username, self.owner_id)
         # Edit 89: init panel state row for the new user now,
         # so first پنل never races a missing row.
+        clear_panel_photo104(self.owner_id)
         set_panel_state(self.owner_id, page="menu", panel_kind="text",
                         panel_photo_file_id="", panel_photo_pending=0)
         await self._notify(
@@ -21173,8 +21559,7 @@ class SelfBot:
     async def _panel_idle_once(self, now=None):
         now = int(time.time()) if now is None else int(now)
         try:
-            data = json.loads(
-                get_state("panel_instances", "") or "{}")
+            data = panel_instances104(self.owner_id)
         except Exception:
             data = {}
         if not isinstance(data, dict) or not data:
@@ -21216,7 +21601,9 @@ class SelfBot:
                     panel_message_id=0, inline_message_id="",
                     awaiting="")
         if keep != data:
-            set_state("panel_instances", json.dumps(keep))
+            set_state(panel_key104(
+                "panel_instances", self.owner_id),
+                json.dumps(keep))
         return closed
 
     async def run(self):
