@@ -139,7 +139,7 @@ _KNOWN_PAGES = (
     "delete", "delete_count", "delete_running", "pv", "panelopts",
     "fontclock", "fontbio",
     # Edit 52 — متفرقه/پروکسی/اتو کلیکر/گروه/بازی/پاکسازی/چت/ریست.
-    "misc", "proxy", "autoclicker", "group", "games", "cleanup",
+    "misc", "proxy", "autoclicker", "clicker100", "group", "games", "cleanup",
     "chat", "reset_all",
     # Edit 53 — قیمت ارز currency picker page.
     "panelcurrency",
@@ -591,7 +591,7 @@ def main_menu_keyboard(token=""):
         # placeholder (danger); هوش مصنوعی / دیلیت اکانت placeholders.
         [btn("شناسایی جوین اجباری", "hm:autoclicker", "primary")],
         [btn("دستورات گروه", "hm:group", "danger"), btn("بازی", "hm:games", "danger")],
-        [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hsoon:autoclicker", "danger")],
+        [btn("پاکسازی اکانت", "hm:cleanup", "danger"), btn("چت", "hm:chat", "success"), btn("اتو کلیکر", "hm:clicker100", "danger")],
         [btn("هوش مصنوعی", "hm:ai", "danger"), btn("دیلیت اکانت", "hdel:start", "danger")],
         [btn("راهنما", "hm:guide", "success")],
         [btn("بازگشت", _tok("hm:home", token), "danger")],
@@ -603,7 +603,8 @@ def main_menu_keyboard(token=""):
         def _feat_of(b):
             d = str(b.get("callback_data") or "")
             if d.startswith("hm:"):
-                return d[3:].split(":")[0]
+                _p = d[3:].split(":")[0]
+                return "autoclicker_soon" if _p == "clicker100" else _p
             if d.startswith("hsoon:"):
                 return d[6:] + "_soon" if d == "hsoon:autoclicker" else d[6:]
             if d.startswith("hdel:"):
@@ -982,6 +983,34 @@ def render_page(uid, page, state, extra=None, db_path=None):
             kb.append(row)
         kb.append([btn("➖ ۱ ثانیه", "hac:gap:-1", "danger"),
                    btn("➕ ۱ ثانیه", "hac:gap:+1", "success")])
+        kb.append([btn("↩️ بازگشت", "hm:menu", "danger")])
+        return text, kb
+    if page == "clicker100":
+        # Edit 100: real autoclicker builder page (was به زودی).
+        try:
+            clickers = json.loads(
+                M.get_state("clickers100", "[]",
+                            path=db_path) or "[]")
+        except Exception:
+            clickers = []
+        text = ("<b>🖱 اتو کلیکر:</b>\n\n"
+                "روی پیام دکمه‌دار ربات ریپلای کن و بنویس "
+                "<code>شروع</code> تا کلیکر جدید بسازی یا "
+                "ذخیره‌شده فعال بشه.\n"
+                "<code>کلیکرها</code> — لیست و مدیریت")
+        kb = [[btn("➕ کلیکر جدید", "hckpanel:new", "success")]]
+        for c in (clickers or [])[:15]:
+            kb.append([
+                btn("▶️ " + str(c.get("name") or "کلیکر")[:24],
+                    "hckpanel:run:" + str(c.get("id")), "success"),
+                btn("🧪", "hckpanel:test:" + str(c.get("id")),
+                    "primary"),
+                btn("⏹", "hckpanel:stop:" + str(c.get("id")),
+                    "danger"),
+                btn("✏️", "hckpanel:edit:" + str(c.get("id")),
+                    "primary"),
+                btn("🗑", "hckpanel:delete:" + str(c.get("id")),
+                    "danger")])
         kb.append([btn("↩️ بازگشت", "hm:menu", "danger")])
         return text, kb
     if page == "group":
@@ -2145,7 +2174,7 @@ def handle_callback(uid, token, cb, db_path=None):
     # either (specs/counter/autoclicker inline messages).
     if data.startswith(("hq:", "hreg:", "hsp:", "hac54:",
                         "hac:continue", "hac:leave", "hls:",
-                        "hdel:")):
+                        "hdel:", "hck100:", "hckpanel:")):
         # Edit 54 — autoclicker checklist taps, lastseen
         # destination and delete-account confirms are NOT the
         # panel either; recording them would hijack the panel
@@ -2170,7 +2199,7 @@ def handle_callback(uid, token, cb, db_path=None):
     # activity (non-panel taps above do not count).
     if not data.startswith(("hq:", "hreg:", "hsp:", "hac54:",
                             "hac:continue", "hac:leave", "hls:",
-                            "hdel:")):
+                            "hdel:", "hck100:", "hckpanel:")):
         try:
             M.touch_panel_instance(
                 panel_token, chat_id, msg_id, inline_id,
@@ -2198,6 +2227,8 @@ def handle_callback(uid, token, cb, db_path=None):
         _gfeat = None
         if data.startswith("hm:"):
             _gfeat = data[3:].split(":")[0]
+            if _gfeat == "clicker100":
+                _gfeat = "autoclicker_soon"
         elif data.startswith("ht:"):
             _gfeat = {"recent_on": "recent",
                       "downloader_on": "downloader",
@@ -2441,6 +2472,21 @@ def handle_callback(uid, token, cb, db_path=None):
                 inline_message_id=inline_id or None))
         # Edit 53 — placeholders (اتو کلیکر/هوش مصنوعی/دیلیت اکانت):
         # completed next update; a clean «به زودی» alert only.
+        if data.startswith(("hck100:", "hckpanel:")):
+            payload = _action_target(
+                uid, chat_id, msg_id, is_inline, db_path=db_path,
+                instance=instance)
+            payload["data"] = data
+            # inline callbacks carry no chat id: panel identity
+            # in payload is the wizard/chat fallback; the self
+            # wizard state holds the real chat.
+            M.queue_helper_action(
+                uid,
+                "clicker100_choice" if data.startswith("hck100:")
+                else "clicker100_panel",
+                payload, path=db_path)
+            answer_ok()
+            return True
         if data.startswith("hsoon:"):
             answer(token, cb_id, "به زودی ✨", alert=True)
             answered[0] = True

@@ -2373,7 +2373,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 99,
+        "action": "server_sync", "v": 2, "sync_v": 100,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -8384,6 +8384,7 @@ COMMANDS_TEXT = (
     + SEP + "\n<b>دستور بیست و یکم =</b> <code>تبدیل به لینک</code>\n"
     + SEP + "\n<b>متفرقه =</b> <code>نرخ ارز</code> <b>/</b> <code>پروکسی</code> <b>/</b> <code>دوز</code>\n"
     + "<b>شناسایی جوین اجباری =</b> <code>شناسایی جوین اجباری</code>\n"
+    + "<b>اتو کلیکر =</b> <code>شروع</code> (ریپلای روی پیام دکمه‌دار) <b>/</b> <code>کلیکرها</code>\n"
     + "<b>ریسنت گروه/چنل =</b> <code>ریسنت گروه روشن</code> <b>/</b> <code>ریسنت چنل روشن</code>\n"
     + "<b>روش اسپم =</b> <code>اسپم با اکانت</code> <b>/</b> <code>اسپم با هلپر</code>\n"
     + "<b>دیلیت اکانت =</b> <code>دیلیت اکانت</code>"
@@ -8476,6 +8477,8 @@ GUIDE_TEXT_2 = (
     "<code>پروکسی</code> — ۳۶ پروکسی MTProto جدید و تست‌شده رو میاره.\n\n"
     "<b>شناسایی جوین اجباری</b>\n"
     "<code>شناسایی جوین اجباری</code> — روی پیام/لینک ربات ریپلای کن؛ خودش استارت می‌کنه، چنل‌های دکمه‌ها رو جوین می‌شه، دکمه تایید رو می‌زنه و همه فایل‌ها (آلبوم کامل) رو سیو می‌کنه.\n\n"
+    "<b>اتو کلیکر</b>\n"
+    "<code>شروع</code> — روی پیام دکمه‌دار ربات ریپلای کن؛ اگه کلیکر ذخیره‌شده‌ای برای اون گپ/ربات باشه فعال می‌شه، وگرنه ویزارد ساخت باز می‌شه: اسم، دستور قبل کلیک (مثلاً رولت میویی)، انتخاب دکمه‌ها با همون چیدمان ربات، مکث، تکرار، زمان‌بندی (دستی/هر چند وقت/ساعت و روز مشخص) و شرط توقف. <code>کلیکرها</code> لیست و مدیریت (اجرا/تست/ویرایش/حذف)، <code>کلیکر توقف [اسم]</code> توقف.\n\n"
     "<b>دستورات گروه</b>\n"
     "<code>بن</code> / <code>حذف بن</code> / <code>سکوت</code> / <code>حذف سکوت</code> — روی پیام طرف ریپلای کن یا @یوزرنیم بده؛ با زمان هم می‌شه: <code>سکوت ۱۰ دقیقه</code>، <code>بن ۱ روز</code> (۲۴ ساعت = یک روز؛ بدون زمان دائمی). پیوی هم: <code>سکوت ۱۰ دقیقه</code> و <code>بن پیوی ۱ روز</code> روی پیام طرف/توی پیویش (بن موقت خودش آنبلاک می‌شه)، <code>حذف بن پیوی</code>. <code>پین</code> / <code>حذف پین</code> / <code>حذف پیام</code> روی پیام ریپلای. قفل‌های گروه: <code>ضد لینک گروه روشن</code> / <code>ضد فوروارد گروه روشن</code> / <code>قفل مدیا گروه روشن</code> / <code>قفل استیکر گروه روشن</code> / <code>خوش آمدگویی گروه روشن</code> / <code>فیلتر کلمه گروه [کلمه]</code> (هر گروه جدا).\n\n"
     "<b>بازی</b>\n"
@@ -9076,6 +9079,10 @@ def convert_video_to_animation(src, out):
 # Back-compat name (Edit 56 callers/tests); output is an MP4
 # animation now, the caller must name it .mp4.
 convert_video_to_gif = convert_video_to_animation
+
+
+class _ClickerStop100(Exception):
+    pass
 
 
 class SelfBot:
@@ -9743,9 +9750,12 @@ class SelfBot:
                     return self._panel_photo_fallback(
                         last, "cached same-minute, refresh in bg")
                 try:
+                    # Edit 100: 2.2s budget (was 5s — «پنل دیر
+                    # آپدیت میشه»); cached summons after that
+                    # and _panel_update_in_place swaps the photo.
                     fresh_ok = await asyncio.wait_for(
                         asyncio.shield(self._panel_refresh_task),
-                        timeout=5.0)
+                        timeout=2.2)
                 except Exception:
                     fresh_ok = False
                 if fresh_ok:
@@ -10722,8 +10732,11 @@ class SelfBot:
                     and not self._client_connected() \
                     and self.client is not None:
                 reason = "disconnected"
-            if reason not in ("disconnected", "entity"):
+            if reason == "timeout":
                 return False
+            # Edit 100: retry ANY failure once (no_result/error
+            # included — «یه وقتایی میاد یه وقتایی نمیاد»);
+            # only an ambiguous click timeout is never retried.
             log("panel: summon failed (%s) — reconnecting and "
                 "retrying once" % reason)
             await self._ensure_panel_connected()
@@ -10900,8 +10913,11 @@ class SelfBot:
         serves the next summon. Never raises."""
         try:
             task = getattr(self, "_panel_refresh_task", None)
-            if task is None or task.done():
+            if task is None:
                 return
+            # Edit 100: a refresh that finished BEFORE the
+            # summon recorded the panel still swaps in place
+            # (the old done() early-return froze the clock).
             shown_id = str(get_panel_state(self.owner_id).get(
                 "panel_photo_file_id") or "")
             try:
@@ -13970,6 +13986,7 @@ class SelfBot:
             "delete": "delete", "spam_method": "spam_method",
             "delete_account": "delete_account", "pv": "pv",
             "proxy": "proxy", "autoclicker": "autoclicker",
+            "clicker100": "autoclicker_soon",
             "group": "group", "chat": "chat", "game": "games",
             "spam": "spam",
         }.get(key)
@@ -14127,6 +14144,9 @@ class SelfBot:
             asyncio.create_task(self.proxy_command(event))
         elif key == "autoclicker":
             asyncio.create_task(self.autoclicker_start(event))
+        elif key == "clicker100":
+            asyncio.create_task(
+                self.clicker100_command(payload, event))
         elif key == "group":
             # Edit 54 — بن/سکوت typed in a PV is the PV ban/mute
             # (block / auto-delete, timed with auto-unblock).
@@ -14765,7 +14785,13 @@ class SelfBot:
         text = (msg.text or "").strip()
         if not text:
             return
-        key, payload = parse_command(text)
+        # Edit 100: autoclicker wizard text answers first
+        # (name/command/delay/...), unless it's a fresh command.
+        _k100, _p100 = parse_command(text)
+        if _k100 != "clicker100" and \
+                await self._clicker_text(event, text):
+            return
+        key, payload = _k100, _p100
         if key is not None:
             await self.dispatch_command(key, payload, event)
             return
@@ -16728,6 +16754,9 @@ class SelfBot:
         """Poll helper_actions every ~0.5s and execute the pending
         ones for this account. One action's exception never kills
         the loop (or the process)."""
+        if getattr(self, "_clicker_sched_task", None) is None:
+            self._clicker_sched_task = asyncio.create_task(
+                self._clicker_scheduler100())
         while True:
             try:
                 # Edit 52 fix — حذف کامل اطلاعات signalled from
@@ -16840,6 +16869,8 @@ class SelfBot:
                 "game_dice": "games", "game_ttt": "games",
                 "autoclicker_decide": "autoclicker",
                 "autoclicker_choice": "autoclicker",
+                "clicker100_choice": "autoclicker_soon",
+                "clicker100_panel": "autoclicker_soon",
                 "counter": "counter",
             }.get(action)
             if action.startswith("mini_"):
@@ -17038,6 +17069,10 @@ class SelfBot:
                     log("autoclicker: stale cancel ignored "
                         "(run %s != %s)"
                         % (payload.get("run_id"), _eng.run_id))
+            elif action == "clicker100_choice":
+                await self._clicker_choice(payload)
+            elif action == "clicker100_panel":
+                await self._clicker_panel_action(payload)
             elif action == "autoclicker_choice":
                 _eng = self._autoclicker_engine
                 if _eng is not None and str(
@@ -19142,59 +19177,84 @@ class SelfBot:
         reg = "hreg:autoclicker:" + reg_token
         holder = {"inline_message_id": "", "msg_id": 0,
                   "chat_id": chat_id, "last_text": "",
-                  "edit_fails": 0, "lock": asyncio.Lock()}
+                  "edit_fails": 0, "lock": asyncio.Lock(),
+                  "last_edit_at": 0.0, "pending": None,
+                  "flush_task": None, "old_ids": []}
 
         async def edit_checklist(snapshot):
-            # Edit 61: serialize emits — a prompt emit and the
-            # final emit racing could land out of order and the
-            # final (no buttons) overwrote the leave-ask.
+            # Edit 100: ONE progress message for the whole run.
+            # Running snapshots are coalesced (max ~1 edit/0.7s,
+            # latest wins) so many episodes cannot flood edits
+            # into failure; prompts/final states edit at once.
+            important = bool(snapshot.get("prompt")) or \
+                snapshot.get("status") != "running"
+            now = time.time()
+            if not important and holder["last_edit_at"] and \
+                    now - holder["last_edit_at"] < 0.7:
+                holder["pending"] = snapshot
+                if holder["flush_task"] is None or \
+                        holder["flush_task"].done():
+                    async def _flush100():
+                        await asyncio.sleep(0.75)
+                        pend = holder.get("pending")
+                        holder["pending"] = None
+                        if pend is not None:
+                            async with holder["lock"]:
+                                await _edit_checklist_locked(pend)
+                    holder["flush_task"] = asyncio.create_task(
+                        _flush100())
+                return True
+            holder["pending"] = None
             async with holder["lock"]:
                 return await _edit_checklist_locked(snapshot)
 
         async def _edit_checklist_locked(snapshot):
-            """Edit the checklist in place; Edit 59: when the
-            edit fails (flood / inline-callback rejection —
-            Ali's last AniPlus episode froze at 0% with only
-            لغو and the leave-ask never showed), send a FRESH
-            checklist message with the same text/buttons and
-            move the holder to it, so success + «میخوای ازشون
-            لفت بدم؟» always reach Ali.  Returns True when the
-            snapshot is visible somewhere."""
+            """Edit THE checklist message in place (Edit 100).
+            Running snapshots NEVER spawn a new message — a
+            failed edit retries with backoff on the same
+            message and the next snapshot retries again (the
+            old edit_fails>=2 fresh-message path is what
+            spammed a new progress message per episode in
+            Ali's screenshot). Only a prompt/final state whose
+            edit still fails after retries may replace the
+            message, deleting the old one."""
             text = snapshot.get("text") or ""
             kb = snapshot.get("keyboard") or []
             if text == holder["last_text"] and kb == \
                     holder.get("last_kb"):
                 return True
-            if holder["inline_message_id"]:
-                if self._helper_inline_edit(
-                        holder["inline_message_id"], text, kb):
-                    holder["last_text"] = text
-                    holder["last_kb"] = kb
-                    holder["edit_fails"] = 0
-                    return True
+            for attempt in range(3):
+                if holder["inline_message_id"]:
+                    ok = await asyncio.to_thread(
+                        self._helper_inline_edit,
+                        holder["inline_message_id"], text, kb)
+                    if ok:
+                        holder["last_text"] = text
+                        holder["last_kb"] = kb
+                        holder["edit_fails"] = 0
+                        holder["last_edit_at"] = time.time()
+                        return True
+                elif holder["msg_id"] and self.client:
+                    try:
+                        await self.client.edit_message(
+                            holder["chat_id"], holder["msg_id"],
+                            text, parse_mode="html")
+                        holder["last_text"] = text
+                        holder["last_kb"] = kb
+                        holder["edit_fails"] = 0
+                        holder["last_edit_at"] = time.time()
+                        return True
+                    except Exception as e:
+                        log("autoclicker checklist edit failed:", e)
+                else:
+                    break
                 holder["edit_fails"] += 1
-            elif holder["msg_id"] and self.client:
-                # Self-sent fallback message (no helper): the
-                # self CAN edit its own message.
-                try:
-                    await self.client.edit_message(
-                        holder["chat_id"], holder["msg_id"], text,
-                        parse_mode="html")
-                    holder["last_text"] = text
-                    holder["last_kb"] = kb
-                    holder["edit_fails"] = 0
-                    return True
-                except Exception as e:
-                    log("autoclicker checklist edit failed:", e)
-                    holder["edit_fails"] += 1
-            # Edit failed.  Prompts (leave-ask / problem) and
-            # final states must ALWAYS be visible; a running
-            # snapshot gets one retry on the next emit before
-            # we spend a fresh message on it.
+                if attempt < 2:
+                    await asyncio.sleep(0.4 * (attempt + 1))
             important = bool(snapshot.get("prompt")) or \
-                snapshot.get("status") != "running" or \
-                holder["edit_fails"] >= 2
+                snapshot.get("status") != "running"
             if not important:
+                # Keep the single message; next snapshot retries.
                 return False
             keyboard = list(kb) + [[{
                 "text": "⏳", "callback_data": reg,
@@ -19206,16 +19266,15 @@ class SelfBot:
                     sent.get("inline_message_id")
                     or sent.get("msg_id")):
                 holder["msg_id"] = int(sent.get("msg_id") or 0)
-                # Edit 61: remove the stale checklist so its
-                # لغو/choice buttons cannot fire into this run
-                # (duplicate messages + eaten leave-ask).
-                if _old_msg_id and _old_msg_id != holder["msg_id"] \
-                        and self.client:
+                if _old_msg_id and _old_msg_id != holder["msg_id"]:
+                    holder["old_ids"].append(_old_msg_id)
+                if self.client and holder["old_ids"]:
                     try:
                         await self.client.delete_messages(
-                            chat_id, [_old_msg_id])
-                        self._note_self_deleted(
-                            chat_id, _old_msg_id)
+                            chat_id, list(holder["old_ids"]))
+                        for _oid in holder["old_ids"]:
+                            self._note_self_deleted(chat_id, _oid)
+                        holder["old_ids"] = []
                     except Exception as e:
                         log("autoclicker stale checklist "
                             "delete failed:", e)
@@ -19224,10 +19283,10 @@ class SelfBot:
                 holder["last_text"] = text
                 holder["last_kb"] = kb
                 holder["edit_fails"] = 0
-                # Remove the ⏳ registration row from the fresh
-                # message (best effort; buttons already work).
+                holder["last_edit_at"] = time.time()
                 if holder["inline_message_id"]:
-                    self._helper_inline_edit(
+                    await asyncio.to_thread(
+                        self._helper_inline_edit,
                         holder["inline_message_id"], text, kb)
                 return True
             if self.client:
@@ -19241,6 +19300,7 @@ class SelfBot:
                     holder["last_text"] = text
                     holder["last_kb"] = kb
                     holder["edit_fails"] = 0
+                    holder["last_edit_at"] = time.time()
                     return True
                 except Exception as e:
                     log("autoclicker checklist resend failed:", e)
@@ -19290,6 +19350,762 @@ class SelfBot:
                 self._autoclicker_transport = None
         task.add_done_callback(_done)
         return task
+
+    # ----- Edit 100: اتو کلیکر builder (شروع) -----
+    def _clickers100_load(self):
+        try:
+            data = json.loads(get_state("clickers100", "[]") or "[]")
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _clickers100_save(self, clickers):
+        set_state("clickers100",
+                  json.dumps(clickers, ensure_ascii=False))
+
+    def _clicker_wizard_load(self):
+        wiz = getattr(self, "_clicker_wizard", None)
+        if wiz:
+            return wiz
+        try:
+            wiz = json.loads(
+                get_state("clicker100_wizard", "") or "null")
+        except Exception:
+            wiz = None
+        self._clicker_wizard = wiz if isinstance(wiz, dict) else None
+        return self._clicker_wizard
+
+    def _clicker_wizard_save(self, wiz):
+        self._clicker_wizard = wiz
+        set_state("clicker100_wizard",
+                  json.dumps(wiz, ensure_ascii=False) if wiz else "")
+
+    async def _clicker_ui(self, chat_id, text, keyboard,
+                          holder=None):
+        """One helper message, edited in place thereafter."""
+        holder = holder or {}
+        inline_id = holder.get("inline_message_id") or ""
+        if inline_id:
+            ok = await asyncio.to_thread(
+                self._helper_inline_edit, inline_id, text, keyboard)
+            if ok:
+                return holder
+        sent = await self._helper_inline_send(
+            chat_id, text, keyboard=keyboard)
+        if sent:
+            return {"msg_id": int(sent.get("msg_id") or 0),
+                    "inline_message_id": str(
+                        sent.get("inline_message_id") or "")}
+        if self.client:
+            msg = await self.client.send_message(
+                chat_id, text, parse_mode="html")
+            self._mark_own(msg)
+            return {"msg_id": int(getattr(msg, "id", 0) or 0),
+                    "inline_message_id": ""}
+        return holder
+
+    def _clicker_wizard_render(self, wiz):
+        import clicker100 as C
+        tok = wiz["token"]
+        step = wiz.get("step") or "name"
+        def btn(label, choice, style="primary"):
+            return {"text": label,
+                    "callback_data": "hck100:%s:%s" % (tok, choice),
+                    "style": style}
+        cancel = [[btn("❌ لغو ساخت", "cancel", "danger")]]
+        if step == "name":
+            return ("<b>🖱 ساخت اتو کلیکر</b>\n\n"
+                    "اسم کلیکر رو همینجا بنویس و بفرست "
+                    "(مثلاً: رولت میو).", cancel)
+        if step == "need_command":
+            return ("<b>🖱 «%s»</b>\n\nقبل از کلیک باید دستوری "
+                    "توی همین گپ نوشته بشه؟"
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("✅ آره، دستور داره", "need_cmd:1",
+                          "success"),
+                      btn("نه، فقط کلیک", "need_cmd:0")]] + cancel)
+        if step == "command_text":
+            return ("<b>🖱 «%s»</b>\n\nدستور رو دقیقاً همون‌جوری "
+                    "که باید نوشته بشه بفرست (مثلاً: رولت میویی)."
+                    % html.escape(wiz.get("name") or ""), cancel)
+        if step == "wait_buttons":
+            return ("<b>🖱 «%s»</b>\n\nدستور رو فرستادم؛ منتظر "
+                    "پیام دکمه‌دار رباتم… اگه نیومد، روی پیام "
+                    "دکمه‌دار ریپلای کن و بنویس «ادامه»."
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("🔄 دوباره دستور رو بفرست", "resend_cmd")],
+                     btn("دکمه‌ها اومدن، ادامه", "buttons_ready",
+                         "success")] + cancel)
+        if step == "pick_buttons":
+            rows = wiz.get("button_rows") or []
+            kb = C.mirror_keyboard(rows, tok, wiz.get("selected"))
+            kb.append([btn("✅ انتخاب تموم شد (%d دکمه)"
+                           % len(wiz.get("selected") or []),
+                           "pick_done", "success")])
+            kb += cancel
+            return ("<b>🖱 «%s»</b>\n\nدکمه‌های ربات دقیقاً با "
+                    "همون چیدمان اینجان. هر کدوم رو می‌خوای "
+                    "بزن تا انتخاب بشه (✅). می‌تونی چند تا "
+                    "انتخاب کنی؛ ترتیب انتخاب = ترتیب کلیک."
+                    % html.escape(wiz.get("name") or ""), kb)
+        if step == "pick_mode":
+            return ("<b>🖱 «%s»</b>\n\nدکمه‌ها چجوری زده بشن؟"
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("به ترتیب، یکی‌یکی", "mode:sequence",
+                          "success")],
+                     [btn("همه پشت سر هم سریع", "mode:all")],
+                     [btn("فقط اولی", "mode:single")]] + cancel)
+        if step == "delay":
+            return ("<b>🖱 «%s»</b>\n\nقبل از هر کلیک چقدر صبر "
+                    "کنم؟ عدد بفرست (ثانیه) یا انتخاب کن."
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("بدون مکث", "delay:0"),
+                      btn("۱ ثانیه", "delay:1", "success"),
+                      btn("۳ ثانیه", "delay:3")],
+                     [btn("۵ ثانیه", "delay:5"),
+                      btn("۱۰ ثانیه", "delay:10")]] + cancel)
+        if step == "repeat_count":
+            return ("<b>🖱 «%s»</b>\n\nچند بار این کار تکرار "
+                    "بشه؟ عدد بفرست (۰ = تا وقتی خودت متوقفش کنی)."
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("۱ بار", "repeat:1", "success"),
+                      btn("۵ بار", "repeat:5"),
+                      btn("۱۰ بار", "repeat:10")],
+                     [btn("بی‌نهایت تا توقف", "repeat:0",
+                          "danger")]] + cancel)
+        if step == "repeat_interval":
+            return ("<b>🖱 «%s»</b>\n\nبین هر تکرار چقدر فاصله "
+                    "باشه؟ عدد بفرست (ثانیه/دقیقه) یا انتخاب کن."
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("بدون فاصله", "interval:0"),
+                      btn("۳۰ ثانیه", "interval:30"),
+                      btn("۱ دقیقه", "interval:60", "success")],
+                     [btn("۵ دقیقه", "interval:300"),
+                      btn("۱۵ دقیقه", "interval:900")]] + cancel)
+        if step == "schedule":
+            return ("<b>🖱 «%s»</b>\n\nچه وقتایی اجرا بشه؟"
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("همین حالا / دستی با «شروع»",
+                          "sched:now", "success")],
+                     [btn("هر چند وقت یک‌بار خودکار",
+                          "sched:interval")],
+                     [btn("هر روز ساعت مشخص", "sched:daily")],
+                     [btn("روزهای مشخص هفته", "sched:weekly")]]
+                    + cancel)
+        if step == "schedule_value":
+            kind = (wiz.get("schedule") or {}).get("kind")
+            if kind == "interval":
+                return ("<b>🖱 «%s»</b>\n\nهر چقدر یک‌بار؟ "
+                        "بنویس مثلاً «هر ۲ ساعت» یا «هر ۳۰ دقیقه»."
+                        % html.escape(wiz.get("name") or ""), cancel)
+            return ("<b>🖱 «%s»</b>\n\nساعت و روزها رو بنویس؛ "
+                    "مثلاً «۲۱:۳۰ هر روز» یا «۹:۰۰ شنبه و دوشنبه»."
+                    % html.escape(wiz.get("name") or ""), cancel)
+        if step == "stop":
+            return ("<b>🖱 «%s»</b>\n\nشرط توقف چی باشه؟"
+                    % html.escape(wiz.get("name") or ""),
+                    [[btn("بعد از تعداد تکرار", "stop:count",
+                          "success")],
+                     [btn("وقتی یه متن خاص اومد", "stop:text")],
+                     [btn("بعد از چند دقیقه", "stop:minutes")],
+                     [btn("اگه دکمه پیدا نشد متوقف شو",
+                          "stop:missing")]] + cancel)
+        if step == "stop_text":
+            return ("<b>🖱 «%s»</b>\n\nمتن توقف رو بفرست؛ هر وقت "
+                    "توی جواب ربات دیده بشه کلیکر می‌ایسته. "
+                    "برای سقف دقیقه بنویس مثلاً «۳۰ دقیقه»."
+                    % html.escape(wiz.get("name") or ""), cancel)
+        # confirm
+        import clicker100 as C2
+        preview = C2.wizard_to_clicker(wiz, "preview")
+        return (C2.summary_text(preview) + "\n\nذخیره‌ش کنم؟",
+                [[btn("💾 ذخیره و فعال کن", "save_run", "success")],
+                 [btn("💾 فقط ذخیره کن", "save_only")],
+                 [btn("🧪 تست کن", "test")],
+                 [btn("✏️ ویرایش اسم", "edit:name"),
+                  btn("✏️ دستور", "edit:need_command")],
+                 [btn("✏️ دکمه‌ها", "edit:pick_buttons"),
+                  btn("✏️ زمان‌بندی", "edit:schedule")],
+                 [btn("✏️ تکرار", "edit:repeat_count"),
+                  btn("✏️ توقف", "edit:stop")]] + cancel)
+
+    async def _clicker_wizard_show(self, wiz):
+        text, kb = self._clicker_wizard_render(wiz)
+        wiz["holder"] = await self._clicker_ui(
+            wiz["chat_id"], text, kb, wiz.get("holder"))
+        self._clicker_wizard_save(wiz)
+
+    async def _clicker_wizard_advance(self, wiz, choice=None,
+                                      text=None):
+        import clicker100 as C
+        step = wiz.get("step") or "name"
+        if choice == "cancel":
+            self._clicker_wizard_save(None)
+            await self._clicker_ui(
+                wiz["chat_id"], "❌ ساخت کلیکر لغو شد.", [],
+                wiz.get("holder"))
+            return
+        if choice and choice.startswith("edit:"):
+            wiz["step"] = choice[5:]
+            await self._clicker_wizard_show(wiz)
+            return
+        if step == "name" and text:
+            wiz["name"] = text.strip()[:60]
+            wiz["step"] = "need_command"
+        elif step == "need_command" and choice:
+            wiz["need_command"] = choice.endswith(":1")
+            if wiz["need_command"]:
+                wiz["step"] = "command_text"
+            else:
+                wiz["command"] = ""
+                wiz["step"] = ("pick_buttons"
+                               if wiz.get("button_rows")
+                               else "wait_buttons")
+        elif step == "command_text" and text:
+            wiz["command"] = text.strip()
+            wiz["step"] = "wait_buttons"
+            await self._clicker_wizard_show(wiz)
+            await self._clicker_send_command(wiz)
+            await self._clicker_wait_buttons(wiz)
+            return
+        elif step == "wait_buttons":
+            if choice == "resend_cmd":
+                await self._clicker_send_command(wiz)
+            await self._clicker_wait_buttons(wiz)
+            return
+        elif step == "pick_buttons" and choice == "pick_done":
+            if not wiz.get("selected"):
+                await self._clicker_wizard_show(wiz)
+                return
+            wiz["step"] = "pick_mode"
+        elif step == "pick_mode" and choice:
+            wiz["mode"] = choice.split(":", 1)[1]
+            wiz["step"] = "delay"
+        elif step == "delay":
+            wiz["delay"] = (float(choice.split(":", 1)[1])
+                            if choice else
+                            C.parse_seconds(text, 1.0))
+            wiz["step"] = "repeat_count"
+        elif step == "repeat_count":
+            wiz["repeat_count"] = (
+                int(choice.split(":", 1)[1]) if choice
+                else C.parse_count(text, 1))
+            wiz["step"] = ("repeat_interval"
+                           if wiz["repeat_count"] != 1
+                           else "schedule")
+        elif step == "repeat_interval":
+            wiz["repeat_interval"] = (
+                float(choice.split(":", 1)[1]) if choice
+                else C.parse_seconds(text, 0.0))
+            wiz["step"] = "schedule"
+        elif step == "schedule" and choice:
+            kind = choice.split(":", 1)[1]
+            if kind == "now":
+                wiz["schedule"] = {"kind": "now", "interval": 0,
+                                   "time": "", "weekdays": []}
+                wiz["step"] = "stop"
+            else:
+                wiz["schedule"] = {
+                    "kind": "interval" if kind == "interval"
+                    else "daily",
+                    "interval": 0, "time": "",
+                    "weekdays": [] if kind == "weekly"
+                    else list(range(7))}
+                wiz["step"] = "schedule_value"
+        elif step == "schedule_value" and text:
+            sched = wiz.setdefault("schedule", {})
+            if sched.get("kind") == "interval":
+                sched["interval"] = int(
+                    C.parse_seconds(text, 3600) or 3600)
+            else:
+                sched["time"] = C.parse_clock(text) or "09:00"
+                days = C.parse_weekdays(text)
+                if days:
+                    sched["weekdays"] = days
+            wiz["step"] = "stop"
+        elif step == "stop" and choice:
+            kind = choice.split(":", 1)[1]
+            if kind in ("text", "minutes"):
+                wiz["step"] = "stop_text"
+            else:
+                if kind == "missing":
+                    wiz["stop"]["on_missing"] = "stop"
+                wiz["step"] = "confirm"
+        elif step == "stop_text" and text:
+            secs = C.parse_seconds(text, None)
+            if "دقیقه" in text and secs:
+                wiz["stop"]["max_minutes"] = int(secs // 60)
+            else:
+                wiz["stop"]["text_contains"] = text.strip()[:120]
+            wiz["step"] = "confirm"
+        elif step == "confirm" and choice in (
+                "save_run", "save_only", "test"):
+            await self._clicker_wizard_finish(wiz, choice)
+            return
+        await self._clicker_wizard_show(wiz)
+
+    async def _clicker_send_command(self, wiz):
+        if not wiz.get("command") or not self.client:
+            return None
+        try:
+            msg = await self.client.send_message(
+                wiz["chat_id"], wiz["command"],
+                reply_to=wiz.get("reply_msg_id") or None)
+            self._mark_own(msg)
+            return msg
+        except Exception as e:
+            log("clicker100 send command failed:", e)
+            return None
+
+    async def _clicker_wait_buttons(self, wiz):
+        """Poll history for the newest button message in chat."""
+        import clicker100 as C
+        for _ in range(40):
+            if self._clicker_wizard_load() is not wiz:
+                return
+            try:
+                msgs = await self.client.get_messages(
+                    wiz["chat_id"], limit=15)
+            except Exception:
+                msgs = []
+            for m in msgs or []:
+                if m is None or getattr(m, "out", False):
+                    continue
+                rows = C.extract_button_rows(m)
+                if rows:
+                    wiz["button_rows"] = rows
+                    wiz["buttons_msg_id"] = int(
+                        getattr(m, "id", 0) or 0)
+                    wiz["target_sender_id"] = int(
+                        getattr(m, "sender_id", 0) or
+                        wiz.get("target_sender_id") or 0)
+                    wiz["step"] = "pick_buttons"
+                    await self._clicker_wizard_show(wiz)
+                    return
+            await asyncio.sleep(0.75)
+        await self._clicker_wizard_show(wiz)
+
+    async def _clicker_wizard_finish(self, wiz, choice):
+        import clicker100 as C
+        import secrets
+        clickers = self._clickers100_load()
+        cid = wiz.get("edit_id") or secrets.token_hex(4)
+        clicker = C.wizard_to_clicker(wiz, cid)
+        clickers = [c for c in clickers if c.get("id") != cid]
+        clickers.append(clicker)
+        self._clickers100_save(clickers)
+        self._clicker_wizard_save(None)
+        await self._clicker_ui(
+            wiz["chat_id"],
+            "✅ کلیکر «%s» ذخیره شد.\nبا «شروع» روی پیام ربات "
+            "یا از پنل اتو کلیکر فعالش کن." % clicker["name"],
+            [], wiz.get("holder"))
+        if choice in ("save_run", "test"):
+            asyncio.create_task(self._clicker_run(
+                clicker, test=(choice == "test")))
+
+    async def _clicker_choice(self, payload):
+        data = str(payload.get("data") or "")
+        parts = data.split(":")
+        # hck100:pick:<token>:<row>:<col> | hck100:<token>:<choice>
+        wiz = self._clicker_wizard_load()
+        if not wiz:
+            return
+        if len(parts) >= 5 and parts[1] == "pick":
+            if parts[2] != wiz.get("token"):
+                return
+            key = [int(parts[3]), int(parts[4])]
+            sel = wiz.setdefault("selected", [])
+            if key in sel:
+                sel.remove(key)
+            else:
+                sel.append(key)
+            await self._clicker_wizard_show(wiz)
+            return
+        if len(parts) >= 3 and parts[1] == wiz.get("token"):
+            await self._clicker_wizard_advance(
+                wiz, choice=":".join(parts[2:]))
+
+    async def _clicker_text(self, event, text):
+        """Wizard text answers (own outgoing, same chat)."""
+        wiz = self._clicker_wizard_load()
+        if not wiz or int(getattr(event, "chat_id", 0) or 0) != \
+                int(wiz.get("chat_id") or 0):
+            return False
+        step = wiz.get("step")
+        if text.strip() in ("لغو", "کنسل"):
+            await self._clicker_wizard_advance(wiz, choice="cancel")
+            return True
+        if step == "wait_buttons" and text.strip() == "ادامه":
+            reply_to = getattr(
+                getattr(event.message, "reply_to", None),
+                "reply_to_msg_id", None)
+            if reply_to:
+                import clicker100 as C
+                try:
+                    target = await self.client.get_messages(
+                        wiz["chat_id"], ids=int(reply_to))
+                    rows = C.extract_button_rows(target)
+                    if rows:
+                        wiz["button_rows"] = rows
+                        wiz["buttons_msg_id"] = int(reply_to)
+                        wiz["step"] = "pick_buttons"
+                        await self._clicker_wizard_show(wiz)
+                        return True
+                except Exception:
+                    pass
+            await self._clicker_wait_buttons(wiz)
+            return True
+        if step in ("name", "command_text", "delay",
+                    "repeat_count", "repeat_interval",
+                    "schedule_value", "stop_text"):
+            await self._clicker_wizard_advance(wiz, text=text)
+            return True
+        return False
+
+    async def _clicker_find_buttons_msg(self, clicker, timeout=30):
+        import clicker100 as C
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                msgs = await self.client.get_messages(
+                    clicker["chat_id"], limit=15)
+            except Exception:
+                msgs = []
+            for m in msgs or []:
+                if m is None or getattr(m, "out", False):
+                    continue
+                rows = C.extract_button_rows(m)
+                labels = [b["text"] for row in rows for b in row]
+                wanted = [s.get("label")
+                          for s in clicker.get("steps") or []]
+                if rows and any(w in labels for w in wanted):
+                    return m
+            await asyncio.sleep(0.75)
+        return None
+
+    async def _clicker_run(self, clicker, test=False):
+        import clicker100 as C
+        cid = clicker.get("id")
+        running = getattr(self, "_clicker_running", None)
+        if running is None:
+            running = self._clicker_running = {}
+        if cid in running and not running[cid].done():
+            return
+        running[cid] = asyncio.current_task()
+        holder = {}
+        started = time.time()
+        try:
+            holder = await self._clicker_ui(
+                clicker["chat_id"],
+                "🖱 کلیکر «%s» %s…" % (
+                    clicker.get("name"),
+                    "در حال تست" if test else "فعال شد"), [])
+            rep = clicker.get("repeat") or {}
+            count = 1 if test else int(rep.get("count") or 1)
+            interval = float(rep.get("interval") or 0)
+            stop = clicker.get("stop") or {}
+            done_runs = 0
+            while count == 0 or done_runs < count:
+                if stop.get("max_minutes") and \
+                        time.time() - started > \
+                        int(stop["max_minutes"]) * 60:
+                    break
+                if clicker.get("command"):
+                    try:
+                        sent = await self.client.send_message(
+                            clicker["chat_id"],
+                            clicker["command"],
+                            reply_to=clicker.get(
+                                "reply_to_msg_id") or None)
+                        self._mark_own(sent)
+                    except Exception as e:
+                        log("clicker100 command failed:", e)
+                        break
+                msg = await self._clicker_find_buttons_msg(
+                    clicker, timeout=30)
+                if msg is None:
+                    if stop.get("on_missing") == "skip":
+                        done_runs += 1
+                        continue
+                    break
+                # stop-text check on the response
+                if stop.get("text_contains") and \
+                        stop["text_contains"] in (
+                            getattr(msg, "text", "") or ""):
+                    break
+                steps = list(clicker.get("steps") or [])
+                if clicker.get("mode") == "single":
+                    steps = steps[:1]
+                for step in steps:
+                    delay = float(step.get("delay") or 0)
+                    if clicker.get("mode") == "all":
+                        delay = min(delay, 0.3)
+                    if delay:
+                        await asyncio.sleep(delay)
+                    # fresh copy before click (edit-in-place bots)
+                    try:
+                        fresh = await self.client.get_messages(
+                            clicker["chat_id"],
+                            ids=int(getattr(msg, "id", 0) or 0))
+                        if fresh is not None:
+                            msg = fresh
+                    except Exception:
+                        pass
+                    try:
+                        await msg.click(text=step.get("label"))
+                    except Exception as e:
+                        log("clicker100 click failed:", e)
+                        if stop.get("on_missing") != "skip":
+                            raise _ClickerStop100()
+                    # a click may edit/send the next buttons
+                    await asyncio.sleep(0.5)
+                    nxt = await self._clicker_find_buttons_msg(
+                        clicker, timeout=3)
+                    if nxt is not None:
+                        msg = nxt
+                        if stop.get("text_contains") and \
+                                stop["text_contains"] in (
+                                    getattr(msg, "text", "")
+                                    or ""):
+                            raise _ClickerStop100()
+                done_runs += 1
+                clickers = self._clickers100_load()
+                for c in clickers:
+                    if c.get("id") == cid:
+                        c["runs"] = int(c.get("runs") or 0) + 1
+                        c["last_run_at"] = int(time.time())
+                self._clickers100_save(clickers)
+                holder = await self._clicker_ui(
+                    clicker["chat_id"],
+                    "🖱 «%s»: %d بار انجام شد%s" % (
+                        clicker.get("name"), done_runs,
+                        (" از %d" % count) if count else ""), [],
+                    holder)
+                if interval and (count == 0
+                                  or done_runs < count):
+                    await asyncio.sleep(interval)
+            holder = await self._clicker_ui(
+                clicker["chat_id"],
+                "✅ کلیکر «%s» تموم شد (%d بار)."
+                % (clicker.get("name"), done_runs), [], holder)
+        except (_ClickerStop100, asyncio.CancelledError):
+            try:
+                await self._clicker_ui(
+                    clicker["chat_id"],
+                    "⏹ کلیکر «%s» متوقف شد."
+                    % clicker.get("name"), [], holder)
+            except Exception:
+                pass
+            if isinstance(sys.exc_info()[1],
+                          asyncio.CancelledError):
+                raise
+        except Exception as e:
+            log("clicker100 run failed:", e)
+        finally:
+            running.pop(cid, None)
+
+    async def _clicker_scheduler100(self):
+        import clicker100 as C
+        while True:
+            try:
+                if self_is_on() and self.client:
+                    now = time.time()
+                    hhmm = tehran_hhmm()
+                    _hp = hhmm.split(":")
+                    if len(_hp) == 2:
+                        hhmm = "%02d:%02d" % (int(_hp[0]), int(_hp[1]))
+                    # Tehran weekday: UTC+3:30
+                    wd = time.gmtime(now + 3.5 * 3600).tm_wday
+                    running = getattr(
+                        self, "_clicker_running", {}) or {}
+                    for c in C.due_clickers(
+                            self._clickers100_load(), now, hhmm,
+                            wd, running_ids=list(running)):
+                        asyncio.create_task(
+                            self._clicker_run(c))
+            except Exception as e:
+                log("clicker100 scheduler failed:", e)
+            await asyncio.sleep(5)
+
+    async def clicker100_command(self, payload, event):
+        import clicker100 as C
+        import secrets
+        action, arg = payload
+        chat_id = int(getattr(event, "chat_id", 0) or 0)
+        reply_to = getattr(
+            getattr(event.message, "reply_to", None),
+            "reply_to_msg_id", None)
+        target = None
+        if reply_to:
+            try:
+                target = await self.client.get_messages(
+                    chat_id, ids=int(reply_to))
+            except Exception:
+                target = None
+        clickers = self._clickers100_load()
+        if action == "list":
+            if not clickers:
+                await self._clicker_ui(
+                    chat_id,
+                    "🖱 هنوز کلیکری نساختی. روی پیام ربات ریپلای "
+                    "کن و بنویس «شروع».", [])
+                return
+            kb = []
+            for c in clickers[:20]:
+                kb.append([
+                    {"text": "▶️ " + (c.get("name") or "کلیکر"),
+                     "callback_data": "hckpanel:run:" + c["id"],
+                     "style": "success"},
+                    {"text": "🧪 تست",
+                     "callback_data": "hckpanel:test:" + c["id"],
+                     "style": "primary"},
+                    {"text": "✏️",
+                     "callback_data": "hckpanel:edit:" + c["id"],
+                     "style": "primary"},
+                    {"text": "🗑",
+                     "callback_data": "hckpanel:delete:" + c["id"],
+                     "style": "danger"}])
+            text = "\n\n".join(C.summary_text(c)
+                               for c in clickers[:10])
+            await self._clicker_ui(chat_id, text[:3900], kb)
+            return
+        if action in ("stop", "delete", "test", "edit", "run"):
+            matches = [c for c in clickers
+                       if not arg or c.get("name") == arg]
+            if action == "stop":
+                running = getattr(
+                    self, "_clicker_running", {}) or {}
+                for c in matches:
+                    task = running.get(c.get("id"))
+                    if task and not task.done():
+                        task.cancel()
+                await self._clicker_ui(
+                    chat_id, "⏹ کلیکر متوقف شد.", [])
+                return
+            if not matches:
+                await self._clicker_ui(
+                    chat_id, "کلیکری با این اسم پیدا نشد.", [])
+                return
+            c = matches[0]
+            if action == "delete":
+                self._clickers100_save(
+                    [x for x in clickers
+                     if x.get("id") != c.get("id")])
+                await self._clicker_ui(
+                    chat_id, "🗑 کلیکر «%s» حذف شد."
+                    % c.get("name"), [])
+            elif action == "edit":
+                wiz = C.new_wizard(
+                    c.get("chat_id"), c.get("reply_to_msg_id"),
+                    c.get("target_sender_id"),
+                    c.get("target_username"),
+                    button_rows=[[{"text": s.get("label"),
+                                   "data": "", "url": s.get("url")
+                                   or ""}]
+                                 for s in c.get("steps") or []],
+                    token=secrets.token_hex(3))
+                wiz.update({
+                    "name": c.get("name"),
+                    "command": c.get("command"),
+                    "need_command": bool(c.get("command")),
+                    "selected": [[i, 0] for i in range(
+                        len(c.get("steps") or []))],
+                    "mode": c.get("mode"),
+                    "delay": (c.get("steps") or [{}])[0].get(
+                        "delay", 1),
+                    "repeat_count": (c.get("repeat") or {}).get(
+                        "count", 1),
+                    "repeat_interval": (c.get("repeat") or {}).get(
+                        "interval", 0),
+                    "schedule": c.get("schedule"),
+                    "stop": c.get("stop"), "step": "confirm",
+                    "edit_id": c.get("id")})
+                self._clicker_wizard_save(wiz)
+                await self._clicker_wizard_show(wiz)
+            else:
+                asyncio.create_task(self._clicker_run(
+                    c, test=(action == "test")))
+            return
+        # start / new
+        sender_id = int(getattr(target, "sender_id", 0) or 0) \
+            if target is not None else 0
+        if action == "start":
+            matches = C.match_saved(clickers, chat_id, sender_id,
+                                    name=arg or "")
+            if len(matches) == 1:
+                asyncio.create_task(
+                    self._clicker_run(matches[0]))
+                return
+            if len(matches) > 1 and not arg:
+                kb = [[{"text": "▶️ " + (c.get("name") or ""),
+                        "callback_data": "hckpanel:run:" + c["id"],
+                        "style": "success"}] for c in matches]
+                kb.append([{"text": "➕ کلیکر جدید",
+                            "callback_data": "hckpanel:new",
+                            "style": "primary"}])
+                await self._clicker_ui(
+                    chat_id,
+                    "🖱 کدوم کلیکر فعال بشه؟", kb)
+                return
+        rows = C.extract_button_rows(target) \
+            if target is not None else []
+        wiz = C.new_wizard(
+            chat_id, int(reply_to or 0), sender_id, "",
+            button_rows=rows, token=secrets.token_hex(3))
+        if arg:
+            wiz["name"] = arg
+            wiz["step"] = "need_command"
+        self._clicker_wizard_save(wiz)
+        await self._clicker_wizard_show(wiz)
+
+    async def _clicker_panel_action(self, payload):
+        data = str(payload.get("data") or "")
+        parts = data.split(":")
+        chat_id = int(payload.get("chat_id") or 0)
+        if len(parts) < 2:
+            return
+        action = parts[1]
+        if action == "new":
+            class _Evt:
+                pass
+            evt = _Evt()
+            evt.chat_id = chat_id
+            class _Msg:
+                reply_to = None
+            evt.message = _Msg()
+            await self.clicker100_command(("new", None), evt)
+            return
+        cid = parts[2] if len(parts) > 2 else ""
+        clickers = self._clickers100_load()
+        c = next((x for x in clickers if x.get("id") == cid),
+                 None)
+        if c is None:
+            return
+        if action == "delete":
+            self._clickers100_save(
+                [x for x in clickers if x.get("id") != cid])
+        elif action == "stop":
+            running = getattr(self, "_clicker_running", {}) or {}
+            task = running.get(cid)
+            if task and not task.done():
+                task.cancel()
+        elif action == "edit":
+            class _Evt:
+                pass
+            evt = _Evt()
+            evt.chat_id = int(c.get("chat_id") or chat_id)
+            class _Msg:
+                reply_to = None
+            evt.message = _Msg()
+            await self.clicker100_command(
+                ("edit", c.get("name")), evt)
+        elif action in ("run", "test"):
+            asyncio.create_task(
+                self._clicker_run(c, test=(action == "test")))
+        elif action == "toggle":
+            c["enabled"] = not c.get("enabled")
+            self._clickers100_save(clickers)
 
     async def autoclicker_decide(self, continue_run):
         """Legacy hac:continue/leave taps -> engine choice."""

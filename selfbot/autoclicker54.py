@@ -1658,6 +1658,16 @@ class AutoclickerEngine:
         self._handled_boxes = set()  # episode-box signatures
         self._episode_lines = []    # per-episode report lines
         self._current_episode = ""  # «قسمت 04 — 720p (۲ از ۵)»
+        # Edit 100: fast subsequent episodes. Once channels are
+        # joined (or an episode had none), later episodes save
+        # with 0.5-1s quiet gaps instead of burst_quiet=3 +
+        # media_quiet=5 (+ gate waits) per episode — Ali's
+        # «قسمت‌های بعدی خیلی کند سیو میشن». A NEW unjoined
+        # channel demand drops back to slow join pacing.
+        self._fast100 = False
+        self._episode_index100 = 0
+        self._queue_len100 = 0
+        self._channels_seen100 = False
         self._prompt_cols = 1       # glass buttons per row
         self.left_old = []          # old channels left for 500 cap
         self.depth = 0              # nested-bot depth (0 = first)
@@ -2498,12 +2508,19 @@ class AutoclickerEngine:
             out.append(msg)
         return out
 
+    def _burst_quiet100(self):
+        return 0.5 if self._fast100 else self.burst_quiet
+
+    def _media_quiet100(self):
+        return 0.7 if self._fast100 else self.media_quiet
+
     async def _collect_burst(self, first, window=None, quiet=None):
         """Opening burst: first message + everything until quiet,
         merged with history (buttons may arrive by edit / on a
         later message — the Morphin case)."""
-        window = self.burst_window if window is None else window
-        quiet = self.burst_quiet if quiet is None else quiet
+        window = (3.0 if self._fast100 else self.burst_window) \
+            if window is None else window
+        quiet = self._burst_quiet100() if quiet is None else quiet
         msgs = {}
         if first is not None:
             self._remember(first)
@@ -3604,6 +3621,12 @@ class AutoclickerEngine:
                     return "saved"
             channels = extract_channels(msgs, bot=self.bot)
             self.channels = channels
+            if channels:
+                self._channels_seen100 = True
+                if any(c not in self.joined for c in channels):
+                    # New channel demand: slow pacing again
+                    # (join-safe rules) for this episode.
+                    self._fast100 = False
             candidate = self._preferred_candidate(msgs)
             strong_msg, _strong = find_strong_confirm_button(msgs)
             confirm_msg, _text = find_confirm_button(msgs)
@@ -3748,7 +3771,8 @@ class AutoclickerEngine:
             # Not found yet: the bot may add it by edit / later.
             more = await self._collect_burst(
                 await self._wait_message(min(10.0, self.burst_window)),
-                window=min(6.0, self.burst_window), quiet=2.0)
+                window=min(6.0, self.burst_window),
+                quiet=0.5 if self._fast100 else 2.0)
             msgs = msgs + [m for m in more if m not in msgs]
             if any(_msg_media(m) for m in msgs):
                 continue
@@ -3790,7 +3814,8 @@ class AutoclickerEngine:
                 return "collect"
             fresh = await self._collect_burst(
                 await self._wait_message(min(10.0, self.burst_window)),
-                window=min(6.0, self.burst_window), quiet=2.0)
+                window=min(6.0, self.burst_window),
+                quiet=0.5 if self._fast100 else 2.0)
             msgs = msgs + [m for m in fresh if m not in msgs]
             candidate = self._preferred_candidate(msgs)
             if candidate is not None \
@@ -4029,7 +4054,7 @@ class AutoclickerEngine:
         while True:
             now = self.clock.now()
             if self._round_saved and last_media_at is not None and \
-                    now - last_media_at >= self.media_quiet:
+                    now - last_media_at >= self._media_quiet100():
                 return "saved"
             if self._reaction[0] is not None \
                     and not self._round_saved \
@@ -4108,7 +4133,7 @@ class AutoclickerEngine:
                             break
                 if swept or self._round_saved:
                     last_media_at = self.clock.now()
-                    deadline = self.clock.now() + self.media_quiet + 1
+                    deadline = self.clock.now() + self._media_quiet100() + 0.3
                     timer_deadline = None
                     continue
                 await self._step(6, "failed", "فایل نیومد")
@@ -4220,7 +4245,7 @@ class AutoclickerEngine:
                 wait = min(wait, max(0.1, timer_deadline - now))
             if last_media_at is not None:
                 wait = min(wait, max(
-                    0.1, last_media_at + self.media_quiet - now))
+                    0.1, last_media_at + self._media_quiet100() - now))
             msg = await self._wait_message(max(0.1, wait))
             if msg is None:
                 continue
@@ -4771,6 +4796,7 @@ class AutoclickerEngine:
                           "bot": bot, "param": param}]
             self.chain = []
             index = 0
+            self._queue_len100 = len(queue)
             while index < len(queue):
                 item = queue[index]
                 index += 1
@@ -4803,6 +4829,11 @@ class AutoclickerEngine:
                 self._tried_candidates = set()
                 self.chain.append((self.bot, self.start_param))
                 self._round_saved = 0
+                self._episode_index100 = index
+                # Edit 100: every episode after the first is
+                # fast (channels already joined / none seen);
+                # _gate drops to slow only on a NEW channel.
+                self._fast100 = index > 1
                 self._problems_base = len(self.problems)
                 self._seen_msgs = {}
                 self._reset_steps()
