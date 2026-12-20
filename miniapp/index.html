@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=105", {
+      return fetch("api.php?v=106", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=105 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=106 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -4609,7 +4609,9 @@
           haptic("light");
           contactsBtn.disabled = true;
           contactsBtn.textContent = "📇 در حال سیو مخاطبین…";
-          anonSelfApi("anon_contacts", account.id, {},
+          anonSelfApi("anon_contacts", account.id,
+            {save_id: "c" + Date.now().toString(36)
+              + Math.random().toString(36).slice(2, 10)},
             function(err, data2){
               contactsBtn.disabled = false;
               contactsBtn.textContent = "📇 سیو مخاطبین";
@@ -5439,6 +5441,12 @@
     function saveMessages(ids, btn){
       if (!ids.length) return;
       if (btn) btn.disabled = true;
+      // Edit 106: one idempotency id per tap — the api()
+      // abort+retry reuses it, so a slow save can never be
+      // queued/sent twice (owners got the same videos in a
+      // loop while the new owner got nothing).
+      var saveId106 = "s" + Date.now().toString(36)
+        + Math.random().toString(36).slice(2, 10);
       var done = function(err){
         if (btn) btn.disabled = false;
         if (gen !== anonGen) return;
@@ -5450,11 +5458,11 @@
       if (isSelf) {
         anonSelfApi("anon_save_self", account.id, {
           chat_id: group.id, message_ids: ids,
-          chat_title: group.title || ""
+          chat_title: group.title || "", save_id: saveId106
         }, function(err){ done(err); });
       } else {
         anonApi("anon_save", {group_id: group.id,
-          message_ids: ids},
+          message_ids: ids, save_id: saveId106},
           function(err){ done(err); });
       }
     }
