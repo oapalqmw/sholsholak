@@ -6859,6 +6859,39 @@ function anonQueueSelfAction($accountId, $action, $payload)
     $pdo = anonSelfDb($accountId);
     if (!$pdo) return false;
     $payload = is_array($payload) ? $payload : [];
+    // Edit 106 — idempotent queueing for سیو: the mini app
+    // retries a slow/lost request with the same save_id; the
+    // retry must return the SAME nonce instead of queueing a
+    // second mini_anon_save row (duplicate sends to owners).
+    $saveId106 = preg_replace('/[^A-Za-z0-9_-]/', '',
+        (string)($payload["save_id"] ?? ""));
+    $dedupeKey106 = ($saveId106 !== ""
+            && in_array($action, ["anon_save", "anon_contacts"],
+                true))
+        ? "anon_queue106_" . $action . "_"
+            . hash("sha256", $saveId106) : "";
+    if ($dedupeKey106 !== "") {
+        try {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS selfbot_state"
+                . "(key TEXT PRIMARY KEY, value TEXT)");
+            $pdo->exec("BEGIN IMMEDIATE");
+            $stmt106 = $pdo->prepare(
+                "SELECT value FROM selfbot_state WHERE key = ?");
+            $stmt106->execute([$dedupeKey106]);
+            $existing106 = (string)($stmt106->fetchColumn()
+                ?: "");
+            if ($existing106 !== "") {
+                $pdo->exec("COMMIT");
+                return $existing106;
+            }
+        } catch (Exception $e) {
+            try {
+                $pdo->exec("ROLLBACK");
+            } catch (Exception $e2) {
+            }
+            $dedupeKey106 = "";
+        }
+    }
     $nonce = (string)($payload["_nonce"] ?? "");
     if ($nonce === "") {
         try {
@@ -6876,7 +6909,20 @@ function anonQueueSelfAction($accountId, $action, $payload)
             ->execute([$accountId, "mini_" . $action,
                 json_encode($payload, JSON_UNESCAPED_UNICODE),
                 time()]);
+        if ($dedupeKey106 !== "") {
+            $pdo->prepare(
+                "INSERT OR REPLACE INTO selfbot_state "
+                . "(key, value) VALUES (?, ?)")
+                ->execute([$dedupeKey106, $nonce]);
+            $pdo->exec("COMMIT");
+        }
     } catch (Exception $e) {
+        if ($dedupeKey106 !== "") {
+            try {
+                $pdo->exec("ROLLBACK");
+            } catch (Exception $e2) {
+            }
+        }
         return false;
     }
     return $nonce;
@@ -6940,24 +6986,94 @@ function anonSaveMessages($requesterId, $payload)
         }
     } catch (Exception $e) {
     }
+    // Edit 106 — exactly-once: the mini app retries a slow
+    // request with the SAME save_id (api() abort+retry), and
+    // this synchronous save (owners x videos, helper copy
+    // failing then captured-row fallback) easily outlived
+    // the 20s client abort — the retry re-sent everything to
+    // the first owner while the new owner got nothing.
+    // Progress per (owner, item) is persisted after every
+    // successful send; a duplicate/resumed request skips
+    // what already landed.
+    $saveId106 = preg_replace('/[^A-Za-z0-9_-]/', '',
+        (string)($payload["save_id"] ?? ""));
+    $progKey106 = $saveId106 !== ""
+        ? "anon_save106_" . hash("sha256", $saveId106) : "";
+    $prog106 = ["done" => [], "via" => []];
+    if ($progKey106 !== "") {
+        try {
+            $db->exec("CREATE TABLE IF NOT EXISTS selfbot_state"
+                . "(key TEXT PRIMARY KEY, value TEXT)");
+            $stmt106 = $db->prepare(
+                "SELECT value FROM selfbot_state WHERE key = ?");
+            $stmt106->execute([$progKey106]);
+            $raw106 = json_decode(
+                (string)($stmt106->fetchColumn() ?: ""), true);
+            if (is_array($raw106)) {
+                $prog106["done"] = (array)($raw106["done"] ?? []);
+                $prog106["via"] = (array)($raw106["via"] ?? []);
+            }
+        } catch (Exception $e) {
+        }
+    }
+    $done106 = array_flip($prog106["done"]);
+    $mark106 = function ($item) use (&$prog106, &$done106,
+            $progKey106, $db) {
+        if (!isset($done106[$item])) {
+            $done106[$item] = true;
+            $prog106["done"][] = $item;
+        }
+        if ($progKey106 !== "") {
+            try {
+                $db->prepare(
+                    "INSERT INTO selfbot_state (key, value) "
+                    . "VALUES (?, ?) ON CONFLICT(key) DO UPDATE "
+                    . "SET value = excluded.value")
+                    ->execute([$progKey106,
+                        json_encode($prog106)]);
+            } catch (Exception $e) {
+            }
+        }
+    };
     $saved = 0;
     foreach ($owners as $owner) {
-        // Edit 69: owner's saves come from the owner's OWN helper
-        // bot when set (Ali), else the main bot. copyMessage
-        // needs the sending bot in the source chat: the helper
-        // usually is not, so a failed copy falls through to the
-        // captured-row resend below (file_id/text via helper).
-        $tok69 = ownerHelperToken($owner);
-        $send69 = function ($method, $data) use ($tok69) {
-            return $tok69 ? botWithToken($tok69, $method, $data)
+        // Edit 69: owner's saves come from the owner's OWN
+        // helper bot when set (Ali), else the main bot.
+        // Edit 106: if the helper cannot deliver at all
+        // (never started by a new owner / not in the group /
+        // foreign file_id), fall back to the main bot for
+        // this owner instead of silently delivering nothing.
+        $tok106 = (($prog106["via"][(string)$owner] ?? "")
+                === "main")
+            ? "" : ownerHelperToken($owner);
+        $send106 = function ($method, $data) use (&$tok106) {
+            return $tok106 !== ""
+                ? botWithToken($tok106, $method, $data)
                 : bot($method, $data);
         };
-        $send69("sendMessage", ["chat_id" => $owner,
-            "text" => "💾 سیو از چت ناشناس\nاکانت: اتکر\nگفتگو: "
-                . $title . " (" . $chatId . ")\nتعداد: "
-                . count($ids) . " پیام"]);
+        $headerItem = $owner . ":header";
+        if (!isset($done106[$headerItem])) {
+            $hr = $send106("sendMessage", ["chat_id" => $owner,
+                "text" => "💾 سیو از چت ناشناس\nاکانت: اتکر\nگفتگو: "
+                    . $title . " (" . $chatId . ")\nتعداد: "
+                    . count($ids) . " پیام"]);
+            if (empty($hr["ok"]) && $tok106 !== "") {
+                $tok106 = "";
+                $prog106["via"][(string)$owner] = "main";
+                $hr = $send106("sendMessage",
+                    ["chat_id" => $owner,
+                    "text" => "💾 سیو از چت ناشناس\nاکانت: اتکر\nگفتگو: "
+                        . $title . " (" . $chatId . ")\nتعداد: "
+                        . count($ids) . " پیام"]);
+            }
+            if (!empty($hr["ok"])) $mark106($headerItem);
+        }
         foreach ($ids as $mid) {
-            // Captured row first: forward source + kind info.
+            $msgItem = $owner . ":msg:" . $mid;
+            if (isset($done106[$msgItem])) {
+                $saved++;
+                continue;
+            }
             $row69 = null;
             try {
                 $stmt69 = $db->prepare(
@@ -6967,67 +7083,81 @@ function anonSaveMessages($requesterId, $payload)
                 $row69 = $stmt69->fetch(PDO::FETCH_ASSOC) ?: null;
             } catch (Exception $e) {
             }
-            $fwd69 = trim((string)($row69["forward_from_name"] ?? ""));
-            if ($fwd69 !== "") {
-                $send69("sendMessage", ["chat_id" => $owner,
+            $fwd69 = trim((string)($row69["forward_from_name"]
+                ?? ""));
+            $fwdItem = $owner . ":fwd:" . $mid;
+            if ($fwd69 !== "" && !isset($done106[$fwdItem])) {
+                $fr = $send106("sendMessage",
+                    ["chat_id" => $owner,
                     "text" => "↪ فوروارد شده از: " . $fwd69]);
+                if (!empty($fr["ok"])) $mark106($fwdItem);
             }
-            $r = $send69("copyMessage", ["chat_id" => $owner,
-                "from_chat_id" => $chatId, "message_id" => $mid]);
-            if (!empty($r["ok"])) {
+            $attempt106 = function () use ($send106, $owner,
+                    $chatId, $mid, $row69, $title) {
+                $r = $send106("copyMessage",
+                    ["chat_id" => $owner,
+                    "from_chat_id" => $chatId,
+                    "message_id" => $mid]);
+                if (!empty($r["ok"])) {
+                    if (($row69["media_kind"] ?? "")
+                            === "video_note") {
+                        $send106("sendMessage",
+                            ["chat_id" => $owner,
+                            "reply_to_message_id" => (int)(
+                                $r["result"]["message_id"] ?? 0),
+                            "text" => "🎥 ویدیو مسیج\nاز: "
+                                . (string)($row69["sender_name"]
+                                    ?? "—")
+                                . "\nگفتگو: " . $title
+                                . "\nتاریخ: " . date("Y-m-d H:i",
+                                    (int)($row69["date"]
+                                        ?? time()))]);
+                    }
+                    return true;
+                }
+                // Fallback: resend from captured row.
+                if (!$row69) return false;
+                $kind = (string)($row69["media_kind"] ?? "");
+                $fid = (string)($row69["media_file_id"] ?? "");
+                $text = (string)($row69["text"] ?? "");
+                $map = ["photo" => ["sendPhoto", "photo"],
+                    "video" => ["sendVideo", "video"],
+                    "animation" => ["sendAnimation", "animation"],
+                    "document" => ["sendDocument", "document"],
+                    "sticker" => ["sendSticker", "sticker"],
+                    "voice" => ["sendVoice", "voice"],
+                    "audio" => ["sendAudio", "audio"],
+                    "video_note" => ["sendVideoNote",
+                        "video_note"]];
+                if ($fid !== "" && isset($map[$kind])) {
+                    $d = ["chat_id" => $owner,
+                        $map[$kind][1] => $fid];
+                    if ($text !== "" && $kind !== "sticker"
+                            && $kind !== "video_note") {
+                        $d["caption"] = mb_substr($text, 0, 1024);
+                    }
+                    $r2 = $send106($map[$kind][0], $d);
+                    if (!empty($r2["ok"])) return true;
+                }
+                if ($text !== "") {
+                    $r2 = $send106("sendMessage",
+                        ["chat_id" => $owner, "text" => $text]);
+                    if (!empty($r2["ok"])) return true;
+                }
+                return false;
+            };
+            $ok106 = $attempt106();
+            if (!$ok106 && $tok106 !== "") {
+                // Helper could not deliver this message —
+                // main bot (in the group) delivers instead.
+                $tok106 = "";
+                $prog106["via"][(string)$owner] = "main";
+                $ok106 = $attempt106();
+            }
+            if ($ok106) {
                 $saved++;
-                // Edit 69: video message -> reply with its info.
-                if (($row69["media_kind"] ?? "") === "video_note") {
-                    $send69("sendMessage", ["chat_id" => $owner,
-                        "reply_to_message_id" =>
-                            (int)($r["result"]["message_id"] ?? 0),
-                        "text" => "🎥 ویدیو مسیج\nاز: "
-                            . (string)($row69["sender_name"] ?? "—")
-                            . "\nگفتگو: " . $title
-                            . "\nتاریخ: " . date("Y-m-d H:i",
-                                (int)($row69["date"] ?? time()))]);
-                }
-                continue;
+                $mark106($msgItem);
             }
-            // Fallback: resend from captured row (file_id/text).
-            try {
-                $stmt = $db->prepare(
-                    "SELECT * FROM anon_group_messages "
-                    . "WHERE chat_id = ? AND message_id = ?");
-                $stmt->execute([$chatId, $mid]);
-                $row = $stmt->fetch(PDO::FETCH_ASSOC);
-            } catch (Exception $e) {
-                $row = null;
-            }
-            if (!$row) continue;
-            $kind = (string)($row["media_kind"] ?? "");
-            $fid = (string)($row["media_file_id"] ?? "");
-            $text = (string)($row["text"] ?? "");
-            $map = ["photo" => ["sendPhoto", "photo"],
-                "video" => ["sendVideo", "video"],
-                "animation" => ["sendAnimation", "animation"],
-                "document" => ["sendDocument", "document"],
-                "sticker" => ["sendSticker", "sticker"],
-                "voice" => ["sendVoice", "voice"],
-                "audio" => ["sendAudio", "audio"],
-                "video_note" => ["sendVideoNote", "video_note"]];
-            $ok = false;
-            if ($fid !== "" && isset($map[$kind])) {
-                $d = ["chat_id" => $owner,
-                    $map[$kind][1] => $fid];
-                if ($text !== "" && $kind !== "sticker"
-                        && $kind !== "video_note") {
-                    $d["caption"] = mb_substr($text, 0, 1024);
-                }
-                $r2 = $send69($map[$kind][0], $d);
-                $ok = !empty($r2["ok"]);
-            }
-            if (!$ok && $text !== "") {
-                $r2 = $send69("sendMessage", ["chat_id" => $owner,
-                    "text" => $text]);
-                $ok = !empty($r2["ok"]);
-            }
-            if ($ok) $saved++;
         }
     }
     return ["ok" => true, "text" => "",
@@ -7039,21 +7169,36 @@ function ownerHelperToken($owner)
 {
     global $db;
     $owner = (int)$owner;
-    try {
-        if ($owner === (int)OWNER_ID) {
-            $stmt = $db->prepare(
-                "SELECT token FROM self_helper WHERE user_id = ?");
-            $stmt->execute([$owner]);
-            return (string)($stmt->fetchColumn() ?: "");
+    // Edit 106: check BOTH the owner's own db and the main db,
+    // newest set_at wins. A just-registered owner's helper row
+    // can live in only one of them; reading just one silently
+    // fell back to the main bot / delivered nothing to the
+    // new owner's helper.
+    $best = "";
+    $bestAt = -1;
+    $pdos = [$db];
+    if ($owner !== (int)OWNER_ID) {
+        try {
+            $pdos[] = new PDO("sqlite:" . selfUserDbPath($owner));
+        } catch (Exception $e) {
         }
-        $pdo = new PDO("sqlite:" . selfUserDbPath($owner));
-        $stmt = $pdo->prepare(
-            "SELECT token FROM self_helper WHERE user_id = ?");
-        $stmt->execute([$owner]);
-        return (string)($stmt->fetchColumn() ?: "");
-    } catch (Exception $e) {
-        return "";
     }
+    foreach ($pdos as $pdo) {
+        try {
+            $stmt = $pdo->prepare(
+                "SELECT token, set_at FROM self_helper "
+                . "WHERE user_id = ?");
+            $stmt->execute([$owner]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($row && (string)($row["token"] ?? "") !== ""
+                && (int)($row["set_at"] ?? 0) >= $bestAt) {
+                $best = (string)$row["token"];
+                $bestAt = (int)($row["set_at"] ?? 0);
+            }
+        } catch (Exception $e) {
+        }
+    }
+    return $best;
 }
 // Edit 69 — delete selected OWN attacker messages (main bot is
 // admin; only messages the bots sent / captured as bot rows are
