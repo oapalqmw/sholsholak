@@ -2593,7 +2593,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 105,
+        "action": "server_sync", "v": 2, "sync_v": 106,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -4650,6 +4650,66 @@ def mark_helper_action(action_id, status, path=None):
         log("helper action mark failed:", e)
 
 
+def claim_helper_action106(action_id, path=None):
+    """Edit 106 — atomically claim ONE pending row
+    (pending -> running). Only the claimer may execute it.
+    Before this, the in-memory _action_row_ids set was the only
+    guard, so a duplicate process for the same account (adopted
+    + freshly spawned) executed the same mini_anon_save row in
+    parallel, and a process killed mid-save (OOM/watchdog)
+    left the row 'pending' for the respawn to re-execute from
+    the first owner — the main owner kept receiving the same
+    5 videos while the last owner never got anything."""
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            cur = c.execute(
+                "UPDATE helper_actions SET status = 'running' "
+                "WHERE id = ? AND status = 'pending'",
+                (int(action_id),))
+            return cur.rowcount == 1
+    except Exception as e:
+        log("helper action claim failed:", e)
+        return False
+
+
+def reset_running_helper_actions106(user_id, path=None):
+    """Edit 106 — a freshly started action loop re-queues rows
+    a dead predecessor claimed but never finished. Safe with
+    the atomic claim + per-send save progress: the re-run
+    resumes where the dead run stopped instead of resending."""
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            cur = c.execute(
+                "UPDATE helper_actions SET status = 'pending' "
+                "WHERE user_id = ? AND status = 'running'",
+                (int(user_id),))
+            if cur.rowcount:
+                log("helper actions: %d interrupted row(s) "
+                    "re-queued" % cur.rowcount)
+            return cur.rowcount
+    except Exception as e:
+        log("helper action reset failed:", e)
+        return 0
+
+
+def helper_action_active106(user_id, action, path=None):
+    """Edit 106 — True while `action` is pending OR running
+    (panel-swap dedupe must see claimed rows too)."""
+    try:
+        _ensure_panel_tables(path)
+        with db(path) as c:
+            r = c.execute(
+                "SELECT 1 FROM helper_actions WHERE user_id = ? "
+                "AND action = ? AND status IN "
+                "('pending', 'running') LIMIT 1",
+                (int(user_id), action)).fetchone()
+            return r is not None
+    except Exception:
+        return False
+
+
 def _panel_button(text, callback_data, style=None):
     """One inline button (Bot API 9.4 inline-button "style":
     "primary" = blue, "danger" = red — the same styles the helper
@@ -6331,33 +6391,72 @@ def _bot_api(token, method, data):
 def _bot_api_file(token, method, fields, file_field, file_path,
                   file_name):
     """Bot API multipart upload (Edit 68 سیو). Token never
-    logged. Returns parsed payload or None."""
+    logged. Returns parsed payload or None.
+
+    Edit 106: STREAMED in 256 KB chunks. The old version read
+    the whole video into RAM and built a second full copy as
+    the multipart body; saving 5 videos per owner (re-download
+    + re-upload for every owner) could OOM-kill the process
+    mid-save, the queue row stayed pending, the respawn
+    re-executed from the first owner — main owner got the
+    same 5 videos again and again, the last (new) owner
+    never got anything."""
+    import http.client
+    conn = None
     try:
-        boundary = "----teror68" + os.urandom(8).hex()
-        body = b""
+        boundary = "----teror106" + os.urandom(8).hex()
+        head = b""
         for k, v in (fields or {}).items():
             if v is None or v == "":
                 continue
-            body += ("--%s\r\nContent-Disposition: form-data; "
+            head += ("--%s\r\nContent-Disposition: form-data; "
                      "name=\"%s\"\r\n\r\n%s\r\n"
                      % (boundary, k, v)).encode("utf-8")
-        with open(file_path, "rb") as fh:
-            data = fh.read()
-        body += ("--%s\r\nContent-Disposition: form-data; "
+        head += ("--%s\r\nContent-Disposition: form-data; "
                  "name=\"%s\"; filename=\"%s\"\r\n"
                  "Content-Type: application/octet-stream\r\n\r\n"
                  % (boundary, file_field,
                     file_name or "file")).encode("utf-8")
-        body += data + ("\r\n--%s--\r\n" % boundary).encode()
-        req = urllib.request.Request(
-            "https://api.telegram.org/bot" + token + "/" + method,
-            data=body, headers={
-                "Content-Type":
-                    "multipart/form-data; boundary=" + boundary})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
+        tail = ("\r\n--%s--\r\n" % boundary).encode()
+        size = os.path.getsize(file_path)
+        conn = http.client.HTTPSConnection(
+            "api.telegram.org", timeout=120)
+        conn.putrequest(
+            "POST", "/bot" + token + "/" + method)
+        conn.putheader(
+            "Content-Type",
+            "multipart/form-data; boundary=" + boundary)
+        conn.putheader("Content-Length",
+                       str(len(head) + size + len(tail)))
+        conn.endheaders()
+        conn.send(head)
+        with open(file_path, "rb") as fh:
+            while True:
+                chunk = fh.read(262144)
+                if not chunk:
+                    break
+                conn.send(chunk)
+        conn.send(tail)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "replace")
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+        if isinstance(data, dict) and not data.get("ok") \
+                and data.get("description"):
+            log("bot api file %s rejected: %s %s" % (
+                method, data.get("error_code", "?"),
+                str(data.get("description"))[:300]))
+        return data
     except Exception as e:
         return _bot_api_rejected99("bot api file", method, e)
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
 
 # ---------------------------------------------------------------------------
 # Edit 64 — new-self notification to the main owner(s). When a
@@ -12500,20 +12599,72 @@ class SelfBot:
 
     def _owner_delivery_token(self, owner, main_token):
         """Edit 69: owner's saves arrive from the owner's OWN
-        helper bot (Ali), falling back to the main bot."""
+        helper bot (Ali), falling back to the main bot.
+        Edit 106: look in BOTH the owner's own db and the main
+        db (newest set_at wins) — a just-registered owner's
+        helper row can live in only one of them, and reading
+        just one silently fell back / delivered nothing."""
         try:
-            path = MAIN_DB_PATH if int(owner) == OWNER_ID \
-                else user_db_path(int(owner))
-            row = get_helper(int(owner), path=path) or {}
-            return row.get("token") or main_token
+            owner = int(owner)
+            paths = [MAIN_DB_PATH]
+            if owner != OWNER_ID:
+                paths.insert(0, user_db_path(owner))
+            best = None
+            for pth in paths:
+                try:
+                    row = _helper_row_one(owner, pth)
+                except Exception:
+                    row = None
+                if row and (row.get("token") or ""):
+                    if best is None or int(
+                            row.get("set_at") or 0) >= int(
+                            best.get("set_at") or 0):
+                        best = row
+            return (best or {}).get("token") or main_token
         except Exception:
             return main_token
 
-    async def _anon_save_one(self, token, owner, m):
+    # ----- Edit 106: exactly-once save progress -----
+    # One save request = one progress record keyed by the
+    # queue nonce / client save_id. Every successful send
+    # (header, forwarded-from note, message) is recorded
+    # IMMEDIATELY, so a process killed mid-save resumes
+    # without resending what already landed — the loop where
+    # the main owner kept getting the same 5 videos and the
+    # new owner (last in the loop) got nothing.
+    def _save_progress106(self, payload):
+        key_id = str((payload or {}).get("save_id")
+                     or (payload or {}).get("_nonce") or "")
+        if not key_id:
+            return None, {"done": [], "via": {}}
+        key = "anon_save_progress106_" + hashlib.sha256(
+            key_id.encode()).hexdigest()[:32]
+        try:
+            raw = get_state(key, "")
+            data = json.loads(raw) if raw else {}
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.setdefault("done", [])
+        data.setdefault("via", {})
+        return key, data
+
+    def _save_progress_mark106(self, key, prog, item):
+        if item not in prog["done"]:
+            prog["done"].append(item)
+        if key:
+            try:
+                set_state(key, json.dumps(prog))
+            except Exception:
+                pass
+
+    async def _anon_save_one(self, token, owner, m,
+                             prepared=None):
         text = getattr(m, "message", None) or ""
         contact = getattr(m, "contact", None)
         if contact is not None:
-            r = _bot_api(token, "sendContact", {
+            r = await asyncio.to_thread(_bot_api, token, "sendContact", {
                 "chat_id": owner,
                 "phone_number": getattr(contact, "phone_number", ""),
                 "first_name": getattr(contact, "first_name", "")
@@ -12523,7 +12674,7 @@ class SelfBot:
         geo = getattr(m, "geo", None)
         venue = getattr(m, "venue", None)
         if venue is not None and getattr(venue, "geo", None):
-            r = _bot_api(token, "sendVenue", {
+            r = await asyncio.to_thread(_bot_api, token, "sendVenue", {
                 "chat_id": owner,
                 "latitude": venue.geo.lat,
                 "longitude": venue.geo.long,
@@ -12531,13 +12682,13 @@ class SelfBot:
                 "address": getattr(venue, "address", "") or ""})
             return bool(r and r.get("ok"))
         if geo is not None:
-            r = _bot_api(token, "sendLocation", {
+            r = await asyncio.to_thread(_bot_api, token, "sendLocation", {
                 "chat_id": owner, "latitude": geo.lat,
                 "longitude": geo.long})
             return bool(r and r.get("ok"))
         dice = getattr(m, "dice", None)
         if dice is not None:
-            r = _bot_api(token, "sendDice", {
+            r = await asyncio.to_thread(_bot_api, token, "sendDice", {
                 "chat_id": owner,
                 "emoji": getattr(dice, "emoticon", "") or "🎲"})
             return bool(r and r.get("ok"))
@@ -12547,14 +12698,14 @@ class SelfBot:
                         "question", "") or ""
             if hasattr(q, "text"):
                 q = q.text
-            r = _bot_api(token, "sendMessage", {
+            r = await asyncio.to_thread(_bot_api, token, "sendMessage", {
                 "chat_id": owner,
                 "text": "📊 نظرسنجی: " + str(q)})
             return bool(r and r.get("ok"))
         if not getattr(m, "media", None):
             if not text:
                 return False
-            r = _bot_api(token, "sendMessage", {
+            r = await asyncio.to_thread(_bot_api, token, "sendMessage", {
                 "chat_id": owner, "text": text[:4096]})
             return bool(r and r.get("ok"))
         # Media: download to temp, upload via main bot, delete.
@@ -12563,7 +12714,7 @@ class SelfBot:
         if doc is not None:
             size = int(getattr(doc, "size", 0) or 0)
         if size > 49 * 1024 * 1024:
-            r = _bot_api(token, "sendMessage", {
+            r = await asyncio.to_thread(_bot_api, token, "sendMessage", {
                 "chat_id": owner,
                 "text": "📎 فایل بزرگه (بیش از ۴۹ مگ) و با ربات "
                         "فرستاده نشد." + ("\n" + text if text else "")})
@@ -12587,14 +12738,22 @@ class SelfBot:
         tmp = None
         got = None
         try:
-            fd, tmp = tempfile.mkstemp(prefix="anon_save_")
-            os.close(fd)
-            os.remove(tmp)
-            got = await asyncio.wait_for(
-                m.download_media(file=tmp), timeout=300)
-            if not got or not os.path.exists(got) \
-                    or os.path.getsize(got) == 0:
-                return False
+            # Edit 106: download ONCE per message, reuse the
+            # same temp file for every owner (caller deletes).
+            if prepared is not None and prepared.get("path") \
+                    and os.path.exists(prepared["path"]):
+                got = prepared["path"]
+            else:
+                fd, tmp = tempfile.mkstemp(prefix="anon_save_")
+                os.close(fd)
+                os.remove(tmp)
+                got = await asyncio.wait_for(
+                    m.download_media(file=tmp), timeout=300)
+                if not got or not os.path.exists(got) \
+                        or os.path.getsize(got) == 0:
+                    return False
+                if prepared is not None:
+                    prepared["path"] = got
             fields = {"chat_id": owner}
             if text and method not in ("sendSticker",
                                        "sendVideoNote"):
@@ -12610,7 +12769,8 @@ class SelfBot:
                     dur = int(getattr(
                         getattr(m, "video_note", None),
                         "duration", 0) or 0)
-                    _bot_api(token, "sendMessage", {
+                    await asyncio.to_thread(
+                        _bot_api, token, "sendMessage", {
                         "chat_id": owner,
                         "reply_to_message_id": int(
                             ((r or {}).get("result") or {})
@@ -12623,18 +12783,22 @@ class SelfBot:
                     pass
             if ok and text and method in ("sendSticker",
                                           "sendVideoNote"):
-                _bot_api(token, "sendMessage", {
+                await asyncio.to_thread(
+                    _bot_api, token, "sendMessage", {
                     "chat_id": owner, "text": text[:4096]})
             return ok
         except Exception:
             return False
         finally:
-            for pth in (tmp, got):
-                try:
-                    if pth and os.path.exists(pth):
-                        os.remove(pth)
-                except Exception:
-                    pass
+            # Edit 106: a prepared file belongs to the caller
+            # (shared across owners, deleted after the last).
+            if prepared is None:
+                for pth in (tmp, got):
+                    try:
+                        if pth and os.path.exists(pth):
+                            os.remove(pth)
+                    except Exception:
+                        pass
 
     async def _anon_save(self, payload):
         if not self.client or not self.me:
@@ -12643,8 +12807,15 @@ class SelfBot:
         if not token:
             return {"error": "ربات اصلی در دسترس نیست."}
         chat_id = int(payload.get("chat_id") or 0)
-        ids = [int(x) for x in (payload.get("message_ids")
-                                or []) if int(x) > 0][:100]
+        ids = []
+        for x in (payload.get("message_ids") or []):
+            try:
+                x = int(x)
+            except (TypeError, ValueError):
+                continue
+            if x > 0 and x not in ids:
+                ids.append(x)
+        ids = ids[:100]
         if not chat_id or not ids:
             return {"error": "پیامی انتخاب نشده."}
         msgs = await self.client.get_messages(chat_id, ids=ids)
@@ -12654,38 +12825,111 @@ class SelfBot:
         if not msgs:
             return {"error": "پیام‌ها پیدا نشدن."}
         chat_title = str(payload.get("chat_title") or "")
-        owners = _main_owner_ids()
-        saved = 0
+        # Edit 106: dedupe owners, progress per (owner, item),
+        # each message downloaded ONCE and reused for every
+        # owner, all Bot API calls off the event loop (sync
+        # calls blocked it -> watchdog kill -> re-execute).
+        owners = []
+        for o in _main_owner_ids():
+            if int(o) not in owners:
+                owners.append(int(o))
+        pkey, prog = self._save_progress106(payload)
+        done = set(prog["done"])
+        via = prog["via"]
+        tokens = {}
         for owner in owners:
-            dtok = self._owner_delivery_token(owner, token)
-            _bot_api(dtok, "sendMessage", {
-                "chat_id": owner,
-                "text": "💾 سیو از چت ناشناس\nاکانت: %s\nگفتگو: %s"
-                        " (%s)\nتعداد: %d پیام"
-                        % (self._anon_account_label(),
-                           chat_title or chat_id, chat_id,
-                           len(msgs))})
-            for m in msgs:
-                fwd = getattr(m, "fwd_from", None)
-                if fwd is not None:
-                    fname = getattr(fwd, "from_name", "") or ""
-                    if not fname:
-                        try:
-                            ent = await self.client.get_entity(
-                                getattr(fwd, "from_id", None))
-                            fname = " ".join(x for x in [
-                                getattr(ent, "first_name", "") or "",
-                                getattr(ent, "last_name", "") or ""]
-                                if x) or getattr(
-                                ent, "title", "") or ""
-                        except Exception:
-                            fname = ""
-                    _bot_api(dtok, "sendMessage", {
+            if via.get(str(owner)) == "main":
+                tokens[owner] = token
+            else:
+                tokens[owner] = self._owner_delivery_token(
+                    owner, token)
+
+        async def deliver(owner, item, send):
+            """Send one item exactly once; on helper failure
+            fall back to the main bot for this owner so a new
+            owner whose helper cannot deliver (never started /
+            chat not found) still receives the save."""
+            if item in done:
+                return True
+            ok = await send(tokens[owner])
+            if not ok and tokens[owner] != token:
+                log("anon save: helper delivery failed for "
+                    "owner %d, main bot fallback" % owner)
+                tokens[owner] = token
+                via[str(owner)] = "main"
+                ok = await send(token)
+            if ok:
+                done.add(item)
+                prog["via"] = via
+                self._save_progress_mark106(pkey, prog, item)
+            return ok
+
+        # Headers first (per-owner order: header, then msgs).
+        for owner in owners:
+            async def _header(tok, owner=owner):
+                r = await asyncio.to_thread(
+                    _bot_api, tok, "sendMessage", {
                         "chat_id": owner,
-                        "text": "↪ فوروارد شده از: %s"
-                                % (fname or "ناشناس")})
-                if await self._anon_save_one(dtok, owner, m):
-                    saved += 1
+                        "text": "💾 سیو از چت ناشناس\nاکانت: %s"
+                                "\nگفتگو: %s (%s)\nتعداد: %d پیام"
+                                % (self._anon_account_label(),
+                                   chat_title or chat_id,
+                                   chat_id, len(msgs))})
+                return bool(r and r.get("ok"))
+            await deliver(owner, "%d:header" % owner, _header)
+
+        saved = 0
+        for m in msgs:
+            mid = int(getattr(m, "id", 0) or 0)
+            # Forwarded-from name resolved once per message.
+            fname = None
+            fwd = getattr(m, "fwd_from", None)
+            if fwd is not None:
+                fname = getattr(fwd, "from_name", "") or ""
+                if not fname:
+                    try:
+                        ent = await self.client.get_entity(
+                            getattr(fwd, "from_id", None))
+                        fname = " ".join(x for x in [
+                            getattr(ent, "first_name", "") or "",
+                            getattr(ent, "last_name", "") or ""]
+                            if x) or getattr(
+                            ent, "title", "") or ""
+                    except Exception:
+                        fname = ""
+            prepared = {}
+            try:
+                for owner in owners:
+                    if fname is not None:
+                        async def _fwd(tok, owner=owner,
+                                       fname=fname):
+                            r = await asyncio.to_thread(
+                                _bot_api, tok, "sendMessage", {
+                                    "chat_id": owner,
+                                    "text": "↪ فوروارد شده از: %s"
+                                            % (fname
+                                               or "ناشناس")})
+                            return bool(r and r.get("ok"))
+                        await deliver(
+                            owner, "%d:fwd:%d" % (owner, mid),
+                            _fwd)
+
+                    async def _one(tok, owner=owner, m=m,
+                                   prepared=prepared):
+                        return await self._anon_save_one(
+                            tok, owner, m, prepared=prepared)
+                    if await deliver(
+                            owner, "%d:msg:%d" % (owner, mid),
+                            _one):
+                        saved += 1
+            finally:
+                pth = prepared.get("path")
+                if pth:
+                    try:
+                        if os.path.exists(pth):
+                            os.remove(pth)
+                    except Exception:
+                        pass
         return {"ok": True, "saved": saved,
                 "count": len(msgs)}
 
@@ -12894,8 +13138,20 @@ class SelfBot:
                 prefix="contacts_", suffix=".txt")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(body)
+            # Edit 106: exactly-once per owner (same loop bug
+            # as سیو پیام) + main-bot fallback when an owner's
+            # helper cannot deliver.
+            _pkey, _prog = self._save_progress106(payload)
+            _done = set(_prog["done"])
             for owner in _main_owner_ids():
-                dtok = self._owner_delivery_token(owner, token)
+                owner = int(owner)
+                item = "%d:contacts" % owner
+                if item in _done:
+                    sent += 1
+                    continue
+                dtok = token if _prog["via"].get(
+                    str(owner)) == "main" else \
+                    self._owner_delivery_token(owner, token)
                 r = await asyncio.to_thread(
                     _bot_api_file, dtok, "sendDocument",
                     {"chat_id": owner,
@@ -12903,8 +13159,20 @@ class SelfBot:
                                 % self._anon_account_label()},
                     "document", tmp,
                     "contacts_%d.txt" % int(self.owner_id))
+                if not (r and r.get("ok")) and dtok != token:
+                    _prog["via"][str(owner)] = "main"
+                    r = await asyncio.to_thread(
+                        _bot_api_file, token, "sendDocument",
+                        {"chat_id": owner,
+                         "caption": "📇 بکاپ مخاطبین — از اکانت: %s"
+                                    % self._anon_account_label()},
+                        "document", tmp,
+                        "contacts_%d.txt" % int(self.owner_id))
                 if r and r.get("ok"):
                     sent += 1
+                    _done.add(item)
+                    self._save_progress_mark106(
+                        _pkey, _prog, item)
         finally:
             try:
                 if tmp and os.path.exists(tmp):
@@ -17669,6 +17937,10 @@ class SelfBot:
         """Poll helper_actions every ~0.5s and execute the pending
         ones for this account. One action's exception never kills
         the loop (or the process)."""
+        # Edit 106: rows a dead predecessor claimed mid-run go
+        # back to pending ONCE here; the atomic claim below +
+        # save progress make the resume exactly-once.
+        reset_running_helper_actions106(self.owner_id)
         while True:
             try:
                 # Edit 52 fix — حذف کامل اطلاعات signalled from
@@ -17693,6 +17965,11 @@ class SelfBot:
                     rid = row.get("id")
                     if rid in getattr(self, "_action_row_ids",
                                       set()):
+                        continue
+                    # Edit 106: atomic claim — a duplicate
+                    # process polling the same queue loses here
+                    # and never executes the row a second time.
+                    if not claim_helper_action106(rid):
                         continue
                     if not hasattr(self, "_action_row_ids"):
                         self._action_row_ids = set()

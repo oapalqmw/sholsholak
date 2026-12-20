@@ -2006,11 +2006,9 @@ def _queue_panel_swap(uid, action, payload, db_path=None):
     self, unless the same action is already pending (a double-tap
     on گزینه ها must not delete the freshly summoned menu and
     summon it again). Returns True when queued."""
-    try:
-        pending = M.take_pending_helper_actions(uid, path=db_path)
-    except Exception:
-        pending = []
-    if any((r.get("action") or "") == action for r in pending):
+    # Edit 106: claimed ('running') rows count too — a swap
+    # already executing must not be queued a second time.
+    if M.helper_action_active106(uid, action, path=db_path):
         return False
     M.queue_helper_action(uid, action, payload, path=db_path)
     return True
