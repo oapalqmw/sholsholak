@@ -2606,7 +2606,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 109,
+        "action": "server_sync", "v": 2, "sync_v": 110,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -6205,9 +6205,15 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Online dot on the circle's bottom-right edge — fully neon
         # with a glow (Edit 48; Ali: the old dot was lifeless). OFF
         # keeps the dot, in gray neon (his explicit revision).
-        gx = cx + (diameter // 2) * math.cos(math.radians(45))
-        gy = cy + (diameter // 2) * math.sin(math.radians(45))
-        r = 28
+        # Edit 110: on Yalda the dot sits higher on the circle
+        # edge (40 degrees, slightly smaller) so it never reaches
+        # down into the name line below the profile.
+        _dot_deg = 40 if panel_color == "yalda" else 45
+        gx = cx + (diameter // 2) * math.cos(
+            math.radians(_dot_deg))
+        gy = cy + (diameter // 2) * math.sin(
+            math.radians(_dot_deg))
+        r = 26 if panel_color == "yalda" else 28
         # Edit 98: dot glow region-only too (was full-canvas).
         _dr = r + 16 + 42
         dot_glow = Image.new("RGBA", (_dr * 2, _dr * 2),
@@ -6233,7 +6239,13 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Name + green «آنلاین» under the profile (the name was
         # cleaned to what the font covers — no emoji tofu — and
         # the font shrinks until a long name fits the image).
-        name_y = 628 if panel_color == "yalda" \
+        # Edit 110: Yalda name fully below the profile circle.
+        # Circle bottom is cy+136=614; the old name_y=628 with a
+        # 58px font put the glyph top at ~599, inside the circle
+        # (Ali: «اسم رفته داخل پروفایل»). name_y=656 with a 54px
+        # font puts the glyph top at ~629 — a clear gap under
+        # the circle and under the online dot.
+        name_y = 656 if panel_color == "yalda" \
             else cy + diameter // 2 + 52
         # Edit 49 — draw the name in font runs (Vazirmatn for the
         # name itself, the bundled fallbacks for styled clock
@@ -6257,7 +6269,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                                 direction="rtl", language="fa")
                 for t, k in runs)
 
-        name_size = 58
+        name_size = 54 if panel_color == "yalda" else 58
         while name_size > 30 and _runs_width(name_size) > 1100:
             name_size -= 4
         # Layout: a Latin name reads left-to-right exactly as
@@ -6336,13 +6348,13 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         status_y = name_y + 68
         if user_id:
             draw.text(
-                (cx, name_y + (40 if panel_color == "yalda"
+                (cx, name_y + (38 if panel_color == "yalda"
                                else 46)), "id: %d" % int(user_id),
                 font=ImageFont.truetype(PANEL_FONT_700, 27),
                 fill=theme["id_fill"], anchor="mm",
                 direction="ltr", language="en",
                 stroke_width=1, stroke_fill=theme["name_stroke"])
-            status_y = name_y + (84 if panel_color == "yalda" else 96)
+            status_y = name_y + (78 if panel_color == "yalda" else 96)
         draw.text(
             (cx, status_y), "آنلاین" if self_on else "آفلاین",
             font=ImageFont.truetype(PANEL_FONT_700, 42),
@@ -6408,7 +6420,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
             box_w = int(lw + bw) + 2 * pad_x
             box_h = bio_size + 2 * pad_y + 6
             box_x = cx - box_w // 2
-            box_y = status_y + (32 if panel_color == "yalda" else 34)
+            box_y = status_y + (28 if panel_color == "yalda" else 34)
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
@@ -6563,16 +6575,19 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # 1 card, 2 side by side, 3-4 = 2x2.
         if currencies:
             cards = list(currencies)[:4]
-            col_x, col_w = (58, 394) if panel_color == "yalda" \
+            # Edit 110: Yalda cards align with the baked card
+            # outlines in Ali's artwork (x 61..464, taller cards)
+            # so no double border peeks out right/below.
+            col_x, col_w = (67, 394) if panel_color == "yalda" \
                 else (44, 408)
             if len(cards) == 1:
                 card_w, card_h, cols = 360, 142, 1
             elif len(cards) == 2:
                 card_w, card_h, cols = 198, 142, 2
             else:
-                card_w, card_h, cols = ((194, 115, 2)
+                card_w, card_h, cols = ((194, 128, 2)
                     if panel_color == "yalda" else (198, 134, 2))
-            gap = 15 if panel_color == "yalda" else 12
+            gap = 12
             grid_rows = (len(cards) + cols - 1) // cols
             grid_h = grid_rows * card_h + (grid_rows - 1) * gap
             _specs_rows = min(len(specs), 6) if specs else 5
@@ -6660,7 +6675,10 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                     col = ((0, 230, 140) if down
                            else (255, 90, 110))
                     # Arrow drawn by hand (↓/↑ not in Vazirmatn).
-                    ax, ay = gx + 16, gy + (56 if panel_color == "yalda" else 64)
+                    # Edit 110: change row sits clear between the
+                    # icon/code row and the price — the old fixed
+                    # y put it behind the big price glyphs.
+                    ax, ay = gx + 16, gy + card_h - 68
                     if down:
                         draw.polygon(
                             [(ax, ay), (ax + 13, ay),
@@ -6670,13 +6688,15 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                             [(ax, ay + 11), (ax + 13, ay + 11),
                              (ax + 6, ay)], fill=col)
                     draw.text(
-                        (ax + 18, ay - 3),
-                        format_change_card(change),
-                        font=ImageFont.truetype(PANEL_FONT_700, 19),
+                        (ax + 18, ay - 2),
+                        format_change_card(change).lstrip("↑↓"),
+                        font=ImageFont.truetype(PANEL_FONT_700, 16),
                         fill=col, anchor="la", direction="ltr",
                         language="en")
                 price = format_price_card(card.get("price"))
-                psize = 30
+                # Edit 110: smaller price (Ali: «قیمتا رو کوچیکتر
+                # بنویس»), left-aligned with the change row.
+                psize = 24 if panel_color == "yalda" else 25
                 while psize > 20 and draw.textlength(
                         price,
                         font=ImageFont.truetype(PANEL_FONT_900,
