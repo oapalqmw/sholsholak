@@ -1358,10 +1358,9 @@ def lastseen_dest(path=None):
 # both write this one key; compose reads it per summon.
 PANEL_COLORS = ("yalda", "blue", "yellow", "purple", "red",
                 "white")
-# No official pomegranate emoji exists in Unicode; 🍎 is the
-# closest red-fruit glyph for the BUTTON only — the panel image
-# itself carries drawn pomegranates, never an emoji (Edit 108).
-PANEL_COLOR_EMOJI = {"yalda": "🍎", "blue": "🔵", "yellow": "🟡",
+# No official pomegranate emoji exists in Unicode; Ali chose
+# 🍉 watermelon for the BUTTON (Edit 109).
+PANEL_COLOR_EMOJI = {"yalda": "🍉", "blue": "🔵", "yellow": "🟡",
                      "purple": "🟣", "red": "🔴", "white": "⚪️"}
 
 
@@ -2607,7 +2606,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 108,
+        "action": "server_sync", "v": 2, "sync_v": 109,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5178,7 +5177,15 @@ def load_panel_bg(color):
     from PIL import Image
     color = color if color in PANEL_THEMES else "purple"
     path = panel_bg_path(color)
-    img = Image.open(path).convert("RGB")
+    _raw = Image.open(path)
+    if _raw.size != (1672, 941):
+        # Edit 109: Yalda master is a 2x enhanced asset; draft
+        # decode at half size so compose memory stays bounded
+        # (Edit 98), canvas stays 1672x941.
+        _raw.draft("RGB", (1672, 941))
+    img = _raw.convert("RGB")
+    if img.size != (1672, 941):
+        img = img.resize((1672, 941), Image.LANCZOS)
     if color != "purple" and os.path.abspath(path) == \
             os.path.abspath(PANEL_BG_PATH):
         img = recolor_panel_bg(img, color)
@@ -6111,14 +6118,14 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # RGBA copy and no convert("RGB") copy at save time.
         img = bg if bg.mode == "RGB" else bg.convert("RGB")
         del bg
-        if panel_color == "yalda":
-            _draw_yalda108(img, foreground=False)
+        # Edit 109: Yalda artwork is baked into
+        # assets/panel_bg_yalda.jpg (Ali's image, enhanced).
         cx = width // 2
         # Profile circle over the eclipse (the glow becomes its
         # halo). Edit 47 — a touch smaller (300 -> 272) and a bit
         # lower than the middle (cy 462 -> 492), per Ali.
         diameter = 272
-        cy = 492
+        cy = 478 if panel_color == "yalda" else 492
         # Edit 48 — vivid neon halo (Ali: prettier + more saturated).
         # Edit 98: halo glow on a small region only — the old
         # full-canvas glow + blur + alpha_composite held ~4
@@ -6226,7 +6233,8 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Name + green «آنلاین» under the profile (the name was
         # cleaned to what the font covers — no emoji tofu — and
         # the font shrinks until a long name fits the image).
-        name_y = cy + diameter // 2 + 52
+        name_y = 628 if panel_color == "yalda" \
+            else cy + diameter // 2 + 52
         # Edit 49 — draw the name in font runs (Vazirmatn for the
         # name itself, the bundled fallbacks for styled clock
         # digits), laid out right-to-left: the first logical run
@@ -6328,12 +6336,13 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         status_y = name_y + 68
         if user_id:
             draw.text(
-                (cx, name_y + 46), "id: %d" % int(user_id),
+                (cx, name_y + (40 if panel_color == "yalda"
+                               else 46)), "id: %d" % int(user_id),
                 font=ImageFont.truetype(PANEL_FONT_700, 27),
                 fill=theme["id_fill"], anchor="mm",
                 direction="ltr", language="en",
                 stroke_width=1, stroke_fill=theme["name_stroke"])
-            status_y = name_y + 96
+            status_y = name_y + (84 if panel_color == "yalda" else 96)
         draw.text(
             (cx, status_y), "آنلاین" if self_on else "آفلاین",
             font=ImageFont.truetype(PANEL_FONT_700, 42),
@@ -6399,7 +6408,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
             box_w = int(lw + bw) + 2 * pad_x
             box_h = bio_size + 2 * pad_y + 6
             box_x = cx - box_w // 2
-            box_y = status_y + 34
+            box_y = status_y + (32 if panel_color == "yalda" else 34)
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
@@ -6486,15 +6495,16 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                 seg_x -= seg_w
         # Tehran time + «شنبه، ۲۱ آذر» (weekday + Jalali date,
         # Edit 47), top-right corner.
-        rx = width - 52
+        rx = width - 50
         draw.text(
-            (rx, 44), to_persian_digits(tehran_hhmm(ts)),
+            (rx, 52 if panel_color == "yalda" else 44), to_persian_digits(tehran_hhmm(ts)),
             font=ImageFont.truetype(PANEL_FONT_900, 72),
             fill=(255, 255, 255), anchor="ra",
             direction="rtl", language="fa",
             stroke_width=3, stroke_fill=theme["clock_stroke"])
         draw.text(
-            (rx, 132), tehran_weekday_date_fa(ts),
+            (rx, 138 if panel_color == "yalda" else 132),
+            tehran_weekday_date_fa(ts),
             font=ImageFont.truetype(PANEL_FONT_700, 44),
             fill=theme["label"], anchor="ra",
             direction="rtl", language="fa",
@@ -6523,7 +6533,8 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                 draw.textlength(label, font=label_font,
                                 direction="rtl", language="fa"))
             pad_x, pad_y = 22, 14
-            box_x, box_y = 44, 40
+            box_x, box_y = (58, 42) if panel_color == "yalda" \
+                else (44, 40)
             box_w = min(int(text_w) + 2 * pad_x, 408)
             box_h = 46 + 34 + 2 * pad_y
             # Vivid neon edge: soft outer line + bright core.
@@ -6552,18 +6563,21 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # 1 card, 2 side by side, 3-4 = 2x2.
         if currencies:
             cards = list(currencies)[:4]
-            col_x, col_w = 44, 408
+            col_x, col_w = (58, 394) if panel_color == "yalda" \
+                else (44, 408)
             if len(cards) == 1:
                 card_w, card_h, cols = 360, 142, 1
             elif len(cards) == 2:
                 card_w, card_h, cols = 198, 142, 2
             else:
-                card_w, card_h, cols = 198, 134, 2
-            gap = 12
+                card_w, card_h, cols = ((194, 115, 2)
+                    if panel_color == "yalda" else (198, 134, 2))
+            gap = 15 if panel_color == "yalda" else 12
             grid_rows = (len(cards) + cols - 1) // cols
             grid_h = grid_rows * card_h + (grid_rows - 1) * gap
             _specs_rows = min(len(specs), 6) if specs else 5
-            top_y = cy - (58 + 44 * _specs_rows + 14) // 2
+            top_y = 305 if panel_color == "yalda" else \
+                cy - (58 + 44 * _specs_rows + 14) // 2
             grid_w = cols * card_w + (cols - 1) * gap
             start_x = col_x + (col_w - grid_w) // 2
             flag_emoji = {"usd": "🇺🇸", "eur": "🇪🇺"}
@@ -6646,7 +6660,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                     col = ((0, 230, 140) if down
                            else (255, 90, 110))
                     # Arrow drawn by hand (↓/↑ not in Vazirmatn).
-                    ax, ay = gx + 16, gy + 64
+                    ax, ay = gx + 16, gy + (56 if panel_color == "yalda" else 64)
                     if down:
                         draw.polygon(
                             [(ax, ay), (ax + 13, ay),
@@ -6685,7 +6699,8 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
             box_x = width - 44 - box_w
             row_h = 44
             box_h = 58 + row_h * len(rows) + 14
-            box_y = cy - box_h // 2
+            box_y = 305 if panel_color == "yalda" \
+                else cy - box_h // 2
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
@@ -6711,9 +6726,8 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                     font=ImageFont.truetype(PANEL_FONT_900, 25),
                     fill=(255, 255, 255), anchor="lm",
                     direction="rtl", language="fa")
-        if panel_color == "yalda":
-            _draw_yalda108(img, foreground=True)
-        img.save(out_path, "JPEG", quality=90)  # Edit 98: RGB
+        img.save(out_path, "JPEG",
+                 quality=96 if panel_color == "yalda" else 90)
         img.close()
         return out_path
     except Exception as e:
