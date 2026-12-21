@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=108", {
+      return fetch("api.php?v=109", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=108 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=109 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -6867,9 +6867,9 @@
       detailRow(box, "مقصد چک لست سین",
         acc.lastseen_dest === "helper" ? "هلپر بات" : "سیو مسیج");
       detailRow(box, "رنگ پنل", {
-        yalda: "🍎 یلدا", blue: "🔵 آبی", yellow: "🟡 زرد",
+        yalda: "🍉 یلدا", blue: "🔵 آبی", yellow: "🟡 زرد",
         purple: "🟣 بنفش", red: "🔴 قرمز", white: "⚪️ سفید"
-      }[acc.panel_color || opts.panel_color || "yalda"] || "🍎 یلدا");
+      }[acc.panel_color || opts.panel_color || "yalda"] || "🍉 یلدا");
       detailRow(box, "نقش", (acc.is_owner ? "مالک " : "") +
         (acc.is_admin ? "مدیر" : "") || "کاربر");
       detailRow(box, "دسترسی چت ناشناس", acc.anon_access ? "داره ✅" : "نداره");
@@ -8586,7 +8586,7 @@
     sep.textContent = "----------------";
     host.appendChild(sep);
     var current = optState.panel_color || "yalda";
-    [["yalda", "🍎"], ["blue", "🔵"], ["yellow", "🟡"],
+    [["yalda", "🍉"], ["blue", "🔵"], ["yellow", "🟡"],
      ["purple", "🟣"], ["red", "🔴"], ["white", "⚪️"]]
      .forEach(function(it){
       var sel = current === it[0];
