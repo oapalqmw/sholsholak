@@ -1356,29 +1356,32 @@ def lastseen_dest(path=None):
 # purple (the original artwork). The helper پنل page and the
 # mini app (mini action `panel_color`, payload {"color": key})
 # both write this one key; compose reads it per summon.
-PANEL_COLORS = ("yalda", "blue", "yellow", "purple", "red",
-                "white")
-# No official pomegranate emoji exists in Unicode; Ali chose
-# 🍉 watermelon for the BUTTON (Edit 109).
-PANEL_COLOR_EMOJI = {"yalda": "🍉", "blue": "🔵", "yellow": "🟡",
-                     "purple": "🟣", "red": "🔴", "white": "⚪️"}
+PANEL_COLORS = ("blue", "yellow", "purple", "red", "white")
+PANEL_COLOR_EMOJI = {"blue": "🔵", "yellow": "🟡", "purple": "🟣",
+                     "red": "🔴", "white": "⚪️"}
 
 
 def panel_color(path=None):
-    """The selected رنگ پنل theme key. Edit 108: یلدا (yalda)
-    is the default and is selected once for existing accounts
-    too (one-time flag), after which any pick sticks."""
+    """The selected رنگ پنل theme key (Edit 111: the Yalda
+    theme of Edits 108-110 is removed, back to pre-108).
+
+    An explicit non-Yalda pick (before 108, or chosen after it)
+    is kept exactly as stored. A stored "yalda" cannot be
+    mapped back: the Edit 108 one-time migration overwrote
+    panel_color in place, so the pre-108 pick is not
+    recoverable from state — those accounts (and empty/invalid
+    values) fall back to purple, the pre-108 default, and the
+    fallback is persisted once so it sticks and the removed
+    theme can never resurface."""
+    value = str(get_state("panel_color", "", path)
+                or "").strip().lower()
+    if value in PANEL_COLORS:
+        return value
     try:
-        if str(get_state("panel_color_yalda108", "", path)
-               or "") != "1":
-            set_state("panel_color_yalda108", "1", path)
-            set_state("panel_color", "yalda", path)
-            return "yalda"
+        set_state("panel_color", "purple", path)
     except Exception:
         pass
-    value = str(get_state("panel_color", "yalda", path)
-                or "yalda").strip().lower()
-    return value if value in PANEL_COLORS else "yalda"
+    return "purple"
 
 
 def panel_currencies(path=None):
@@ -2606,7 +2609,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 110,
+        "action": "server_sync", "v": 2, "sync_v": 111,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5042,20 +5045,6 @@ PANEL_BG_PATH = os.path.join(PANEL_ASSETS_DIR, "panel_bg.png")
 # Purple values are byte-identical to the pre-Edit-56 hard-coded
 # colors, so the default panel does not change at all.
 PANEL_THEMES = {
-    "yalda": {
-        "glow": (255, 30, 55, 200), "glow2": (255, 170, 60, 220),
-        "ring": ((255, 40, 60, 170), (255, 190, 80, 255),
-                 (255, 240, 200, 255)),
-        "placeholder": (165, 25, 45, 255),
-        "box_fill": (38, 8, 14, 172), "box_fill_soft": (38, 8, 14, 158),
-        "card_fill": (42, 9, 16, 182),
-        "box_soft": (255, 60, 70), "box_core": (255, 196, 96, 255),
-        "label": (255, 226, 170), "label_soft": (255, 214, 190),
-        "clock_stroke": (150, 10, 30, 255),
-        "date_stroke": (120, 40, 10, 255),
-        "name_stroke": (24, 4, 8, 255), "id_fill": (225, 195, 180),
-        "code_fill": (228, 200, 180),
-    },
     "purple": {
         "glow": (168, 0, 255, 190), "glow2": (210, 80, 255, 220),
         "ring": ((150, 0, 255, 160), (196, 90, 255, 255),
@@ -5129,7 +5118,7 @@ PANEL_THEMES = {
 }
 # Target hue (degrees) each variant rotates the purple artwork
 # (~275°) to. White has no hue: desaturate + lift instead.
-_PANEL_HUE_TARGET = {"yalda": 350, "blue": 215, "yellow": 48,
+_PANEL_HUE_TARGET = {"blue": 215, "yellow": 48,
                      "purple": 275, "red": 350, "white": None}
 
 
@@ -5179,9 +5168,8 @@ def load_panel_bg(color):
     path = panel_bg_path(color)
     _raw = Image.open(path)
     if _raw.size != (1672, 941):
-        # Edit 109: Yalda master is a 2x enhanced asset; draft
-        # decode at half size so compose memory stays bounded
-        # (Edit 98), canvas stays 1672x941.
+        # Draft-decode oversized masters at half size so compose
+        # memory stays bounded (Edit 98), canvas stays 1672x941.
         _raw.draft("RGB", (1672, 941))
     img = _raw.convert("RGB")
     if img.size != (1672, 941):
@@ -5190,384 +5178,6 @@ def load_panel_bg(color):
             os.path.abspath(PANEL_BG_PATH):
         img = recolor_panel_bg(img, color)
     return img
-
-# ---------------------------------------------------------------------------
-# Edit 108 — یلدا panel theme artwork. Drawn pomegranates (whole +
-# cut half with ruby seeds), watermelon, candle, leaves and gold
-# sparkles over the red version of the main panel background.
-# Every element is rendered on its own supersampled tile and
-# pasted, so compose memory stays bounded (Edit 98/102 rules).
-# No emoji anywhere in the image — real drawn fruit (Ali).
-# ---------------------------------------------------------------------------
-
-def _yalda_tile108(w, h):
-    from PIL import Image
-    return Image.new("RGBA", (w * 3, h * 3), (0, 0, 0, 0))
-
-
-def _yalda_paste108(img, tile, x, y):
-    from PIL import Image
-    tile = tile.resize((tile.width // 3, tile.height // 3),
-                       Image.LANCZOS)
-    img.paste(tile, (int(x), int(y)), tile)
-
-
-def _yalda_leaf108(d, cx, cy, length, angle, tone=0):
-    """One pointed leaf (supersampled coords)."""
-    import math
-    greens = [(24, 92, 44), (34, 122, 54), (18, 74, 38),
-              (52, 140, 62)]
-    base = greens[tone % len(greens)]
-    pts_l, pts_r = [], []
-    for i in range(21):
-        t = i / 20.0
-        wdt = math.sin(t * math.pi) * length * 0.20
-        px = cx + math.cos(angle) * length * t
-        py = cy + math.sin(angle) * length * t
-        nx, ny = -math.sin(angle), math.cos(angle)
-        pts_l.append((px + nx * wdt, py + ny * wdt))
-        pts_r.append((px - nx * wdt, py - ny * wdt))
-    d.polygon(pts_l + pts_r[::-1], fill=base + (255,))
-    tip = (cx + math.cos(angle) * length,
-           cy + math.sin(angle) * length)
-    d.line([(cx, cy), tip],
-           fill=(base[0] + 55, base[1] + 70, base[2] + 40, 200),
-           width=5)
-
-
-def _yalda_pom_whole108(size):
-    """Whole pomegranate tile, `size` px wide (drawn 3x)."""
-    import math
-    import random
-    from PIL import ImageDraw, ImageFilter
-    w, h = size, int(size * 1.12)
-    tile = _yalda_tile108(w, h)
-    d = ImageDraw.Draw(tile)
-    S = 3
-    cx, cy = w * S / 2, h * S * 0.56
-    rx, ry = w * S * 0.44, h * S * 0.40
-    # soft shadow
-    sh = _yalda_tile108(w, h)
-    ImageDraw.Draw(sh).ellipse(
-        [cx - rx * 0.95, cy + ry * 0.72, cx + rx * 0.95,
-         cy + ry * 1.02], fill=(0, 0, 0, 130))
-    tile.alpha_composite(sh.filter(ImageFilter.GaussianBlur(18)))
-    d = ImageDraw.Draw(tile)
-    # body: concentric shading toward upper-left light
-    steps = 46
-    for i in range(steps, 0, -1):
-        t = i / steps
-        r = int(118 + 122 * (1 - t) ** 1.4)
-        g = int(10 + 42 * (1 - t) ** 1.6)
-        b = int(26 + 46 * (1 - t) ** 1.5)
-        ox = -rx * 0.30 * (1 - t)
-        oy = -ry * 0.34 * (1 - t)
-        d.ellipse([cx - rx * t + ox, cy - ry * t + oy,
-                   cx + rx * t + ox, cy + ry * t + oy],
-                  fill=(r, g, b, 255))
-    # skin speckles / blush patches
-    rnd = random.Random(108)
-    for _ in range(240):
-        a = rnd.uniform(0, math.tau)
-        rr = math.sqrt(rnd.uniform(0, 1)) * 0.94
-        px, py = cx + math.cos(a) * rx * rr, cy + math.sin(a) * ry * rr
-        s = rnd.uniform(2, 7)
-        col = rnd.choice([(255, 150, 130), (120, 18, 34),
-                          (255, 190, 140), (80, 8, 22)])
-        d.ellipse([px - s, py - s, px + s, py + s],
-                  fill=col + (rnd.randint(28, 80),))
-    # vertical subtle facets
-    for k in (-0.55, -0.25, 0.05, 0.38, 0.66):
-        d.arc([cx - rx, cy - ry, cx + rx, cy + ry],
-              start=90 + k * 40, end=270 - k * 40,
-              fill=(70, 6, 20, 70), width=6)
-    # crown calyx
-    top_y = cy - ry * 0.96
-    cw = rx * 0.34
-    crown = []
-    for i in range(7):
-        t = i / 6.0
-        crown.append((cx - cw + 2 * cw * t,
-                      top_y - (38 if i % 2 == 0 else 10) * S / 3
-                      - 26 * math.sin(t * math.pi)))
-    crown += [(cx + cw * 0.72, top_y + 34), (cx - cw * 0.72,
-                                              top_y + 34)]
-    d.polygon(crown, fill=(110, 42, 30, 255))
-    d.polygon([(x, y + 14) for x, y in crown[:7]] +
-              [(cx + cw * 0.6, top_y + 40),
-               (cx - cw * 0.6, top_y + 40)],
-              fill=(140, 58, 36, 255))
-    d.ellipse([cx - cw * 0.45, top_y - 6, cx + cw * 0.45,
-               top_y + 30], fill=(74, 26, 22, 255))
-    # gloss highlight
-    gl = _yalda_tile108(w, h)
-    ImageDraw.Draw(gl).ellipse(
-        [cx - rx * 0.72, cy - ry * 0.78, cx - rx * 0.08,
-         cy - ry * 0.18], fill=(255, 235, 225, 105))
-    tile.alpha_composite(gl.filter(ImageFilter.GaussianBlur(26)))
-    return tile
-
-
-def _yalda_seed108(d, cx, cy, r, angle, rnd):
-    """One ruby aril: teardrop with facet + sparkle."""
-    import math
-    tones = [(196, 18, 48), (222, 32, 66), (168, 10, 40),
-             (238, 58, 84), (205, 24, 58)]
-    base = rnd.choice(tones)
-    pts = []
-    for i in range(14):
-        t = i / 14.0 * math.tau
-        rr = r * (1 + 0.30 * math.cos(t))
-        px = cx + math.cos(t + angle) * rr
-        py = cy + math.sin(t + angle) * rr * 0.82
-        pts.append((px, py))
-    d.polygon(pts, fill=base + (255,))
-    hx = cx - r * 0.34
-    hy = cy - r * 0.36
-    d.ellipse([hx - r * 0.30, hy - r * 0.20,
-               hx + r * 0.30, hy + r * 0.20],
-              fill=(255, 205, 215, 90))
-    d.ellipse([hx - r * 0.07, hy - r * 0.06,
-               hx + r * 0.07, hy + r * 0.06],
-              fill=(255, 255, 255, 150))
-
-
-def _yalda_pom_half108(size, seed=7):
-    """Cut pomegranate half tile showing the seed bed."""
-    import math
-    import random
-    from PIL import ImageDraw, ImageFilter
-    w, h = size, int(size * 0.94)
-    tile = _yalda_tile108(w, h)
-    S = 3
-    cx, cy = w * S / 2, h * S * 0.54
-    rx, ry = w * S * 0.46, h * S * 0.44
-    sh = _yalda_tile108(w, h)
-    ImageDraw.Draw(sh).ellipse(
-        [cx - rx * 0.95, cy + ry * 0.70, cx + rx * 0.95,
-         cy + ry * 1.0], fill=(0, 0, 0, 130))
-    tile.alpha_composite(sh.filter(ImageFilter.GaussianBlur(18)))
-    d = ImageDraw.Draw(tile)
-    # rind
-    for i in range(30, 0, -1):
-        t = i / 30.0
-        d.ellipse([cx - rx * t, cy - ry * t, cx + rx * t,
-                   cy + ry * t],
-                  fill=(int(88 + 90 * (1 - t)), int(12 + 26 * (1 - t)),
-                        int(26 + 30 * (1 - t)), 255))
-    # cream pith ring
-    d.ellipse([cx - rx * 0.90, cy - ry * 0.90, cx + rx * 0.90,
-               cy + ry * 0.90], fill=(244, 222, 188, 255))
-    d.ellipse([cx - rx * 0.84, cy - ry * 0.84, cx + rx * 0.84,
-               cy + ry * 0.84], fill=(238, 205, 168, 255))
-    # seed bed base
-    d.ellipse([cx - rx * 0.82, cy - ry * 0.82, cx + rx * 0.82,
-               cy + ry * 0.82], fill=(122, 10, 34, 255))
-    rnd = random.Random(seed)
-    # membrane wedges under seeds
-    for k in range(6):
-        a = k * math.tau / 6 + 0.4
-        d.line([(cx, cy),
-                (cx + math.cos(a) * rx * 0.80,
-                 cy + math.sin(a) * ry * 0.80)],
-               fill=(240, 214, 180, 255), width=13)
-    # seeds packed in rings
-    seed_r = rx * 0.066
-    ring = 0
-    rr = 0.10
-    while rr < 0.80:
-        count = max(5, int(rr * 58))
-        for i in range(count):
-            a = i / count * math.tau + ring * 0.55 \
-                + rnd.uniform(-0.05, 0.05)
-            px = cx + math.cos(a) * rx * rr
-            py = cy + math.sin(a) * ry * rr
-            _yalda_seed108(d, px, py,
-                           seed_r * rnd.uniform(0.85, 1.15),
-                           a, rnd)
-        rr += 0.088
-        ring += 1
-    _yalda_seed108(d, cx, cy, seed_r * 1.1, 0.5, rnd)
-    # crown remnant at top
-    top_y = cy - ry * 0.97
-    cw = rx * 0.30
-    crown = [(cx - cw + 2 * cw * i / 6.0,
-              top_y - (30 if i % 2 == 0 else 8)
-              - 20 * math.sin(i / 6.0 * math.pi))
-             for i in range(7)]
-    crown += [(cx + cw * 0.7, top_y + 30),
-              (cx - cw * 0.7, top_y + 30)]
-    d.polygon(crown, fill=(116, 46, 32, 255))
-    # gloss sweep
-    gl = _yalda_tile108(w, h)
-    ImageDraw.Draw(gl).ellipse(
-        [cx - rx * 0.80, cy - ry * 0.92, cx + rx * 0.05,
-         cy - ry * 0.30], fill=(255, 240, 230, 60))
-    tile.alpha_composite(gl.filter(ImageFilter.GaussianBlur(30)))
-    return tile
-
-
-def _yalda_watermelon108(size):
-    """Watermelon wedge tile."""
-    import math
-    import random
-    from PIL import ImageDraw, ImageFilter
-    w, h = size, int(size * 0.62)
-    tile = _yalda_tile108(w, h)
-    S = 3
-    cx, cy = w * S / 2, h * S * 0.08
-    r = w * S * 0.48
-    sh = _yalda_tile108(w, h)
-    ImageDraw.Draw(sh).ellipse(
-        [cx - r * 0.9, cy + r * 0.78, cx + r * 0.9,
-         cy + r * 1.02], fill=(0, 0, 0, 120))
-    tile.alpha_composite(sh.filter(ImageFilter.GaussianBlur(16)))
-    d = ImageDraw.Draw(tile)
-    for frac, col in ((1.0, (22, 96, 44)), (0.93, (52, 140, 66)),
-                      (0.86, (232, 244, 214)), (0.80, (238, 52, 72))):
-        d.pieslice([cx - r * frac, cy - r * frac, cx + r * frac,
-                    cy + r * frac], start=8, end=172,
-                   fill=col + (255,))
-    # flesh shading arcs
-    for frac in (0.72, 0.58, 0.42):
-        d.arc([cx - r * frac, cy - r * frac, cx + r * frac,
-               cy + r * frac], start=14, end=166,
-              fill=(255, 120, 130, 110), width=10)
-    rnd = random.Random(31)
-    for _ in range(26):
-        a = math.radians(rnd.uniform(22, 158))
-        rr = r * rnd.uniform(0.30, 0.72)
-        px, py = cx + math.cos(a) * rr, cy + math.sin(a) * rr
-        d.ellipse([px - 7, py - 11, px + 7, py + 11],
-                  fill=(28, 18, 20, 255))
-        d.ellipse([px - 3, py - 8, px + 1, py - 2],
-                  fill=(255, 255, 255, 120))
-    return tile
-
-
-def _yalda_candle108(size):
-    """Lit candle tile with warm glow."""
-    from PIL import ImageDraw, ImageFilter
-    w, h = size, int(size * 1.9)
-    tile = _yalda_tile108(w, h)
-    S = 3
-    cx = w * S / 2
-    glow = _yalda_tile108(w, h)
-    ImageDraw.Draw(glow).ellipse(
-        [cx - w * S * 0.48, 0, cx + w * S * 0.48, h * S * 0.62],
-        fill=(255, 176, 66, 120))
-    tile.alpha_composite(glow.filter(ImageFilter.GaussianBlur(34)))
-    d = ImageDraw.Draw(tile)
-    bw, bh = w * S * 0.52, h * S * 0.52
-    x0, y0 = cx - bw / 2, h * S - bh - 8
-    # saucer
-    d.ellipse([cx - bw * 0.85, h * S - 44, cx + bw * 0.85,
-               h * S - 6], fill=(146, 96, 34, 255))
-    d.ellipse([cx - bw * 0.85, h * S - 50, cx + bw * 0.85,
-               h * S - 14], fill=(212, 160, 64, 255))
-    # body with side shading
-    for i in range(24):
-        t = i / 23.0
-        shade = int(238 - 92 * abs(t - 0.34) * 1.7)
-        d.rectangle([x0 + bw * t, y0, x0 + bw * (t + 1 / 24) + 2,
-                     y0 + bh],
-                    fill=(shade, int(shade * 0.90),
-                          int(shade * 0.74), 255))
-    d.ellipse([x0, y0 - 16, x0 + bw, y0 + 16],
-              fill=(252, 240, 214, 255))
-    # wax drips
-    for fx, ln in ((0.12, 0.30), (0.55, 0.20), (0.86, 0.38)):
-        dx = x0 + bw * fx
-        d.rounded_rectangle([dx - 9, y0, dx + 9, y0 + bh * ln],
-                            radius=9, fill=(250, 238, 210, 255))
-    # red band + gold dots (yalda table touch)
-    d.rectangle([x0, y0 + bh * 0.62, x0 + bw, y0 + bh * 0.78],
-                fill=(168, 22, 44, 255))
-    for i in range(5):
-        dx = x0 + bw * (0.14 + i * 0.18)
-        d.ellipse([dx - 7, y0 + bh * 0.685, dx + 7,
-                   y0 + bh * 0.725], fill=(255, 205, 96, 255))
-    # wick + flame
-    d.line([(cx, y0 - 4), (cx, y0 - 30)], fill=(40, 26, 18, 255),
-           width=6)
-    fy = y0 - 30
-    flame = [(cx, fy - 118), (cx + 30, fy - 52), (cx + 22, fy - 6),
-             (cx, fy + 4), (cx - 22, fy - 6), (cx - 30, fy - 52)]
-    d.polygon(flame, fill=(255, 146, 32, 235))
-    flame2 = [(cx, fy - 78), (cx + 17, fy - 36), (cx + 12, fy - 4),
-              (cx, fy + 2), (cx - 12, fy - 4), (cx - 17, fy - 36)]
-    d.polygon(flame2, fill=(255, 205, 84, 255))
-    d.ellipse([cx - 8, fy - 34, cx + 8, fy - 2],
-              fill=(255, 248, 220, 255))
-    return tile
-
-
-def _yalda_sprig108(size, flip=False):
-    """Leaf sprig with loose seeds + gold sparkles tile."""
-    import math
-    import random
-    from PIL import ImageDraw
-    w = h = size
-    tile = _yalda_tile108(w, h)
-    d = ImageDraw.Draw(tile)
-    S = 3
-    cx, cy = w * S / 2, h * S / 2
-    sgn = -1 if flip else 1
-    for i, ang in enumerate((-2.55, -2.05, -1.55, -1.05, -0.55)):
-        a = ang if sgn > 0 else math.pi - ang
-        _yalda_leaf108(d, cx, cy, size * S * 0.46, a, tone=i)
-    rnd = random.Random(55 if not flip else 56)
-    for _ in range(9):
-        px = cx + rnd.uniform(-0.36, 0.36) * w * S
-        py = cy + rnd.uniform(-0.30, 0.38) * h * S
-        _yalda_seed108(d, px, py, rnd.uniform(13, 22),
-                       rnd.uniform(0, 3), rnd)
-    for _ in range(7):
-        px = cx + rnd.uniform(-0.44, 0.44) * w * S
-        py = cy + rnd.uniform(-0.44, 0.44) * h * S
-        r = rnd.uniform(10, 20)
-        d.polygon([(px, py - r), (px + r * 0.24, py - r * 0.24),
-                   (px + r, py), (px + r * 0.24, py + r * 0.24),
-                   (px, py + r), (px - r * 0.24, py + r * 0.24),
-                   (px - r, py), (px - r * 0.24, py - r * 0.24)],
-                  fill=(255, 214, 110, 215))
-    return tile
-
-
-def _draw_yalda108(img, foreground=False):
-    """Yalda dressing on the 1672x941 panel canvas. Background
-    pass sits under profile/boxes; foreground pass adds the
-    corner fruit overlapping box edges + profile-side sprigs."""
-    width, height = img.size
-    if not foreground:
-        # top corner sprigs (clear of sub box / clock text)
-        _yalda_paste108(img, _yalda_sprig108(196), -66, -74)
-        _yalda_paste108(img, _yalda_sprig108(196, flip=True),
-                        width - 130, -74)
-        # candle glow behind right box lower corner area
-        _yalda_paste108(img, _yalda_candle108(96),
-                        width - 150, height - 300)
-        _yalda_paste108(img, _yalda_candle108(76), 58,
-                        height - 252)
-        return
-    # bottom-left: cut half + watermelon overlapping corner
-    _yalda_paste108(img, _yalda_watermelon108(330), -36,
-                    height - 196)
-    _yalda_paste108(img, _yalda_pom_half108(252, seed=7), 196,
-                    height - 238)
-    # bottom-right: whole pomegranate + smaller half
-    _yalda_paste108(img, _yalda_pom_whole108(238),
-                    width - 252, height - 262)
-    _yalda_paste108(img, _yalda_pom_half108(176, seed=12),
-                    width - 410, height - 176)
-    # beside the profile circle, flanking the name
-    _yalda_paste108(img, _yalda_pom_whole108(118), 486, 560)
-    _yalda_paste108(img, _yalda_pom_half108(122, seed=21),
-                    width - 608, 566)
-    # sprigs tucked at box outer corners
-    _yalda_paste108(img, _yalda_sprig108(150), -58, 612)
-    _yalda_paste108(img, _yalda_sprig108(150, flip=True),
-                    width - 92, 612)
 
 # Vazirmatn (the mini app's font), arabic+latin subsets merged into
 # one TTF so Persian AND Latin names both render. Persian shaping
@@ -6079,7 +5689,7 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
 def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                         sub_value=None, user_id=None, self_on=True,
                         bio=None, currencies=None, specs=None,
-                        panel_color="yalda"):
+                        panel_color="purple"):
     """Compose the Edit 46 panel photo (1672x941 JPEG) from
     panel_bg.png: profile circle + green online dot in the middle,
     name + «id: N» + «آنلاین»/«آفلاین» under it, Tehran time +
@@ -6118,14 +5728,12 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # RGBA copy and no convert("RGB") copy at save time.
         img = bg if bg.mode == "RGB" else bg.convert("RGB")
         del bg
-        # Edit 109: Yalda artwork is baked into
-        # assets/panel_bg_yalda.jpg (Ali's image, enhanced).
         cx = width // 2
         # Profile circle over the eclipse (the glow becomes its
         # halo). Edit 47 — a touch smaller (300 -> 272) and a bit
         # lower than the middle (cy 462 -> 492), per Ali.
         diameter = 272
-        cy = 478 if panel_color == "yalda" else 492
+        cy = 492
         # Edit 48 — vivid neon halo (Ali: prettier + more saturated).
         # Edit 98: halo glow on a small region only — the old
         # full-canvas glow + blur + alpha_composite held ~4
@@ -6205,15 +5813,12 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Online dot on the circle's bottom-right edge — fully neon
         # with a glow (Edit 48; Ali: the old dot was lifeless). OFF
         # keeps the dot, in gray neon (his explicit revision).
-        # Edit 110: on Yalda the dot sits higher on the circle
-        # edge (40 degrees, slightly smaller) so it never reaches
-        # down into the name line below the profile.
-        _dot_deg = 40 if panel_color == "yalda" else 45
+        _dot_deg = 45
         gx = cx + (diameter // 2) * math.cos(
             math.radians(_dot_deg))
         gy = cy + (diameter // 2) * math.sin(
             math.radians(_dot_deg))
-        r = 26 if panel_color == "yalda" else 28
+        r = 28
         # Edit 98: dot glow region-only too (was full-canvas).
         _dr = r + 16 + 42
         dot_glow = Image.new("RGBA", (_dr * 2, _dr * 2),
@@ -6239,14 +5844,10 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Name + green «آنلاین» under the profile (the name was
         # cleaned to what the font covers — no emoji tofu — and
         # the font shrinks until a long name fits the image).
-        # Edit 110: Yalda name fully below the profile circle.
-        # Circle bottom is cy+136=614; the old name_y=628 with a
-        # 58px font put the glyph top at ~599, inside the circle
-        # (Ali: «اسم رفته داخل پروفایل»). name_y=656 with a 54px
-        # font puts the glyph top at ~629 — a clear gap under
-        # the circle and under the online dot.
-        name_y = 656 if panel_color == "yalda" \
-            else cy + diameter // 2 + 52
+        # Name fully below the profile circle (Edit 110 spacing
+        # kept): circle bottom cy+136, name center 52px under it,
+        # so the glyph top clears the circle and the online dot.
+        name_y = cy + diameter // 2 + 52
         # Edit 49 — draw the name in font runs (Vazirmatn for the
         # name itself, the bundled fallbacks for styled clock
         # digits), laid out right-to-left: the first logical run
@@ -6269,7 +5870,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                                 direction="rtl", language="fa")
                 for t, k in runs)
 
-        name_size = 54 if panel_color == "yalda" else 58
+        name_size = 58
         while name_size > 30 and _runs_width(name_size) > 1100:
             name_size -= 4
         # Layout: a Latin name reads left-to-right exactly as
@@ -6348,13 +5949,12 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         status_y = name_y + 68
         if user_id:
             draw.text(
-                (cx, name_y + (38 if panel_color == "yalda"
-                               else 46)), "id: %d" % int(user_id),
+                (cx, name_y + 46), "id: %d" % int(user_id),
                 font=ImageFont.truetype(PANEL_FONT_700, 27),
                 fill=theme["id_fill"], anchor="mm",
                 direction="ltr", language="en",
                 stroke_width=1, stroke_fill=theme["name_stroke"])
-            status_y = name_y + (78 if panel_color == "yalda" else 96)
+            status_y = name_y + 96
         draw.text(
             (cx, status_y), "آنلاین" if self_on else "آفلاین",
             font=ImageFont.truetype(PANEL_FONT_700, 42),
@@ -6420,7 +6020,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
             box_w = int(lw + bw) + 2 * pad_x
             box_h = bio_size + 2 * pad_y + 6
             box_x = cx - box_w // 2
-            box_y = status_y + (28 if panel_color == "yalda" else 34)
+            box_y = status_y + 34
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
@@ -6509,13 +6109,13 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Edit 47), top-right corner.
         rx = width - 50
         draw.text(
-            (rx, 52 if panel_color == "yalda" else 44), to_persian_digits(tehran_hhmm(ts)),
+            (rx, 44), to_persian_digits(tehran_hhmm(ts)),
             font=ImageFont.truetype(PANEL_FONT_900, 72),
             fill=(255, 255, 255), anchor="ra",
             direction="rtl", language="fa",
             stroke_width=3, stroke_fill=theme["clock_stroke"])
         draw.text(
-            (rx, 138 if panel_color == "yalda" else 132),
+            (rx, 132),
             tehran_weekday_date_fa(ts),
             font=ImageFont.truetype(PANEL_FONT_700, 44),
             fill=theme["label"], anchor="ra",
@@ -6545,8 +6145,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                 draw.textlength(label, font=label_font,
                                 direction="rtl", language="fa"))
             pad_x, pad_y = 22, 14
-            box_x, box_y = (58, 42) if panel_color == "yalda" \
-                else (44, 40)
+            box_x, box_y = (44, 40)
             box_w = min(int(text_w) + 2 * pad_x, 408)
             box_h = 46 + 34 + 2 * pad_y
             # Vivid neon edge: soft outer line + bright core.
@@ -6575,24 +6174,18 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # 1 card, 2 side by side, 3-4 = 2x2.
         if currencies:
             cards = list(currencies)[:4]
-            # Edit 110: Yalda cards align with the baked card
-            # outlines in Ali's artwork (x 61..464, taller cards)
-            # so no double border peeks out right/below.
-            col_x, col_w = (67, 394) if panel_color == "yalda" \
-                else (44, 408)
+            col_x, col_w = (44, 408)
             if len(cards) == 1:
                 card_w, card_h, cols = 360, 142, 1
             elif len(cards) == 2:
                 card_w, card_h, cols = 198, 142, 2
             else:
-                card_w, card_h, cols = ((194, 128, 2)
-                    if panel_color == "yalda" else (198, 134, 2))
+                card_w, card_h, cols = (198, 134, 2)
             gap = 12
             grid_rows = (len(cards) + cols - 1) // cols
             grid_h = grid_rows * card_h + (grid_rows - 1) * gap
             _specs_rows = min(len(specs), 6) if specs else 5
-            top_y = 305 if panel_color == "yalda" else \
-                cy - (58 + 44 * _specs_rows + 14) // 2
+            top_y = cy - (58 + 44 * _specs_rows + 14) // 2
             grid_w = cols * card_w + (cols - 1) * gap
             start_x = col_x + (col_w - grid_w) // 2
             flag_emoji = {"usd": "🇺🇸", "eur": "🇪🇺"}
@@ -6696,7 +6289,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                 price = format_price_card(card.get("price"))
                 # Edit 110: smaller price (Ali: «قیمتا رو کوچیکتر
                 # بنویس»), left-aligned with the change row.
-                psize = 24 if panel_color == "yalda" else 25
+                psize = 25
                 while psize > 20 and draw.textlength(
                         price,
                         font=ImageFont.truetype(PANEL_FONT_900,
@@ -6719,8 +6312,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
             box_x = width - 44 - box_w
             row_h = 44
             box_h = 58 + row_h * len(rows) + 14
-            box_y = 305 if panel_color == "yalda" \
-                else cy - box_h // 2
+            box_y = cy - box_h // 2
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
@@ -6747,7 +6339,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                     fill=(255, 255, 255), anchor="lm",
                     direction="rtl", language="fa")
         img.save(out_path, "JPEG",
-                 quality=96 if panel_color == "yalda" else 90)
+                 quality=90)
         img.close()
         return out_path
     except Exception as e:
@@ -14014,7 +13606,6 @@ class SelfBot:
                 color = str(payload.get("color") or "").strip().lower()
                 if color not in PANEL_COLORS:
                     color = panel_color()
-                set_state("panel_color_yalda108", "1")
                 set_state("panel_color", color)
                 done("رنگ پنل: %s %s" % (
                     PANEL_COLOR_EMOJI[color], color),

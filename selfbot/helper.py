@@ -2778,7 +2778,6 @@ def handle_callback(uid, token, cb, db_path=None):
                 answer_fail("دستور ناشناخته‌ست",
                             "data=" + data + " unknown panel color")
                 return True
-            M.set_state("panel_color_yalda108", "1", path=db_path)
             M.set_state("panel_color", color, path=db_path)
             M.set_panel_state(uid, path=db_path,
                               page="panelopts", awaiting="")
