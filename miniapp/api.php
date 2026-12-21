@@ -283,7 +283,7 @@ $reqLang = ($input["lang"] ?? "fa") === "en" ? "en" : "fa";
    Telegram initData here: the caller is our own other server. */
 if ($action === "server_sync") {
     // Edit 92: sync disabled (single server); never apply/heartbeat.
-    apiOut(["ok" => false, "sync_v" => 106,
+    apiOut(["ok" => false, "sync_v" => 108,
         "error" => "disabled_single_server",
         "single_server92" => true], 410);
     header("Cache-Control: no-store, no-cache, must-revalidate");
@@ -364,7 +364,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 106, "legacy_route" => true,
+        "ok" => true, "sync_v" => 108, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
@@ -414,8 +414,8 @@ ensureCronLoop();
    or the TARGET subscriber's db — see target_user_id below):
      spam_method    "account" (default) | "helper"
      lastseen_dest  "saved"   (default) | "helper"
-     panel_color    blue|yellow|purple|red|white (default
-       purple) — Edit 56 رنگ پنل; writing it also queues
+     panel_color    yalda|blue|yellow|purple|red|white (default
+       yalda) — Edit 56 رنگ پنل; writing it also queues
        mini_panel_color {color} for the self/helper compose.
      group_guards   existing per-group JSON (Edit 53); the group
        shown is helper_panel_state.panel_chat_id for this user.
@@ -498,7 +498,7 @@ function apiSelfOptionsPayload($uid)
         "spam_method" => $spamMethod,
         "lastseen_dest" => $lastseenDest,
         "group_cmds" => apiGroupCmdsState($uid),
-        "panel_color" => panelColorValue($state["panel_color"] ?? ""),
+        "panel_color" => (($state["panel_color_yalda108"] ?? "") !== "1" ? "yalda" : panelColorValue($state["panel_color"] ?? "")),
         "global_disabled" => globalDisabledFeatures(),
     ];
 }
@@ -1229,9 +1229,12 @@ switch ($action) {
                 ? ["account", "helper"]
                 : ($key === "lastseen_dest"
                     ? ["saved", "helper"]
-                    : ["blue", "yellow", "purple", "red", "white"]);
+                    : ["yalda", "blue", "yellow", "purple", "red", "white"]);
             if (!in_array($value, $allowed, true)) {
                 apiOut(["ok" => false, "error" => "گزینه نامعتبر."], 400);
+            }
+            if ($key === "panel_color") {
+                apiSelfStateSet("panel_color_yalda108", "1");
             }
             if (!apiSelfStateSet($key, $value)) {
                 apiOut(["ok" => false, "error" => "ذخیره نشد."]);

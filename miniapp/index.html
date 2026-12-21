@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=106", {
+      return fetch("api.php?v=108", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=106 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=108 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -6867,9 +6867,9 @@
       detailRow(box, "مقصد چک لست سین",
         acc.lastseen_dest === "helper" ? "هلپر بات" : "سیو مسیج");
       detailRow(box, "رنگ پنل", {
-        blue: "🔵 آبی", yellow: "🟡 زرد", purple: "🟣 بنفش",
-        red: "🔴 قرمز", white: "⚪️ سفید"
-      }[acc.panel_color || opts.panel_color || "purple"] || "🟣 بنفش");
+        yalda: "🍎 یلدا", blue: "🔵 آبی", yellow: "🟡 زرد",
+        purple: "🟣 بنفش", red: "🔴 قرمز", white: "⚪️ سفید"
+      }[acc.panel_color || opts.panel_color || "yalda"] || "🍎 یلدا");
       detailRow(box, "نقش", (acc.is_owner ? "مالک " : "") +
         (acc.is_admin ? "مدیر" : "") || "کاربر");
       detailRow(box, "دسترسی چت ناشناس", acc.anon_access ? "داره ✅" : "نداره");
@@ -8066,7 +8066,7 @@
     spam_method: "account", lastseen_dest: "saved",
     group_cmds: { chat_id: 0, guards: {} },
     // Edit 56 — رنگ پنل + last stable نرخ ارز result.
-    panel_color: "purple", currency_last: null,
+    panel_color: "yalda", currency_last: null,
     global_disabled: [] };
   var optPage = null;       // null = the menu, else an OPT_PAGES key
   var optResultText = "";   // survives toggle re-renders of a page
@@ -8585,9 +8585,10 @@
     sep.id = "panelColorSep";
     sep.textContent = "----------------";
     host.appendChild(sep);
-    var current = optState.panel_color || "purple";
-    [["blue", "🔵"], ["yellow", "🟡"], ["purple", "🟣"],
-     ["red", "🔴"], ["white", "⚪️"]].forEach(function(it){
+    var current = optState.panel_color || "yalda";
+    [["yalda", "🍎"], ["blue", "🔵"], ["yellow", "🟡"],
+     ["purple", "🟣"], ["red", "🔴"], ["white", "⚪️"]]
+     .forEach(function(it){
       var sel = current === it[0];
       var b = document.createElement("button");
       b.className = "panel-color-btn" + (sel ? " sel" : "");
@@ -9105,7 +9106,7 @@
       counter: { on: false, count: 0, chat_id: 0 },
       word_filter: [], spam_method: "account",
       lastseen_dest: "saved", group_cmds: { chat_id: 0, guards: {} },
-      panel_color: acc.panel_color || "purple",
+      panel_color: acc.panel_color || "yalda",
       currency_last: optState.currency_last || null };
     openSelfControls();
     if (page) renderOptPage(page);
@@ -9277,7 +9278,7 @@
           word_filter: [], spam_method: "account",
           lastseen_dest: "saved",
           group_cmds: { chat_id: 0, guards: {} },
-          panel_color: "purple", currency_last: null };
+          panel_color: "yalda", currency_last: null };
         optPage = null;
         toast("✅ " + t("self_wipe_done")); haptic("success");
         if (optTargetUid) { closeSubscriberControls(); return; }
