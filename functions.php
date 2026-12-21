@@ -4404,15 +4404,16 @@ function selfOptionKeys()
     ]);
 }
 // Edit 56 — رنگ پنل contract: selfbot_state key `panel_color`,
-// values blue|yellow|purple|red|white, default purple. The
+// values yalda|blue|yellow|purple|red|white, default yalda
+// (Edit 108, selected once for existing accounts). The
 // mini-app writes it via self_option_set (key panel_color) and
 // queues mini_panel_color {color}; the self/helper compose the
 // photo panel in that color.
 function panelColorValue($v)
 {
     $v = strtolower(trim((string)$v));
-    return in_array($v, ["blue", "yellow", "purple", "red", "white"], true)
-        ? $v : "purple";
+    return in_array($v, ["yalda", "blue", "yellow", "purple", "red", "white"], true)
+        ? $v : "yalda";
 }
 function selfStateMap()
 {
@@ -4513,7 +4514,7 @@ function selfOptionsGet()
                 ? (int)($counter["chat_id"] ?? 0) : 0,
         ],
         "currencies" => $currencies,
-        "panel_color" => panelColorValue($state["panel_color"] ?? ""),
+        "panel_color" => (($state["panel_color_yalda108"] ?? "") !== "1" ? "yalda" : panelColorValue($state["panel_color"] ?? "")),
         "word_filter" => is_array($words)
             ? array_values(array_filter(array_map("strval", $words))) : [],
     ];
@@ -7601,7 +7602,7 @@ function selfAccountDetail($uid)
             // Edit 56 — رنگ پنل (panel_color state key, default
             // purple) + the extra summary bits the user's own
             // profile page shows (timed latest, ping time).
-            "panel_color" => panelColorValue($state["panel_color"] ?? ""),
+            "panel_color" => (($state["panel_color_yalda108"] ?? "") !== "1" ? "yalda" : panelColorValue($state["panel_color"] ?? "")),
             "online" => $processUp && $connected === 1,
             "timed_latest" => (string)($summary["timed"]["latest"] ?? ""),
             "ping_at" => (int)($summary["ping"]["at"] ?? 0),
