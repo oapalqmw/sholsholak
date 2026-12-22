@@ -1356,25 +1356,32 @@ def lastseen_dest(path=None):
 # purple (the original artwork). The helper پنل page and the
 # mini app (mini action `panel_color`, payload {"color": key})
 # both write this one key; compose reads it per summon.
-PANEL_COLORS = ("blue", "yellow", "purple", "red", "white")
-PANEL_COLOR_EMOJI = {"blue": "🔵", "yellow": "🟡", "purple": "🟣",
+PANEL_COLORS = ("blue", "yellow", "christmas", "purple",
+                "red", "white")
+PANEL_COLOR_EMOJI = {"blue": "🔵", "yellow": "🟡",
+                     "christmas": "❄", "purple": "🟣",
                      "red": "🔴", "white": "⚪️"}
 
 
 def panel_color(path=None):
-    """The selected رنگ پنل theme key (Edit 111: the Yalda
-    theme of Edits 108-110 is removed, back to pre-108).
+    """Selected panel theme (Edit 112 Christmas ❄ default once).
 
-    An explicit non-Yalda pick (before 108, or chosen after it)
-    is kept exactly as stored. A stored "yalda" cannot be
-    mapped back: the Edit 108 one-time migration overwrote
-    panel_color in place, so the pre-108 pick is not
-    recoverable from state — those accounts (and empty/invalid
-    values) fall back to purple, the pre-108 default, and the
-    fallback is persisted once so it sticks and the removed
-    theme can never resurface."""
+    First read after Edit 112: previous explicit pick is stored
+    in panel_color_prev112, christmas becomes selected and flag
+    panel_color_christmas112 is set. Any later explicit pick
+    (helper/mini-app, which also set the flag) sticks forever."""
     value = str(get_state("panel_color", "", path)
                 or "").strip().lower()
+    if str(get_state("panel_color_christmas112", "", path)
+           or "") != "1":
+        prev = value if value in PANEL_COLORS else "purple"
+        try:
+            set_state("panel_color_prev112", prev, path)
+            set_state("panel_color", "christmas", path)
+            set_state("panel_color_christmas112", "1", path)
+        except Exception:
+            pass
+        return "christmas"
     if value in PANEL_COLORS:
         return value
     try:
@@ -1382,6 +1389,21 @@ def panel_color(path=None):
     except Exception:
         pass
     return "purple"
+
+
+def christmas_scene(ts=None):
+    """Edit 112 schedule (Tehran): 06-11 sleigh morning,
+    12-17 standing day, 18-05 night."""
+    import datetime as _dt
+    import time as _t
+    hour = _dt.datetime.fromtimestamp(
+        _t.time() if ts is None else ts,
+        _dt.timezone(_dt.timedelta(seconds=TEHRAN_OFFSET))).hour
+    if 6 <= hour < 12:
+        return "morning"
+    if 12 <= hour < 18:
+        return "day"
+    return "night"
 
 
 def panel_currencies(path=None):
@@ -2609,7 +2631,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 111,
+        "action": "server_sync", "v": 2, "sync_v": 112,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5116,10 +5138,20 @@ PANEL_THEMES = {
         "code_fill": (190, 196, 208),
     },
 }
+PANEL_THEMES["christmas"] = dict(
+    PANEL_THEMES["red"],
+    glow=(255, 30, 60, 190), glow2=(255, 190, 60, 220),
+    placeholder=(150, 20, 35, 255),
+    box_fill=(45, 5, 10, 190), box_fill_soft=(45, 5, 10, 175),
+    card_fill=(50, 6, 12, 195),
+    box_soft=(255, 60, 70), box_core=(255, 190, 80, 255),
+    label=(255, 220, 150), label_soft=(255, 235, 200),
+    clock_stroke=(160, 0, 40, 255), date_stroke=(90, 20, 0, 255))
 # Target hue (degrees) each variant rotates the purple artwork
 # (~275°) to. White has no hue: desaturate + lift instead.
 _PANEL_HUE_TARGET = {"blue": 215, "yellow": 48,
-                     "purple": 275, "red": 350, "white": None}
+                     "purple": 275, "red": 350, "white": None,
+                     "christmas": None}
 
 
 def panel_bg_path(color):
@@ -5159,13 +5191,20 @@ def recolor_panel_bg(img, color):
     return Image.merge("HSV", (h, s, v)).convert("RGB")
 
 
-def load_panel_bg(color):
+def load_panel_bg(color, ts=None):
     """The background image for `color`: the bundled variant
     file when present, else panel_bg.png recolored in memory
     (so a missing asset can never break the panel)."""
     from PIL import Image
     color = color if color in PANEL_THEMES else "purple"
-    path = panel_bg_path(color)
+    if color == "christmas":
+        path = os.path.join(
+            PANEL_ASSETS_DIR,
+            "panel_bg_christmas_%s.jpg" % christmas_scene(ts))
+        if not os.path.exists(path):
+            path = PANEL_BG_PATH
+    else:
+        path = panel_bg_path(color)
     _raw = Image.open(path)
     if _raw.size != (1672, 941):
         # Draft-decode oversized masters at half size so compose
@@ -5713,7 +5752,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # neon/box/accent colors (purple = the original values).
         theme = PANEL_THEMES.get(panel_color) \
             or PANEL_THEMES["purple"]
-        bg = load_panel_bg(panel_color)
+        bg = load_panel_bg(panel_color, ts)
         width, height = bg.size
         # Edit 53 — emoji in the name render in COLOR from the
         # Twemoji atlas (same tokenizer as the bio); «سلف اتکر»
@@ -5732,8 +5771,9 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # Profile circle over the eclipse (the glow becomes its
         # halo). Edit 47 — a touch smaller (300 -> 272) and a bit
         # lower than the middle (cy 462 -> 492), per Ali.
-        diameter = 272
-        cy = 492
+        _xmas = panel_color == "christmas"
+        diameter = 300 if _xmas else 272
+        cy = 478 if _xmas else 492
         # Edit 48 — vivid neon halo (Ali: prettier + more saturated).
         # Edit 98: halo glow on a small region only — the old
         # full-canvas glow + blur + alpha_composite held ~4
@@ -6145,7 +6185,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                 draw.textlength(label, font=label_font,
                                 direction="rtl", language="fa"))
             pad_x, pad_y = 22, 14
-            box_x, box_y = (44, 40)
+            box_x, box_y = (69, 37) if _xmas else (44, 40)
             box_w = min(int(text_w) + 2 * pad_x, 408)
             box_h = 46 + 34 + 2 * pad_y
             # Vivid neon edge: soft outer line + bright core.
@@ -6174,18 +6214,20 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # 1 card, 2 side by side, 3-4 = 2x2.
         if currencies:
             cards = list(currencies)[:4]
-            col_x, col_w = (44, 408)
+            col_x, col_w = ((57, 413) if _xmas else (44, 408))
             if len(cards) == 1:
                 card_w, card_h, cols = 360, 142, 1
             elif len(cards) == 2:
                 card_w, card_h, cols = 198, 142, 2
             else:
-                card_w, card_h, cols = (198, 134, 2)
+                card_w, card_h, cols = ((194, 134, 2) if _xmas
+                                       else (198, 134, 2))
             gap = 12
             grid_rows = (len(cards) + cols - 1) // cols
             grid_h = grid_rows * card_h + (grid_rows - 1) * gap
             _specs_rows = min(len(specs), 6) if specs else 5
-            top_y = cy - (58 + 44 * _specs_rows + 14) // 2
+            top_y = (302 if _xmas else
+                     cy - (58 + 44 * _specs_rows + 14) // 2)
             grid_w = cols * card_w + (cols - 1) * gap
             start_x = col_x + (col_w - grid_w) // 2
             flag_emoji = {"usd": "🇺🇸", "eur": "🇪🇺"}
@@ -6308,11 +6350,11 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # purple neon rows.
         if specs:
             rows = list(specs)[:6]
-            box_w = 408
-            box_x = width - 44 - box_w
+            box_w = 388 if _xmas else 408
+            box_x = (1233 if _xmas else width - 44 - box_w)
             row_h = 44
             box_h = 58 + row_h * len(rows) + 14
-            box_y = cy - box_h // 2
+            box_y = 302 if _xmas else cy - box_h // 2
             draw.rounded_rectangle(
                 [box_x - 3, box_y - 3, box_x + box_w + 3,
                  box_y + box_h + 3],
@@ -6339,7 +6381,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
                     fill=(255, 255, 255), anchor="lm",
                     direction="rtl", language="fa")
         img.save(out_path, "JPEG",
-                 quality=90)
+                 quality=96 if _xmas else 90)
         img.close()
         return out_path
     except Exception as e:
@@ -13607,6 +13649,7 @@ class SelfBot:
                 if color not in PANEL_COLORS:
                     color = panel_color()
                 set_state("panel_color", color)
+                set_state("panel_color_christmas112", "1")
                 done("رنگ پنل: %s %s" % (
                     PANEL_COLOR_EMOJI[color], color),
                     {"panel_color": color})

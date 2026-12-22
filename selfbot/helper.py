@@ -2779,6 +2779,8 @@ def handle_callback(uid, token, cb, db_path=None):
                             "data=" + data + " unknown panel color")
                 return True
             M.set_state("panel_color", color, path=db_path)
+            M.set_state("panel_color_christmas112", "1",
+                        path=db_path)
             M.set_panel_state(uid, path=db_path,
                               page="panelopts", awaiting="")
             return finish_edit(show_page(
