@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=111", {
+      return fetch("api.php?v=112", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3752,7 +3752,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=111 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=112 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
@@ -6867,7 +6867,7 @@
       detailRow(box, "مقصد چک لست سین",
         acc.lastseen_dest === "helper" ? "هلپر بات" : "سیو مسیج");
       detailRow(box, "رنگ پنل", {
-        blue: "🔵 آبی", yellow: "🟡 زرد",
+        blue: "🔵 آبی", yellow: "🟡 زرد", christmas: "❄ کریسمس",
         purple: "🟣 بنفش", red: "🔴 قرمز", white: "⚪️ سفید"
       }[acc.panel_color || opts.panel_color || "purple"] || "🟣 بنفش");
       detailRow(box, "نقش", (acc.is_owner ? "مالک " : "") +
@@ -8586,7 +8586,7 @@
     sep.textContent = "----------------";
     host.appendChild(sep);
     var current = optState.panel_color || "purple";
-    [["blue", "🔵"], ["yellow", "🟡"],
+    [["blue", "🔵"], ["yellow", "🟡"], ["christmas", "❄"],
      ["purple", "🟣"], ["red", "🔴"], ["white", "⚪️"]]
      .forEach(function(it){
       var sel = current === it[0];
