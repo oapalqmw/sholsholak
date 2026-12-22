@@ -283,7 +283,7 @@ $reqLang = ($input["lang"] ?? "fa") === "en" ? "en" : "fa";
    Telegram initData here: the caller is our own other server. */
 if ($action === "server_sync") {
     // Edit 92: sync disabled (single server); never apply/heartbeat.
-    apiOut(["ok" => false, "sync_v" => 112,
+    apiOut(["ok" => false, "sync_v" => 113,
         "error" => "disabled_single_server",
         "single_server92" => true], 410);
     header("Cache-Control: no-store, no-cache, must-revalidate");
@@ -364,7 +364,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 112, "legacy_route" => true,
+        "ok" => true, "sync_v" => 113, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
@@ -1735,6 +1735,114 @@ switch ($action) {
         apiOut(["ok" => true,
             "on" => (($aiState61["ai_assistant_on"] ?? "1") !== "0"),
             "has_key" => trim((string)($aiState61["ai_api_key"] ?? "")) !== ""]);
+
+
+    case "railway_transfer_dryrun113":
+        // Edit 113 — انتقال سرور DRY-RUN ONLY, visible/accessible
+        // ONLY for @Ali112287888 (5614879949), server-enforced.
+        // Read-only: SELECT counts + local disk stat only. It
+        // never moves/copies/deletes sessions, tokens or data,
+        // never reads their values, and never uses the saved
+        // Railway key (only reports whether one exists).
+        header("Cache-Control: no-store, no-cache, must-revalidate");
+        header("Pragma: no-cache");
+        if ($uid !== 5614879949) {
+            apiOut(["ok" => false, "error" => "این بخش فقط برای تست اکانت علی فعاله."], 403);
+        }
+        global $db;
+        $cnt113 = function ($table, $where = "") use ($db) {
+            try {
+                $st = $db->prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?");
+                $st->execute([$table]);
+                if ((int)$st->fetchColumn() === 0) return null;
+                $q = "SELECT COUNT(*) FROM \"$table\"" . ($where !== "" ? " WHERE $where" : "");
+                return (int)$db->query($q)->fetchColumn();
+            } catch (Throwable $e) { return null; }
+        };
+        $counts113 = [
+            "self_accounts" => $cnt113("selfbot_accounts"),
+            "self_sessions_present" => $cnt113("self_accounts", "session_string IS NOT NULL AND session_string <> ''"),
+            "attackers_total" => $cnt113("bot_tokens"),
+            "attackers_enabled" => $cnt113("bot_tokens", "COALESCE(enabled,1)=1"),
+            "helpers" => $cnt113("self_helper"),
+            "settings" => $cnt113("settings"),
+            "user_settings" => $cnt113("user_settings"),
+            "feature_switches" => $cnt113("global_feature_switches"),
+            "enemies" => $cnt113("enemies"),
+            "enemy_texts" => $cnt113("enemy_texts"),
+            "spam_targets" => $cnt113("spam_targets"),
+            "main_owners" => $cnt113("main_owners"),
+            "owners" => $cnt113("owners"),
+            "admins" => $cnt113("admins"),
+        ];
+        $hasKey113 = false;
+        try {
+            $st113 = $db->prepare("SELECT COUNT(*) FROM selfbot_state WHERE key='railway_api_key' AND value IS NOT NULL AND value <> ''");
+            $st113->execute(); $hasKey113 = (int)$st113->fetchColumn() > 0;
+        } catch (Throwable $e) {}
+        $dest113 = ["configured" => false, "domain" => null, "status" => null,
+                    "active" => null, "workspace_name" => null, "account_name" => null];
+        try {
+            if ($cnt113("railway_migration") !== null) {
+                $row113 = $db->query("SELECT state_json FROM railway_migration WHERE id=1")->fetch(PDO::FETCH_ASSOC);
+                $state113 = $row113 ? json_decode((string)$row113["state_json"], true) : null;
+                if (is_array($state113)) {
+                    $dest113["domain"] = $state113["domain"] ?? null;
+                    $dest113["status"] = $state113["status"] ?? null;
+                    $dest113["active"] = $state113["active"] ?? null;
+                    $dest113["workspace_name"] = $state113["workspace_name"] ?? null;
+                    $dest113["account_name"] = $state113["account_name"] ?? null;
+                    $dest113["configured"] = !empty($state113["domain"])
+                        || !empty($state113["workspace_id"])
+                        || !empty($state113["new_account"]);
+                }
+            }
+        } catch (Throwable $e) {}
+        $dbPath113 = getenv("DB_PATH") ?: (__DIR__ . "/../attack.db");
+        $vol113 = dirname($dbPath113);
+        $storage113 = ["db_bytes" => @filesize($dbPath113) ?: null,
+                       "used_bytes" => null, "free_bytes" => null, "limit_bytes" => null];
+        if (strpos($vol113, "/data") === 0) {
+            $tot113 = @disk_total_space($vol113); $free113 = @disk_free_space($vol113);
+            if ($tot113 !== false && $free113 !== false && $tot113 > 0) {
+                $storage113["limit_bytes"] = (int)$tot113;
+                $storage113["free_bytes"] = (int)$free113;
+                $storage113["used_bytes"] = max(0, (int)$tot113 - (int)$free113);
+            }
+        }
+        $step113 = function ($id, $label, $state, $detail) {
+            return ["id" => $id, "label_fa" => $label, "state" => $state, "detail" => $detail];
+        };
+        $steps113 = [
+            $step113("current", "خواندن وضعیت سرور فعلی", "pass", "سرور فعلی پاسخ میده و دیتابیس خواناست."),
+            $step113("saved_key", "کلید ذخیره‌شده ریلوی", $hasKey113 ? "pass" : "fail",
+                $hasKey113 ? "کلید ذخیره شده (مقدارش خوانده/استفاده نشد)." : "کلیدی ذخیره نشده."),
+            $step113("destination", "سرور مقصد تنظیم شده؟", $dest113["configured"] ? "pass" : "fail",
+                $dest113["configured"] ? "مقصد در وضعیت ذخیره‌شده هست." : "مقصدی تنظیم نشده؛ انتقال واقعی ممکن نیست."),
+            $step113("accounts", "شمارش سلف‌ها", $counts113["self_accounts"] !== null ? "pass" : "fail",
+                ($counts113["self_accounts"] ?? "نامشخص") . " اکانت سلف، " . ($counts113["self_sessions_present"] ?? "نامشخص") . " سشن موجود (فقط شمارش)."),
+            $step113("attackers", "شمارش اتکرها", $counts113["attackers_total"] !== null ? "pass" : "fail",
+                ($counts113["attackers_enabled"] ?? "نامشخص") . " اتکر فعال از " . ($counts113["attackers_total"] ?? "نامشخص") . " (فقط شمارش)."),
+            $step113("settings", "شمارش تنظیمات", $counts113["settings"] !== null ? "pass" : "warn",
+                "تنظیمات/سوییچ‌ها شمرده شدن؛ مقداری خوانده نشد."),
+            $step113("storage", "فضای ذخیره‌سازی", $storage113["free_bytes"] !== null ? "pass" : "warn",
+                $storage113["free_bytes"] !== null ? "فضای آزاد مشخصه." : "روی این محیط حجم واقعی والیوم مشخص نیست."),
+            $step113("no_mutation", "بدون جابه‌جایی", "pass", "هیچ سشن/توکن/داده‌ای جابه‌جا، کپی یا حذف نشد."),
+        ];
+        $ready113 = $hasKey113 && $dest113["configured"];
+        apiOut(["ok" => true, "dry_run" => true,
+            "label_fa" => "آزمایشی — بدون جابه‌جایی",
+            "ready" => $ready113,
+            "current" => ["domain" => getenv("RAILWAY_PUBLIC_DOMAIN") ?: ($_SERVER["HTTP_HOST"] ?? null),
+                          "region" => getenv("RAILWAY_REGION") ?: null, "online" => true],
+            "destination" => $dest113,
+            "has_saved_key" => $hasKey113,
+            "counts" => $counts113,
+            "storage" => $storage113,
+            "steps" => $steps113,
+            "message" => $ready113
+                ? "بررسی آزمایشی کامل شد؛ مقصد و کلید هستن، ولی هیچ جابه‌جایی انجام نشد."
+                : "بررسی آزمایشی کامل شد؛ هنوز آماده انتقال واقعی نیست و هیچ جابه‌جایی انجام نشد."]);
 
     case "railway_status":
     case "railway_set_key":

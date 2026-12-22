@@ -2381,7 +2381,7 @@
         ? new AbortController() : null;
       var timer = ctl ? setTimeout(function(){ ctl.abort(); }, 20000)
         : null;
-      return fetch("api.php?v=112", {
+      return fetch("api.php?v=113", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body),
@@ -3472,11 +3472,94 @@
      until it lands the server answers «در حال آماده‌سازی» and
      this UI shows exactly that — never a fake success. The key
      is sent once, cleared from the input, and never echoed. */
+
+  /* Edit 113 — انتقال سرور DRY-RUN ONLY, only @Ali112287888.
+     Opens a new page with read-only checks; nothing moves. */
+  function isTransferTestUser113(){
+    var id = (meData && meData.id) || (tgUser && tgUser.id) || 0;
+    return String(id) === "5614879949";
+  }
+  function openTransferDryRun113(){
+    if (!isTransferTestUser113()) { toast("این بخش فقط برای تست اکانت علیه", true); return; }
+    $("secTitle").textContent = "🚚 انتقال سرور";
+    $("secSub").textContent = "آزمایشی — بدون جابه‌جایی؛ هیچ سشن، توکن یا داده‌ای منتقل یا حذف نمی‌شه.";
+    $("secCmdsGroup").style.display = "none";
+    var host = $("secManage"); host.innerHTML = "";
+    var box = manageBox("انتقال سرور — آزمایشی بدون جابه‌جایی");
+    box.id = "transferDryRunBox113";
+    var out = document.createElement("div");
+    out.className = "railway-status"; out.id = "transferDryRunOut113";
+    out.textContent = "در حال بررسی خواندنی…";
+    box.appendChild(out);
+    function vv(x){ return (x===null||x===undefined)?"نامشخص":x; }
+    function fmtB(n){ if (n===null||n===undefined) return "نامشخص"; var mb=n/1048576; return mb>=1024?(mb/1024).toFixed(2)+" گیگ":Math.round(mb)+" مگ"; }
+    function run(btn){
+      if (btn) btn.disabled = true;
+      out.textContent = "در حال بررسی خواندنی…";
+      api("railway_transfer_dryrun113", {}).then(function(res){
+        if (btn) btn.disabled = false;
+        if (!(res && res.ok)) { out.textContent = "❌ " + ((res && res.error) || "خطا"); return; }
+        var c = res.counts || {}, d = res.destination || {}, cur = res.current || {}, st = res.storage || {};
+        var lines = [];
+        lines.push("🧪 " + (res.label_fa || "آزمایشی — بدون جابه‌جایی"));
+        lines.push(res.ready ? "✅ پیش‌شرط‌های پایه هستن (ولی انتقال واقعی انجام نشد)" : "⚠️ هنوز آماده انتقال واقعی نیست");
+        lines.push("");
+        lines.push("🖥 سرور فعلی: آنلاین" + (cur.domain ? " — " + cur.domain : "") + (cur.region ? " — " + cur.region : ""));
+        lines.push("🆕 سرور مقصد: " + (d.configured ? "تنظیم شده" : "تنظیم نشده")
+          + (d.domain ? " — " + d.domain : "") + (d.status ? " — وضعیت: " + d.status : ""));
+        lines.push("🔑 کلید ذخیره‌شده: " + (res.has_saved_key ? "هست (استفاده نشد)" : "نیست"));
+        lines.push("");
+        lines.push("چیزی که در انتقال واقعی باید می‌رفت (فقط شمارش):");
+        lines.push("• سلف‌ها: " + vv(c.self_accounts) + " اکانت، " + vv(c.self_sessions_present) + " سشن موجود");
+        lines.push("• اتکرها: " + vv(c.attackers_enabled) + " فعال از " + vv(c.attackers_total));
+        lines.push("• هلپرها: " + vv(c.helpers));
+        lines.push("• تنظیمات: " + vv(c.settings) + "، تنظیمات کاربر: " + vv(c.user_settings) + "، سوییچ‌ها: " + vv(c.feature_switches));
+        lines.push("• دشمن‌ها: " + vv(c.enemies) + "، متن‌ها: " + vv(c.enemy_texts) + "، هدف‌های اسپم: " + vv(c.spam_targets));
+        lines.push("• مالک‌ها/مدیرها: " + vv(c.main_owners) + "/" + vv(c.owners) + "/" + vv(c.admins));
+        lines.push("");
+        lines.push("💾 دیتابیس: " + fmtB(st.db_bytes) + " — فضا: " + fmtB(st.used_bytes) + " از " + fmtB(st.limit_bytes) + "، آزاد: " + fmtB(st.free_bytes));
+        lines.push("");
+        lines.push("چک‌لیست آمادگی (شبیه‌سازی):");
+        (res.steps || []).forEach(function(x){
+          var icon = x.state === "pass" ? "✅" : x.state === "fail" ? "❌" : "⚠️";
+          lines.push(icon + " " + x.label_fa + " — " + x.detail);
+        });
+        lines.push("");
+        lines.push(res.message || "");
+        out.textContent = lines.join("\n");
+      }).catch(function(){ if (btn) btn.disabled = false; out.textContent = "❌ خطا در اتصال"; });
+    }
+    var again = submitBtn("🔁 بررسی دوباره (فقط خواندنی)", function(btn){ run(btn); });
+    again.id = "transferDryRunAgain113"; box.appendChild(again);
+    var back = submitBtn("↩️ برگشت به تنظیمات ریلوی", function(){
+      var sec = SECTIONS.filter(function(x){ return x.id === "railway"; })[0];
+      if (sec) openSection(sec);
+    });
+    back.id = "transferDryRunBack113"; box.appendChild(back);
+    host.appendChild(box);
+    $("view-home").style.display = "none";
+    $("view-section").style.display = "";
+    window.scrollTo(0, 0);
+    run(null);
+  }
   var lastRailwayRes70 = null; // Edit 70: instant repaint cache
   function buildRailwayBox(host){
     if (myRole !== "main_owner") return;
     var box = manageBox("تنظیمات ریلوی");
     box.id = "railwayBox";
+    // Edit 113: transfer dry-run entry, ONLY @Ali112287888.
+    if (isTransferTestUser113()) {
+      var trBox113 = manageBox("🚚 انتقال سرور");
+      trBox113.id = "transferEntryBox113";
+      var trNote113 = document.createElement("div");
+      trNote113.className = "railway-status";
+      trNote113.textContent = "آزمایشی — بدون جابه‌جایی؛ فقط بررسی می‌کنه سرور مقصد و داده‌ها آماده‌ان یا نه. هیچ سشن، توکن یا داده‌ای منتقل یا حذف نمی‌شه.";
+      trBox113.appendChild(trNote113);
+      var trBtn113 = submitBtn("باز کردن انتقال سرور (آزمایشی)", function(){ openTransferDryRun113(); });
+      trBtn113.id = "transferEntryBtn113";
+      trBox113.appendChild(trBtn113);
+      host.appendChild(trBox113);
+    }
     // Edit 70 — current-server banner: which server served this
     // page, which holds webhook/mini-app/attacker, region.
     var identityEl = document.createElement("div");
@@ -3752,7 +3835,7 @@
             + srvLabel77(ident70.peer_server)
             + " از آخرین کامیت گیت‌هاب دوباره دیپلوی بشه."
             + " ۱ تا ۲ دقیقه صبر کن، برگرد اینجا و «بررسی وضعیت»"
-            + " رو بزن؛ ضربان و sync_v=112 باید برگرده.";
+            + " رو بزن؛ ضربان و sync_v=113 باید برگرده.";
         }
       }
       peerWarnEl.textContent = peerWarn77 || "";
