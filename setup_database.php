@@ -43,10 +43,21 @@ try {
 
         added_by INTEGER,
 
-        created_at INTEGER
+        created_at INTEGER,
+
+        all_attackers INTEGER DEFAULT 0
 
     )
     ");
+
+    // Edit 112 — «دشمن همه» (.تنظیم دشمن همه): all_attackers=1 =
+    // every entered attacker replies to each message of this
+    // enemy. Migration for DBs created before the column existed
+    // (existing enemies stay normal, default 0).
+    try {
+        $db->exec("ALTER TABLE enemies ADD COLUMN all_attackers INTEGER DEFAULT 0");
+    } catch (Exception $e) {
+    }
 
 
 
@@ -825,10 +836,18 @@ CREATE TABLE IF NOT EXISTS pending_enemies(
 
     added_by INTEGER,
 
-    created_at INTEGER
+    created_at INTEGER,
+
+    all_attackers INTEGER DEFAULT 0
 
 )
 ");
+
+// Edit 112: pending «دشمن همه» keeps its mode until migration.
+try {
+    $db->exec("ALTER TABLE pending_enemies ADD COLUMN all_attackers INTEGER DEFAULT 0");
+} catch (Exception $e) {
+}
 
 $db->exec("
 CREATE TABLE IF NOT EXISTS pending_spam_targets(

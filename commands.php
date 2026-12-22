@@ -139,6 +139,170 @@ if (
   
 /*
 ====================
+SET / UNSET ENEMY-ALL (Edit 112)
+====================
+
+.تنظیم دشمن همه — every entered attacker (main bot + relay
+tokens) replies to EACH message of this enemy, each with its
+own rotating enemy_texts text (reply.php). Target exactly like
+.تنظیم دشمن: reply to their message, or @username / id after
+the command. On a non-enemy it creates the enemy + all-mode;
+on a normal enemy it just switches the mode on; an unknown
+@username is stored pending with the mode and keeps it when
+the pending row migrates (migratePendingUser).
+
+.حذف دشمن همه — removes ONLY the all-mode; the enemy stays a
+normal (one-sender rotation) enemy. Must run BEFORE the plain
+.تنظیم دشمن handler below, which would otherwise read «همه»
+as a username target.
+*/
+
+if (
+    $text == ".تنظیم دشمن همه" ||
+    str_starts_with($text, ".تنظیم دشمن همه ") ||
+    $text == ".حذف دشمن همه" ||
+    str_starts_with($text, ".حذف دشمن همه ")
+) {
+
+    $allOn112 = str_starts_with($text, ".تنظیم دشمن همه");
+    $allCmd112 = $allOn112 ? ".تنظیم دشمن همه" : ".حذف دشمن همه";
+    $targetUser = null;
+
+    if (isset($message["reply_to_message"])) {
+
+        $targetUser = $message["reply_to_message"]["from"];
+
+    } else {
+
+        $target = trim(substr($text, strlen($allCmd112)));
+
+        if ($target == "") {
+            adminMessage(
+                $chat_id,
+                "❌ روی پیام شخص ریپلای کن یا یوزرنیم/آیدی بده.\n\nمثال:\n{$allCmd112} @username\n{$allCmd112} 123456789"
+            );
+            return;
+        }
+
+        if (!str_starts_with($target, "@") && !is_numeric($target)) {
+            $target = "@".$target;
+        }
+
+        $resolved = resolveTargetUser($target);
+        if (!$resolved) {
+            adminMessage($chat_id, "❌ یوزرنیم یا آیدی رو بده.");
+            return;
+        }
+
+        if ($resolved["kind"] === "username") {
+            $pendName = $resolved["username"];
+            // A real enemy row may already carry this username even
+            // though Telegram/known_users could not resolve it now.
+            $byName112 = getEnemyByUsername($pendName);
+            if ($byName112) {
+                $targetUser = ["id" => $byName112["user_id"], "username" => $byName112["username"] ?? $pendName, "first_name" => $byName112["first_name"] ?? "Unknown"];
+            } else {
+                $pend112 = getPendingEnemy($pendName);
+                if ($allOn112) {
+                    if ($pend112 && !empty($pend112["all_attackers"])) {
+                        adminMessage($chat_id, "⚠️ @{$pendName} قبلاً به‌عنوان «دشمن همه» در انتظار ثبت شده.");
+                        return;
+                    }
+                    if ($pend112) {
+                        setPendingEnemyAllAttackers($pendName, 1);
+                    } else {
+                        addPendingUser("enemy", $pendName, $message["from"]["id"], 1);
+                    }
+                    adminMessageAndDeleteCommand(
+                        $chat_id,
+                        "⏳ @{$pendName} به‌عنوان «دشمن همه» در انتظار ثبت شد.\n\nربات هنوز آیدی عددیش رو نمی‌دونه — به محض اینکه کاربر با ربات کار کنه، دشمن می‌شه و همه‌ی اتکرها به هر پیامش جواب می‌دن.",
+                        $message_id
+                    );
+                    return;
+                }
+                if (!$pend112) {
+                    adminMessage($chat_id, "❌ این شخص در لیست دشمنان نیست.");
+                    return;
+                }
+                if (empty($pend112["all_attackers"])) {
+                    adminMessage($chat_id, "⚠️ حالت «همه» برای @{$pendName} فعال نیست — دشمن در انتظارِ معمولی موند.");
+                    return;
+                }
+                setPendingEnemyAllAttackers($pendName, 0);
+                adminMessageAndDeleteCommand(
+                    $chat_id,
+                    "✅ حالت «همه» برای @{$pendName} حذف شد — دشمن در انتظارِ معمولی موند.",
+                    $message_id
+                );
+                return;
+            }
+        } else {
+            $targetUser = ["id" => $resolved["id"], "username" => $resolved["username"], "first_name" => $resolved["first_name"]];
+        }
+    }
+
+    $user_id = $targetUser["id"];
+    $username = $targetUser["username"] ?? "";
+    $first_name = $targetUser["first_name"] ?? "Unknown";
+    $added_by = $message["from"]["id"];
+    $existing112 = enemyExists($user_id);
+    $displayUsername = !empty($username) ? "@".$username : "-";
+
+    if ($allOn112) {
+        if ($existing112 && !empty($existing112["all_attackers"])) {
+            adminMessage(
+                $chat_id,
+                "⚠️ حالت «همه» قبلاً برای این شخص فعاله.\n\n👤 {$first_name}\n🆔 {$user_id}"
+            );
+            return;
+        }
+        if ($existing112) {
+            setEnemyAllAttackers($user_id, 1);
+            $msg112 = "✅ حالت «دشمن همه» فعال شد.\n\n".
+                "👤 {$first_name}\n".
+                "🔗 {$displayUsername}\n".
+                "🆔 {$user_id}\n\n".
+                "از این به بعد همه‌ی اتکرها (اصلی + رله‌ها) به هر پیامش جواب می‌دن.";
+        } else {
+            addEnemy($user_id, $username, $first_name, $added_by, 1);
+            $msg112 = "✅ دشمن ثبت شد و حالت «همه» براش فعال شد.\n\n".
+                "👤 {$first_name}\n".
+                "🔗 {$displayUsername}\n".
+                "🆔 {$user_id}\n\n".
+                "همه‌ی اتکرها (اصلی + رله‌ها) به هر پیامش جواب می‌دن.";
+        }
+        adminMessageAndDeleteCommand($chat_id, $msg112, $message_id);
+        return;
+    }
+
+    // .حذف دشمن همه — all-mode off only, enemy stays normal.
+    if (!$existing112) {
+        adminMessage($chat_id, "❌ این شخص در لیست دشمنان نیست.");
+        return;
+    }
+    if (empty($existing112["all_attackers"])) {
+        adminMessage(
+            $chat_id,
+            "⚠️ حالت «همه» برای این شخص فعال نیست — دشمن معمولی موند.\n\n👤 {$first_name}\n🆔 {$user_id}"
+        );
+        return;
+    }
+    setEnemyAllAttackers($user_id, 0);
+    adminMessageAndDeleteCommand(
+        $chat_id,
+        "✅ حالت «همه» حذف شد — دشمن معمولی موند و جواب‌ها دوباره نوبتی (هر پیام یه اتکر) می‌شن.\n\n".
+        "👤 {$first_name}\n".
+        "🔗 {$displayUsername}\n".
+        "🆔 {$user_id}",
+        $message_id
+    );
+    return;
+}
+
+
+
+/*
+====================
 SET ENEMY
 ====================
 */
@@ -541,6 +705,8 @@ if(
 👤 Username : {$username}  
   
 ⚡ Status : {$status}  
+  
+👥 All Attackers : " . (!empty($enemy["all_attackers"]) ? "🟢 ON" : "🔴 OFF") . "  
   
 ⏱ Delay : {$enemy["delay"]} sec  
   

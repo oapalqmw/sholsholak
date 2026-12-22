@@ -637,44 +637,148 @@ function enemyExists($user_id)
     return $stmt->fetch(PDO::FETCH_ASSOC);  
 }  
   
-function addEnemy($user_id, $username, $first_name, $added_by)  
-{  
-    global $db;  
-  
-    $stmt = $db->prepare("  
-        INSERT INTO enemies  
-        (  
-            user_id,  
-            username,  
-            first_name,  
-            delay,  
-            last_reply,  
-            reply_count,  
-            enabled,  
-            added_by,  
-            created_at  
-        )  
-        VALUES  
-        (  
-            ?,  
-            ?,  
-            ?,  
-            1,  
-            0,  
-            0,  
-            1,  
-            ?,  
-            ?  
-        )  
-    ");  
-  
-    return $stmt->execute([  
-        $user_id,  
-        $username,  
-        $first_name,  
-        $added_by,  
-        time()  
-    ]);  
+// Edit 112 — «دشمن همه»: all_attackers=1 means EVERY entered
+// attacker (main bot + relay tokens) replies to each message of
+// this enemy, instead of the normal one-sender rotation. The
+// column is created by setup_database.php (CREATE + ALTER
+// migration); this lazy ensure covers a DB restored/created
+// before that migration ran, so the mode can never silently
+// fail to persist. pending_enemies carries the same flag so a
+// .تنظیم دشمن همه @username target keeps the mode until the
+// pending row migrates to a real enemy.
+function ensureEnemyAllAttackersColumn()
+{
+    global $db;
+    static $done = false;
+    if ($done || !isset($db)) {
+        return $done;
+    }
+    try {
+        foreach (["enemies", "pending_enemies"] as $table112) {
+            $cols112 = $db->query("PRAGMA table_info($table112)")->fetchAll(PDO::FETCH_COLUMN, 1);
+            if ($cols112 && !in_array("all_attackers", $cols112, true)) {
+                $db->exec("ALTER TABLE $table112 ADD COLUMN all_attackers INTEGER DEFAULT 0");
+            }
+        }
+        $done = true;
+    } catch (Exception $e) {
+    }
+    return $done;
+}
+
+function addEnemy($user_id, $username, $first_name, $added_by, $allAttackers = 0)
+{
+    global $db;
+    ensureEnemyAllAttackersColumn();
+
+    $stmt = $db->prepare("
+        INSERT INTO enemies
+        (
+            user_id,
+            username,
+            first_name,
+            delay,
+            last_reply,
+            reply_count,
+            enabled,
+            added_by,
+            created_at,
+            all_attackers
+        )
+        VALUES
+        (
+            ?,
+            ?,
+            ?,
+            1,
+            0,
+            0,
+            1,
+            ?,
+            ?,
+            ?
+        )
+    ");
+
+    return $stmt->execute([
+        $user_id,
+        $username,
+        $first_name,
+        $added_by,
+        time(),
+        $allAttackers ? 1 : 0
+    ]);
+}
+
+// Edit 112: switch the all-attackers mode on/off for an existing
+// enemy. Turning it off only drops the mode — the enemy row (and
+// the normal one-sender rotation) stays.
+function setEnemyAllAttackers($user_id, $on)
+{
+    global $db;
+    ensureEnemyAllAttackersColumn();
+    try {
+        $stmt = $db->prepare("UPDATE enemies SET all_attackers = ? WHERE user_id = ?");
+        $stmt->execute([$on ? 1 : 0, (int)$user_id]);
+        return $stmt->rowCount() > 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function getEnemyByUsername($username)
+{
+    global $db;
+    $username = ltrim(trim((string)$username), "@");
+    if ($username === "" || !isset($db)) {
+        return false;
+    }
+    try {
+        $stmt = $db->prepare("SELECT * FROM enemies WHERE LOWER(username) = LOWER(?) LIMIT 1");
+        $stmt->execute([$username]);
+        return $stmt->fetch(PDO::FETCH_ASSOC) ?: false;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// Edit 112: texts for one all-attackers round — one text per
+// sender, rotating through enemy_texts (id order) starting at
+// $offset (the enemy's reply_count, bumped once per round), so
+// no two attackers share a text in a round while enough distinct
+// texts exist, and the assignment shifts every round instead of
+// pinning the same text to the same attacker. Duplicate text
+// rows collapse to one; with fewer texts than senders the list
+// wraps (duplicates only then). Empty array = no texts saved.
+function pickEnemyTextsForAttackers($count, $offset)
+{
+    global $db;
+    $count = (int)$count;
+    if ($count <= 0 || !isset($db)) {
+        return [];
+    }
+    try {
+        $rows112 = $db->query("SELECT text FROM enemy_texts ORDER BY id ASC")->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Exception $e) {
+        return [];
+    }
+    $texts112 = [];
+    foreach ($rows112 ?: [] as $t112) {
+        $t112 = (string)$t112;
+        if (trim($t112) !== "" && !in_array($t112, $texts112, true)) {
+            $texts112[] = $t112;
+        }
+    }
+    if (!$texts112) {
+        return [];
+    }
+    $n112 = count($texts112);
+    $start112 = ((int)$offset % $n112 + $n112) % $n112;
+    $out112 = [];
+    for ($i112 = 0; $i112 < $count; $i112++) {
+        $out112[] = $texts112[($start112 + $i112) % $n112];
+    }
+    return $out112;
 }  
   
 function getTelegramUser($target)  
@@ -1030,7 +1134,7 @@ function pendingTableFor($kind)
     ][$kind] ?? null;
 }
 
-function addPendingUser($kind, $username, $addedBy)
+function addPendingUser($kind, $username, $addedBy, $allAttackers = 0)
 {
     global $db;
     $table = pendingTableFor($kind);
@@ -1042,8 +1146,48 @@ function addPendingUser($kind, $username, $addedBy)
         return false;
     }
     try {
-        $stmt = $db->prepare("INSERT OR IGNORE INTO $table (username, added_by, created_at) VALUES (?, ?, ?)");
-        $stmt->execute([$username, (int)$addedBy, time()]);
+        // Edit 112: only pending_enemies has the all_attackers flag.
+        if ($kind === "enemy") {
+            ensureEnemyAllAttackersColumn();
+            $stmt = $db->prepare("INSERT OR IGNORE INTO $table (username, added_by, created_at, all_attackers) VALUES (?, ?, ?, ?)");
+            $stmt->execute([$username, (int)$addedBy, time(), $allAttackers ? 1 : 0]);
+        } else {
+            $stmt = $db->prepare("INSERT OR IGNORE INTO $table (username, added_by, created_at) VALUES (?, ?, ?)");
+            $stmt->execute([$username, (int)$addedBy, time()]);
+        }
+        return $stmt->rowCount() > 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// Edit 112: pending enemy row (or false) + its all-attackers flag.
+function getPendingEnemy($username)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    ensureEnemyAllAttackersColumn();
+    try {
+        $stmt = $db->prepare("SELECT username, added_by, created_at, COALESCE(all_attackers, 0) AS all_attackers FROM pending_enemies WHERE LOWER(username) = LOWER(?) LIMIT 1");
+        $stmt->execute([ltrim(trim((string)$username), "@")]);
+        return $stmt->fetch(PDO::FETCH_ASSOC) ?: false;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function setPendingEnemyAllAttackers($username, $on)
+{
+    global $db;
+    if (!isset($db)) {
+        return false;
+    }
+    ensureEnemyAllAttackersColumn();
+    try {
+        $stmt = $db->prepare("UPDATE pending_enemies SET all_attackers = ? WHERE LOWER(username) = LOWER(?)");
+        $stmt->execute([$on ? 1 : 0, ltrim(trim((string)$username), "@")]);
         return $stmt->rowCount() > 0;
     } catch (Exception $e) {
         return false;
@@ -1132,11 +1276,18 @@ function migratePendingUser($from)
             continue;
         }
         $addedBy = 0;
+        // Edit 112: a pending «دشمن همه» keeps its all-attackers
+        // mode when it becomes a real enemy.
+        $pendingAll112 = 0;
         try {
             $table = pendingTableFor($kind);
             $stmt = $db->prepare("SELECT added_by FROM $table WHERE LOWER(username) = LOWER(?) LIMIT 1");
             $stmt->execute([$username]);
             $addedBy = (int)($stmt->fetchColumn() ?: 0);
+            if ($kind === "enemy") {
+                $pend112 = getPendingEnemy($username);
+                $pendingAll112 = $pend112 ? (int)($pend112["all_attackers"] ?? 0) : 0;
+            }
         } catch (Exception $e) {
         }
         if (!$existsFn($uid)) {
@@ -1147,8 +1298,12 @@ function migratePendingUser($from)
             } elseif ($kind === "main_owner") {
                 addMainOwner($uid, $username, $firstName, $addedBy);
             } else {
-                addEnemy($uid, $username, $firstName, $addedBy);
+                addEnemy($uid, $username, $firstName, $addedBy, $pendingAll112);
             }
+        } elseif ($kind === "enemy" && $pendingAll112) {
+            // Already a normal enemy: the pending all-mode upgrades
+            // it (a normal pending row never downgrades all-mode).
+            setEnemyAllAttackers($uid, 1);
         }
         removePendingUser($kind, $username);
         $migrated[] = $kind;
@@ -2178,8 +2333,14 @@ function showCommandsMenu($chat_id, $message_id)
 <code>.setenemy</code>
 <code>.تنظیم دشمن</code>
 
+<code>.تنظیم دشمن همه</code>
+همه‌ی اتکرها (اصلی + رله‌ها) به هر پیامش جواب می‌دن — روی پیامش ریپلای کن یا @یوزرنیم/آیدی بده
+
 <code>.unenemy</code>
 <code>.حذف دشمن</code>
+
+<code>.حذف دشمن همه</code>
+فقط حالت «همه» حذف می‌شه؛ دشمن معمولی می‌مونه و جواب‌ها دوباره نوبتی می‌شن
 
 <code>.enemy list</code>
 <code>.لیست دشمنان</code>
@@ -3448,6 +3609,7 @@ function commandPermissionKey($text)
         ".فور" => "for",
         ".replay" => "repeat", ".تکرار دشمن" => "repeat",
         ".تکرار" => "repeat", ".repeat" => "repeat",
+        ".تنظیم دشمن همه" => "enemy", ".حذف دشمن همه" => "enemy",
         ".setenemy" => "enemy", ".تنظیم دشمن" => "enemy",
         ".unenemy" => "enemy", ".حذف دشمن" => "enemy",
         ".enemy system" => "enemy_system", ".enemy delay" => "enemy_system",
@@ -4413,7 +4575,7 @@ function selfOptionKeys()
 function panelColorValue($v)
 {
     $v = strtolower(trim((string)$v));
-    return in_array($v, ["blue", "yellow", "purple", "red", "white"], true)
+    return in_array($v, ["blue", "yellow", "christmas", "purple", "red", "white"], true)
         ? $v : "purple";
 }
 function selfStateMap()
@@ -7706,7 +7868,7 @@ function selfBackupTableDDL()
         "admin_states" => "CREATE TABLE IF NOT EXISTS admin_states(admin_id INTEGER, state TEXT, prompt_chat_id INTEGER DEFAULT 0, prompt_message_id INTEGER DEFAULT 0, PRIMARY KEY(admin_id))",
         "admins" => "CREATE TABLE IF NOT EXISTS admins(user_id INTEGER UNIQUE, username TEXT, first_name TEXT, added_by INTEGER, created_at INTEGER)",
         "bot_tokens" => "CREATE TABLE IF NOT EXISTS bot_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, bot_id INTEGER, bot_username TEXT, added_by INTEGER, created_at INTEGER, enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, bot_first_name TEXT DEFAULT '')",
-        "enemies" => "CREATE TABLE IF NOT EXISTS enemies(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, first_name TEXT, delay INTEGER DEFAULT 1, last_reply INTEGER DEFAULT 0, reply_count INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, added_by INTEGER, created_at INTEGER)",
+        "enemies" => "CREATE TABLE IF NOT EXISTS enemies(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, first_name TEXT, delay INTEGER DEFAULT 1, last_reply INTEGER DEFAULT 0, reply_count INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, added_by INTEGER, created_at INTEGER, all_attackers INTEGER DEFAULT 0)",
         "enemy_texts" => "CREATE TABLE IF NOT EXISTS enemy_texts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)",
         "gdrive_tokens" => "CREATE TABLE IF NOT EXISTS gdrive_tokens(user_id INTEGER PRIMARY KEY, refresh_token TEXT DEFAULT '', email TEXT DEFAULT '', folder_id TEXT DEFAULT '', updated_at INTEGER DEFAULT 0)",
         "group_attackers" => "CREATE TABLE IF NOT EXISTS group_attackers(chat_id INTEGER, bot_id INTEGER, active INTEGER DEFAULT 1, joined INTEGER DEFAULT 1, checked_at INTEGER DEFAULT 0, PRIMARY KEY(chat_id, bot_id))",
@@ -7720,7 +7882,7 @@ function selfBackupTableDDL()
         "pending_main_owners" => "CREATE TABLE IF NOT EXISTS pending_main_owners(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
         "panel_sessions" => "CREATE TABLE IF NOT EXISTS panel_sessions(chat_id INTEGER, message_id INTEGER, created_at INTEGER, PRIMARY KEY(chat_id,message_id))",
         "pending_admins" => "CREATE TABLE IF NOT EXISTS pending_admins(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
-        "pending_enemies" => "CREATE TABLE IF NOT EXISTS pending_enemies(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
+        "pending_enemies" => "CREATE TABLE IF NOT EXISTS pending_enemies(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER, all_attackers INTEGER DEFAULT 0)",
         "pending_imports" => "CREATE TABLE IF NOT EXISTS pending_imports(user_id INTEGER PRIMARY KEY, created_at INTEGER, kind TEXT DEFAULT 'text')",
         "pending_owners" => "CREATE TABLE IF NOT EXISTS pending_owners(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",
         "pending_spam_targets" => "CREATE TABLE IF NOT EXISTS pending_spam_targets(username TEXT PRIMARY KEY, added_by INTEGER, created_at INTEGER)",

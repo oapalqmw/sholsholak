@@ -251,6 +251,81 @@ if (($enemy["enabled"] ?? 1) == 0) {
 
 /*
 ====================
+ENEMY-ALL MODE (Edit 112)
+====================
+
+.تنظیم دشمن همه: EVERY entered attacker replies to this one
+enemy message — the main bot plus every relay token (tokens
+are capped at 10 on entry, so at most 11 senders; the slice
+below is the hard guard for a legacy DB with more rows). The
+sender pool is the same getActiveSenders() pool as normal
+mode, so an attacker muted in this group stays silent here
+too. Each sender gets its own enemy_texts text, rotating by
+reply_count (pickEnemyTextsForAttackers): no duplicates in a
+round while enough distinct texts exist.
+
+Unlike normal mode (no delay gate, below), all-mode DOES
+respect the per-enemy delay as a cooldown between rounds —
+one enemy message already fans out to every attacker, so
+rapid-fire messages inside the delay window get no second
+fan-out. enemy_system / enabled gates above apply unchanged.
+A failed sender is not retried through another attacker:
+every other attacker is already sending its own reply, and a
+retry would double-send from that bot.
+*/
+
+if (!empty($enemy["all_attackers"])) {
+
+    $delay112 = max(0, (int)($enemy["delay"] ?? 0));
+    $lastReply112 = (int)($enemy["last_reply"] ?? 0);
+    if ($delay112 > 0 && $lastReply112 > 0 && (time() - $lastReply112) < $delay112) {
+        return;
+    }
+
+    $senders112 = array_slice(getActiveSenders($chat_id), 0, 11);
+    if (!$senders112) {
+        return;
+    }
+
+    $texts112 = pickEnemyTextsForAttackers(
+        count($senders112),
+        (int)($enemy["reply_count"] ?? 0)
+    );
+    if (!$texts112) {
+        return;
+    }
+
+    foreach ($senders112 as $i112 => $sender112) {
+        $replyData112 = [
+            "chat_id" => $chat_id,
+            "text" => $texts112[$i112],
+            "parse_mode" => "HTML",
+            "disable_web_page_preview" => true,
+            "reply_to_message_id" => $message_id
+        ];
+        if ($sender112 === null) {
+            bot("sendMessage", $replyData112);
+        } else {
+            botWithToken($sender112["token"], "sendMessage", $replyData112);
+        }
+    }
+
+    // One round = one reply_count bump (it is also the text
+    // rotation offset for the next round), even if some
+    // senders failed — same attempt-counting as normal mode.
+    $stmt = $db->prepare("
+        UPDATE enemies
+        SET last_reply = ?, reply_count = reply_count + 1
+        WHERE user_id = ?
+    ");
+    $stmt->execute([time(), $user_id]);
+
+    return;
+}
+
+
+/*
+====================
 NO DELAY GATE ANY MORE
 ====================
 
@@ -258,7 +333,9 @@ The old per-enemy delay skipped rapid messages (of 3 fast messages
 only the 1st got a reply). Replies now rotate across the bots instead
 (see SEND REPLY below), so every enemy message gets an answer and the
 load is spread over the main bot + relay bots, exactly like .spam.
-The delay setting is kept in the database but no longer drops replies.
+The delay setting is kept in the database but no longer drops
+replies in normal mode (all-mode above still uses it as a
+cooldown between fan-out rounds).
 */
 
 
