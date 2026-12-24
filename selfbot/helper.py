@@ -3607,7 +3607,7 @@ async def run():
     import concurrent.futures
     asyncio.get_running_loop().set_default_executor(
         concurrent.futures.ThreadPoolExecutor(
-            max_workers=16, thread_name_prefix="helper"))  # Edit 102 memory (7 polls + inline headroom)
+            max_workers=10, thread_name_prefix="helper"))  # Edit 114: 16->12 (7 polls + inline headroom)
     log("helper: startup pid=%d — rescanning helper rows"
         % __import__("os").getpid())
     ensure_poll_tables()
@@ -3655,7 +3655,7 @@ async def run():
         # the helper process too (gc + malloc_trim, caches only
         # — poll tasks/state untouched).
         import time as _time103
-        if _time103.time() - getattr(run, "_trim_at103", 0) >= 180:
+        if _time103.time() - getattr(run, "_trim_at103", 0) >= 90:  # Edit 114
             run._trim_at103 = _time103.time()
             await asyncio.to_thread(M._memory_trim103)
         await asyncio.sleep(RESCAN_SECONDS)

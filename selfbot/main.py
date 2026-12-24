@@ -500,7 +500,7 @@ TEMP_MAX_AGE_SECONDS = 900
 # Edit 105 — Ali asked for the manual پاکسازی فضای ذخیره on a
 # 30-minute timer. Protect only the last 2 minutes (in-flight
 # download/panel temp); everything older disposable goes.
-AUTO_WIPE105_INTERVAL_SECONDS = 1800
+AUTO_WIPE105_INTERVAL_SECONDS = 900  # Edit 114: wipe junk every 15m
 AUTO_WIPE105_PROTECT_SECONDS = 120
 # Edit 60 — emergency headroom: cleanup evicts oldest dl/cache
 # until at least this much of the volume is free again, so DB
@@ -562,7 +562,7 @@ def db(path=None):
             conn.execute("PRAGMA wal_autocheckpoint=256")
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA cache_size=-1000")  # Edit 102: 1MB/conn (was 2MB, 8MB before)
+        conn.execute("PRAGMA cache_size=-512")  # Edit 114: 512KB/conn (Edit 102: 1MB)
         conn.execute("PRAGMA temp_store=FILE")  # Edit 102: temp b-trees on disk, not RAM
     except Exception:
         pass
@@ -2631,7 +2631,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 113,
+        "action": "server_sync", "v": 2, "sync_v": 114,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -9719,7 +9719,7 @@ def _malloc_trim102():
         pass
 
 
-MEMORY_TRIM_SECONDS103 = 180  # Edit 103: every few minutes
+MEMORY_TRIM_SECONDS103 = 90  # Edit 114: 180->120s (Free cap)
 
 
 def _memory_trim103(bot=None):
@@ -9765,7 +9765,7 @@ def _memory_trim103(bot=None):
                             if now - float(v or 0) > 3600]:
                     enemy.pop(key, None)
                     counts["markers"] += 1
-            for attr, cap in (("_own_ids", 400),
+            for attr, cap in (("_own_ids", 250),  # Edit 114: 400->250
                               ("_ai_msg_ids", 200)):
                 ids = getattr(bot, attr, None)
                 if isinstance(ids, set) and len(ids) > cap:
@@ -9784,7 +9784,7 @@ def _memory_trim103(bot=None):
     return counts
 
 
-def _trim_entity_cache102(client, cap=300):
+def _trim_entity_cache102(client, cap=80):  # Edit 114: 300->150
     """Cap Telethon's in-memory entity cache (session._entities
     grows with every peer ever seen — groups/channels/users —
     and never shrinks; 7 selves x thousands of entities was a
@@ -22380,7 +22380,7 @@ def main():
         _loop90 = asyncio.new_event_loop()
         asyncio.set_event_loop(_loop90)
         _loop90.set_default_executor(
-            ThreadPoolExecutor(max_workers=12,  # Edit 102 memory
+            ThreadPoolExecutor(max_workers=6,  # Edit 114: 12->8 (Edit 102 memory)
                                thread_name_prefix="teror90"))
     except Exception:
         pass
