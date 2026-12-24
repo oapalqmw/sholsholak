@@ -44,7 +44,10 @@ echo "starting helper (Edit 94, unbuffered)..."
 # (983MB/1GB): 2 workers (sync is gone since Edit 92, so
 # webhook+api is the whole load) and opcache shared memory
 # capped at 32MB (default 128MB sat in RAM forever).
-export PHP_CLI_SERVER_WORKERS=2
-# Edit 114 RAM preview (Free 512MB cap): opcache 32->12MB,
-# interned 4->2, files 2000->800, memory_limit 96->64M.
-exec php -d memory_limit=64M -d opcache.enable_cli=1 -d opcache.memory_consumption=12 -d opcache.interned_strings_buffer=2 -d opcache.max_accelerated_files=800 -d opcache.jit=0 -d realpath_cache_size=256k -d realpath_cache_ttl=120 -S 0.0.0.0:${PORT:-8080} router.php
+export PHP_CLI_SERVER_WORKERS=1
+# Edit 115 deeper RAM (Free 512MB, Edit114 peak 511MB):
+# PHP workers 2->1 (one less PHP process; webhook/miniapp/dl
+# queue behind each other — dl streams in 64KB chunks with
+# Connection: close in router.php to bound the block), opcache
+# 12->8MB, interned 2->1, files 800->500, realpath 256->128k.
+exec php -d memory_limit=64M -d opcache.enable_cli=1 -d opcache.memory_consumption=8 -d opcache.interned_strings_buffer=1 -d opcache.max_accelerated_files=500 -d opcache.jit=0 -d realpath_cache_size=128k -d realpath_cache_ttl=120 -S 0.0.0.0:${PORT:-8080} router.php

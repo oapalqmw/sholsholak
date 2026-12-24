@@ -103,6 +103,7 @@ $path = ($dlReal !== false && $name !== "" && $name !== "." && $name !== "..")
     : false;
 
 header("Accept-Ranges: bytes");
+header("Connection: close"); // Edit 115: single PHP worker
 if ($path === false || strpos($path, $dlReal . DIRECTORY_SEPARATOR) !== 0 || !is_file($path)) {
     http_response_code(404);
     header("Content-Type: text/plain; charset=utf-8");
@@ -128,7 +129,7 @@ if ($range === "") {
     ignore_user_abort(true);
     $fh = fopen($path, "rb");
     while (!feof($fh)) {
-        echo fread($fh, 256 * 1024);
+        echo fread($fh, 64 * 1024);
         flush();
     }
     fclose($fh);
@@ -181,7 +182,7 @@ $fh = fopen($path, "rb");
 fseek($fh, $start);
 $left = $end - $start + 1;
 while ($left > 0 && !feof($fh)) {
-    $chunk = fread($fh, min(256 * 1024, $left));
+    $chunk = fread($fh, min(64 * 1024, $left));
     if ($chunk === false || $chunk === "") {
         break;
     }
