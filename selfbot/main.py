@@ -562,7 +562,7 @@ def db(path=None):
             conn.execute("PRAGMA wal_autocheckpoint=256")
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA cache_size=-512")  # Edit 114: 512KB/conn (Edit 102: 1MB)
+        conn.execute("PRAGMA cache_size=-256")  # Edit 115: 256KB/conn
         conn.execute("PRAGMA temp_store=FILE")  # Edit 102: temp b-trees on disk, not RAM
     except Exception:
         pass
@@ -2631,7 +2631,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 114,
+        "action": "server_sync", "v": 2, "sync_v": 115,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5209,13 +5209,26 @@ def load_panel_bg(color, ts=None):
     if _raw.size != (1672, 941):
         # Draft-decode oversized masters at half size so compose
         # memory stays bounded (Edit 98), canvas stays 1672x941.
+        # Edit 115 verified: Christmas assets are exactly
+        # 1672x941 RGB, so draft is a no-op for them; the win is
+        # avoiding convert("RGB")'s second full-canvas copy
+        # (~4.7MB transient per compose) when already RGB.
         _raw.draft("RGB", (1672, 941))
-    img = _raw.convert("RGB")
-    if img.size != (1672, 941):
-        img = img.resize((1672, 941), Image.LANCZOS)
+    if _raw.mode == "RGB" and _raw.size == (1672, 941):
+        _raw.load()
+        img = _raw
+    else:
+        img = _raw.convert("RGB")
+        _raw.close()
+        if img.size != (1672, 941):
+            _resized115 = img.resize((1672, 941), Image.LANCZOS)
+            img.close()
+            img = _resized115
     if color != "purple" and os.path.abspath(path) == \
             os.path.abspath(PANEL_BG_PATH):
-        img = recolor_panel_bg(img, color)
+        _recolored115 = recolor_panel_bg(img, color)
+        img.close()
+        img = _recolored115
     return img
 
 # Vazirmatn (the mini app's font), arabic+latin subsets merged into
@@ -9743,7 +9756,7 @@ def _memory_trim103(bot=None):
             if isinstance(cache, dict):
                 for key in [k for k, v in cache.items()
                             if now - float((v or (0, 0))[1] or 0)
-                            > 180]:
+                            > 60]:  # Edit 115: panel cache stale 180->60s
                     cache.pop(key, None)
                     counts["panel_cache"] += 1
             for attr in ("_action_tasks", "_bg_tasks"):
@@ -9765,8 +9778,8 @@ def _memory_trim103(bot=None):
                             if now - float(v or 0) > 3600]:
                     enemy.pop(key, None)
                     counts["markers"] += 1
-            for attr, cap in (("_own_ids", 250),  # Edit 114: 400->250
-                              ("_ai_msg_ids", 200)):
+            for attr, cap in (("_own_ids", 150),  # Edit 115: 250->150
+                              ("_ai_msg_ids", 100)):  # Edit 115: 200->100
                 ids = getattr(bot, attr, None)
                 if isinstance(ids, set) and len(ids) > cap:
                     setattr(bot, attr,
@@ -9780,11 +9793,25 @@ def _memory_trim103(bot=None):
                     counts["markers"] += 1
     except Exception:
         pass
+    try:
+        # Edit 115: emoji atlas map/rows are disposable (compose
+        # already drops them; warmup reloads) — never sit in RSS.
+        _rows115 = _emoji_atlas_cache.get("rows") or {}
+        for _img115 in list(_rows115.values()):
+            try:
+                _img115.close()
+            except Exception:
+                pass
+        if _rows115 or "data" in _emoji_atlas_cache:
+            counts["panel_cache"] += 1
+        _emoji_atlas_cache.clear()
+    except Exception:
+        pass
     _malloc_trim102()
     return counts
 
 
-def _trim_entity_cache102(client, cap=80):  # Edit 114: 300->150
+def _trim_entity_cache102(client, cap=40):  # Edit 115: 80->40
     """Cap Telethon's in-memory entity cache (session._entities
     grows with every peer ever seen — groups/channels/users —
     and never shrinks; 7 selves x thousands of entities was a
@@ -10174,6 +10201,14 @@ class SelfBot:
         if not self.me:
             log("stored session not authorized right now; "
                 "keeping it and retrying later")
+            # Edit 115: not-authorized is not transient — the 60s
+            # retry loop (reset on every Killed/restart) kept a
+            # dead session hammering connect. First retry 30min,
+            # doubling to 1h cap in _auth_failed. Session kept,
+            # manual re-login in mini app unaffected.
+            self._auth_backoff = max(
+                float(getattr(self, "_auth_backoff", 0) or 0),
+                1800.0)
             return await self._auth_failed()
         self._auth_backoff = 60.0
         self._auth_retry_after = 0.0
@@ -10265,6 +10300,12 @@ class SelfBot:
             raise
 
     async def _panel_warmup(self):
+        # Edit 115: stagger subscriber warmups after deploy so 7
+        # accounts do not decode atlas/profile/compose at once
+        # (startup peak). Owner warms immediately; panel summon
+        # itself is unchanged and still composes on demand.
+        if not self.is_owner:
+            await asyncio.sleep(10 + (self.owner_id % 6) * 10)
         try:
             await asyncio.wait_for(
                 asyncio.to_thread(_emoji_atlas), timeout=20)
@@ -10294,7 +10335,7 @@ class SelfBot:
         self._auth_retry_after = time.time() + self._auth_backoff
         log("next session connect attempt in %ds"
             % int(self._auth_backoff))
-        self._auth_backoff = min(600.0, self._auth_backoff * 2)
+        self._auth_backoff = min(3600.0, self._auth_backoff * 2)  # Edit 115 cap 1h
         return False
 
     def register_watcher(self):
@@ -21893,9 +21934,16 @@ class SelfBot:
                 del self._child_procs[uid]
                 self._child_started_at.pop(uid, None)
                 _remove_pidfile(uid, force=True)
+        _spawned115 = 0
         for uid in active:
             if uid == OWNER_ID or uid in self._child_procs:
                 continue
+            # Edit 115: at most 2 new child processes per 30s
+            # supervisor pass — all 6 spawning at once was the
+            # deploy-time RAM peak (Telethon+PIL import x6).
+            # Remaining accounts start on the next passes.
+            if _spawned115 >= 2:
+                break
             try:
                 ensure_selfbot_schema(user_db_path(uid))
                 proc = subprocess.Popen(
@@ -21903,6 +21951,7 @@ class SelfBot:
                     env=self._supervisor_env(uid),
                 )
                 self._child_procs[uid] = proc
+                _spawned115 += 1
                 self._child_started_at[uid] = time.time()
                 log("supervisor: started the process for", uid)
             except Exception as e:
@@ -22372,6 +22421,11 @@ class SelfBot:
 
 
 def main():
+    try:
+        import gc as _gc115
+        _gc115.set_threshold(300, 5, 5)  # Edit 115: collect sooner
+    except Exception:
+        pass
     # Edit 90: asyncio.to_thread default executor is
     # min(32, cpu+4) ~= 6 on this box; panel/helper/DB/BotAPI
     # threads starved each other. 32 threads, set once.
@@ -22380,7 +22434,7 @@ def main():
         _loop90 = asyncio.new_event_loop()
         asyncio.set_event_loop(_loop90)
         _loop90.set_default_executor(
-            ThreadPoolExecutor(max_workers=6,  # Edit 114: 12->8 (Edit 102 memory)
+            ThreadPoolExecutor(max_workers=4,  # Edit 115: 6->4 per account
                                thread_name_prefix="teror90"))
     except Exception:
         pass

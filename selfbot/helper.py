@@ -3605,9 +3605,14 @@ async def run():
     # answers / take_over starved: «پنل برای قدیمیا باز نمیشه».
     # A dedicated large pool makes helper count irrelevant.
     import concurrent.futures
+    try:
+        import gc as _gc115
+        _gc115.set_threshold(300, 5, 5)  # Edit 115
+    except Exception:
+        pass
     asyncio.get_running_loop().set_default_executor(
         concurrent.futures.ThreadPoolExecutor(
-            max_workers=10, thread_name_prefix="helper"))  # Edit 114: 16->12 (7 polls + inline headroom)
+            max_workers=8, thread_name_prefix="helper"))  # Edit 115: 10->8 (7 polls + 1 inline)
     log("helper: startup pid=%d — rescanning helper rows"
         % __import__("os").getpid())
     ensure_poll_tables()
