@@ -1,6 +1,6 @@
 #!/bin/sh
 # Edit 62: return freed heap to the OS (OOM 137 loop) and cap PHP.
-export MALLOC_TRIM_THRESHOLD_=32768
+export MALLOC_TRIM_THRESHOLD_=16384
 export MALLOC_MMAP_THRESHOLD_=65536
 export MALLOC_ARENA_MAX=1
 export PYTHONMALLOC=malloc
@@ -45,4 +45,6 @@ echo "starting helper (Edit 94, unbuffered)..."
 # webhook+api is the whole load) and opcache shared memory
 # capped at 32MB (default 128MB sat in RAM forever).
 export PHP_CLI_SERVER_WORKERS=2
-exec php -d memory_limit=96M -d opcache.enable_cli=1 -d opcache.memory_consumption=32 -d opcache.interned_strings_buffer=4 -d opcache.max_accelerated_files=2000 -d opcache.jit=0 -S 0.0.0.0:${PORT:-8080} router.php
+# Edit 114 RAM preview (Free 512MB cap): opcache 32->12MB,
+# interned 4->2, files 2000->800, memory_limit 96->64M.
+exec php -d memory_limit=64M -d opcache.enable_cli=1 -d opcache.memory_consumption=12 -d opcache.interned_strings_buffer=2 -d opcache.max_accelerated_files=800 -d opcache.jit=0 -d realpath_cache_size=256k -d realpath_cache_ttl=120 -S 0.0.0.0:${PORT:-8080} router.php
