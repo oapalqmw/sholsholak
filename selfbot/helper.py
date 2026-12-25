@@ -1841,10 +1841,15 @@ def handle_inline_query(uid, token, query, db_path=None):
     # CHECK the result, and on rejection clear the file_id
     # (mirrored to both dbs) and answer the text article.
     if file_id:
+        _media116 = ((_summon104 or {}).get("media")
+                     if _summon104 is not None
+                     else state.get("panel_media_kind"))
         result = {
-            "type": "photo",
+            "type": ("mpeg4_gif" if _media116 == "animation"
+                     else "photo"),
             "id": "panel",
-            "photo_file_id": file_id,
+            ("mpeg4_file_id" if _media116 == "animation"
+             else "photo_file_id"): file_id,
             "title": "پنل سلف اتکر",
             "description": "دستورات سلف اتکر — روی پنل بزن تا بیاد",
             "caption": MENU_TEXT,
@@ -1940,6 +1945,38 @@ def handle_message(uid, token, message, db_path=None):
                 return True
             return False
         photos = message.get("photo")
+        # Edit 116: animated night panel handoff arrives as
+        # Bot API animation (or document) with panel-photo tag.
+        _anim116 = message.get("animation") or \
+            message.get("document")
+        if from_id == int(uid) and \
+                caption.startswith("panel-photo:") and \
+                isinstance(_anim116, dict) and \
+                _anim116.get("file_id"):
+            _parts = caption.split(":")
+            try:
+                _ts = float(_parts[1]) if len(_parts) > 1 else 0
+                if _ts > 1e11:
+                    _ts /= 1000.0
+                _minute = int(_parts[2]) if len(_parts) > 2 \
+                    else int(_ts // 60)
+                if len(_parts) > 3 and \
+                        int(_parts[3]) != int(uid):
+                    return False
+            except (TypeError, ValueError):
+                _ts, _minute = time.time(), int(time.time() // 60)
+            _fid = str(_anim116["file_id"])
+            _meta = M.set_panel_photo_meta104(
+                uid, _fid, _minute, ts=_ts, path=db_path,
+                media="animation")
+            if str(_meta.get("file_id") or "") != _fid:
+                return False
+            M.set_panel_state(uid, path=db_path,
+                              panel_photo_file_id=_fid,
+                              panel_photo_pending=0)
+            log("helper %d: panel animation file_id stored"
+                % int(uid))
+            return True
         if from_id != int(uid) or not isinstance(photos, list) or not photos:
             return False
         # Edit 62: a caption-tagged panel photo (panel-photo:<ts>,
@@ -3656,11 +3693,13 @@ async def run():
                 log("helper %d: token picked up, starting poll" % uid)
         except Exception as e:
             log("helper rescan failed:", e)
-        # Edit 103: safe memory emptying every ~3 minutes in
-        # the helper process too (gc + malloc_trim, caches only
-        # — poll tasks/state untouched).
+        # Edit 116: safe memory emptying every 10 minutes in
+        # the helper too, offset 5 minutes from the selves so
+        # gc/malloc_trim never stack (caches only).
         import time as _time103
-        if _time103.time() - getattr(run, "_trim_at103", 0) >= 90:  # Edit 114
+        if not hasattr(run, "_trim_at103"):
+            run._trim_at103 = _time103.time() - 300
+        if _time103.time() - run._trim_at103 >= 600:
             run._trim_at103 = _time103.time()
             await asyncio.to_thread(M._memory_trim103)
         await asyncio.sleep(RESCAN_SECONDS)
