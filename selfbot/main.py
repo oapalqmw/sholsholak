@@ -2637,7 +2637,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 117,
+        "action": "server_sync", "v": 2, "sync_v": 118,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -3338,6 +3338,83 @@ def reset_all_user_data(uid, path=None, main_path=None):
         pass
     log("reset_all: wiped user %d (%s)" % (uid, stats))
     return stats
+
+
+# Edit 118 — Ali deleted the selves of @Ali112287888 and Raven
+# himself to lighten Free RAM, but their rows/session/helper/
+# cache stayed and supervisor kept spawning them. One-time
+# idempotent purge of ONLY those two accounts' self data.
+# Attacker tokens/texts and main-owner rows are NOT touched.
+PURGE118_IDS = (5614879949, 8280083249)
+PURGE118_FLAG = "purge118_deleted_selves_done"
+
+
+def purge_deleted_selves118(main_path=None):
+    """One-time purge; returns list of purged uids. Idempotent:
+    flag in main db; re-running after done is a no-op, so a
+    future fresh login of either account is never wiped."""
+    main_db = main_path or MAIN_DB_PATH
+    try:
+        if get_state(PURGE118_FLAG, "", path=main_db) == "1":
+            return []
+    except Exception:
+        pass
+    done = []
+    for uid in PURGE118_IDS:
+        if uid == OWNER_ID:
+            continue
+        try:
+            reset_all_user_data(
+                uid, path=user_db_path(uid), main_path=main_db)
+        except Exception as e:
+            log("purge118: reset failed for", uid, e)
+        # Main-db rows: subscription (stops supervisor spawn),
+        # helper/panel/actions (stops helper poller). NOT
+        # bot_tokens/enemy_texts/main_owners/anon access.
+        for table in ("selfbot_accounts", "self_helper",
+                      "helper_panel_state", "helper_actions",
+                      "self_accounts"):
+            try:
+                with db(main_db) as c:
+                    c.execute(
+                        "DELETE FROM %s WHERE user_id = ?" % table,
+                        (uid,))
+            except Exception:
+                pass
+        # Per-account panel state keys mirrored into main db.
+        try:
+            with db(main_db) as c:
+                c.execute(
+                    "DELETE FROM selfbot_state WHERE key LIKE ?",
+                    ("%%_%d" % uid,))
+        except Exception:
+            pass
+        # Cache dirs + anon cache + pidfile + per-user db file.
+        base = os.path.dirname(os.path.abspath(main_db))
+        for target in (cache_dir_for(user_db_path(uid)),
+                       os.path.join(base, "anon_cache_%d" % uid)):
+            try:
+                for _mt, fpath, _sz in _dir_entries(target):
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+                os.rmdir(target)
+            except OSError:
+                pass
+        _remove_pidfile(uid, force=True)
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.remove(user_db_path(uid) + suffix)
+            except OSError:
+                pass
+        done.append(uid)
+        log("purge118: purged deleted self", uid)
+    try:
+        set_state(PURGE118_FLAG, "1", path=main_db)
+    except Exception:
+        pass
+    return done
 
 
 def ensure_recent_table(path=None):
@@ -5909,7 +5986,7 @@ def compose_panel_animation116(base_path, out_path):
                  "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                  "-s", "%dx%d" % (width, height),
                  "-r", str(PANEL_ANIMATION_FPS116), "-i", "-",
-                 "-an", "-c:v", "libx264", "-preset", "veryfast",
+                 "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
                  "-crf", "29", "-pix_fmt", "yuv420p",
                  "-movflags", "+faststart", out_path],
                 stdin=subprocess.PIPE,
@@ -9820,7 +9897,7 @@ def animation_ffmpeg_args(src, out, width=None, height=None,
         "-crf", str(int(crf)),
         "-maxrate", "%dk" % int(maxrate_kbps),
         "-bufsize", "%dk" % (int(maxrate_kbps) * 2),
-        "-preset", "veryfast",
+        "-preset", "ultrafast", "-threads", "1",
         "-movflags", "+faststart",
         out,
     ]
@@ -10884,13 +10961,15 @@ class SelfBot:
                     # for the fresh photo; same-minute is instant — «پنل دیر
                     # آپدیت میشه»); cached summons after that
                     # and _panel_update_in_place swaps the photo.
+                    # Edit 118: NEVER wait on animation in
+                    # the summon path (25s wait + minute-flip
+                    # recompose starved Rudi panel/commands
+                    # on Free 1vCPU). 4s budget for everyone;
+                    # the shielded bg task keeps encoding and
+                    # lands via in-place swap / next summon.
                     fresh_ok = await asyncio.wait_for(
                         asyncio.shield(self._panel_refresh_task),
-                        # Edit 117: animation compose+encode+
-                        # handoff needs more than the 4s photo
-                        # budget, else Rudi always gets the
-                        # still photo and animation never shows.
-                        timeout=25.0 if _anim117 else 4.0)
+                        timeout=4.0)
                 except Exception:
                     fresh_ok = False
                 if fresh_ok and panel_photo_minute104(
@@ -10901,6 +10980,12 @@ class SelfBot:
                     if now_id:
                         self._remember_panel_file_id(now_id)
                         return True
+                # Edit 118: animation still encoding in bg —
+                # answer NOW (cached photo if current-minute,
+                # else text panel); bg lands in-place/next.
+                if _anim117 and not self._panel_refresh_task.done():
+                    return self._panel_photo_fallback(
+                        last, "animation encoding in background")
                 # Edit 104: refresh did not land a current-minute
                 # photo — one forced compose/handoff, then the
                 # fresh text panel. Never the stale photo, and
@@ -12262,8 +12347,14 @@ class SelfBot:
             _kind104,
             "home" if _kind104 == "photo" else "menu",
             event.chat_id, clicked, token)
-        if _kind104 == "photo" and panel_photo_minute104(
-                self.owner_id) != int(time.time() // 60):
+        if _kind104 == "photo" and (
+                panel_photo_minute104(self.owner_id)
+                != int(time.time() // 60)
+                or (panel_animation_test116(
+                        self.owner_id, panel_color())
+                    and getattr(self, "_panel_refresh_task",
+                                None) is not None
+                    and not self._panel_refresh_task.done())):
             # Edit 94: if the background fresh-photo refresh is
             # still running (stale-minute summon that blew the
             # wait budget), edit THIS panel's photo in place
@@ -22063,6 +22154,22 @@ class SelfBot:
         heartbeat watchdog also restarts a hung child, and a failed
         accounts read aborts the pass instead of terminating every
         child (the old except -> active=set() did exactly that)."""
+        # Edit 118: one-time purge of Ali-deleted selves;
+        # terminate any running child first, never spawn them.
+        try:
+            _purged118 = await asyncio.to_thread(
+                purge_deleted_selves118)
+        except Exception as e:
+            _purged118 = []
+            log("purge118 failed:", e)
+        for _uid118 in _purged118:
+            _proc118 = self._child_procs.pop(_uid118, None)
+            if _proc118 is not None:
+                try:
+                    _proc118.terminate()
+                except Exception:
+                    pass
+            self._child_started_at.pop(_uid118, None)
         try:
             with db(MAIN_DB_PATH) as c:
                 rows = c.execute(
