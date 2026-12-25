@@ -2637,7 +2637,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 118,
+        "action": "server_sync", "v": 2, "sync_v": 119,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -3347,27 +3347,61 @@ def reset_all_user_data(uid, path=None, main_path=None):
 # Attacker tokens/texts and main-owner rows are NOT touched.
 PURGE118_IDS = (5614879949, 8280083249)
 PURGE118_FLAG = "purge118_deleted_selves_done"
+# Edit 119: Edit118 flag was set on the intermediate deploy but
+# the two running child processes were never terminated (not
+# yet in _child_procs on first pass), so they stayed connected
+# and RAM stayed at the 512MB cap. New flag re-runs the purge
+# once, killing by pidfile + /proc identity BEFORE deleting.
+PURGE119_FLAG = "purge119_deleted_selves_done"
+
+
+def _terminate_self_process119(uid):
+    """Kill uid's running self process wherever it is: pidfile
+    first, then a /proc scan (identity-checked, so a recycled
+    pid or another account is never touched)."""
+    pids = set()
+    try:
+        pid = _read_pid(uid)
+        if pid:
+            pids.add(int(pid))
+    except Exception:
+        pass
+    try:
+        for name in os.listdir("/proc"):
+            if name.isdigit() and int(name) != os.getpid() \
+                    and _process_is_subscriber(int(name), uid):
+                pids.add(int(name))
+    except OSError:
+        pass
+    for pid in sorted(pids):
+        log("purge119: terminating self process", uid, "pid", pid)
+        _kill_pid(pid)
+    return sorted(pids)
 
 
 def purge_deleted_selves118(main_path=None):
-    """One-time purge; returns list of purged uids. Idempotent:
-    flag in main db; re-running after done is a no-op, so a
-    future fresh login of either account is never wiped."""
+    """Edit 119 re-run of the Edit 118 purge (new flag): the
+    first run set its flag before the running children were
+    terminated, so they survived. One-time + idempotent via
+    PURGE119_FLAG; a future fresh login is never wiped."""
     main_db = main_path or MAIN_DB_PATH
     try:
-        if get_state(PURGE118_FLAG, "", path=main_db) == "1":
+        if get_state(PURGE119_FLAG, "", path=main_db) == "1":
             return []
     except Exception:
         pass
+    log("purge119: starting purge of deleted selves",
+        list(PURGE118_IDS))
     done = []
     for uid in PURGE118_IDS:
         if uid == OWNER_ID:
             continue
+        _terminate_self_process119(uid)
         try:
             reset_all_user_data(
                 uid, path=user_db_path(uid), main_path=main_db)
         except Exception as e:
-            log("purge118: reset failed for", uid, e)
+            log("purge119: reset failed for", uid, e)
         # Main-db rows: subscription (stops supervisor spawn),
         # helper/panel/actions (stops helper poller). NOT
         # bot_tokens/enemy_texts/main_owners/anon access.
@@ -3409,8 +3443,9 @@ def purge_deleted_selves118(main_path=None):
             except OSError:
                 pass
         done.append(uid)
-        log("purge118: purged deleted self", uid)
+        log("purge119: purged deleted self", uid)
     try:
+        set_state(PURGE119_FLAG, "1", path=main_db)
         set_state(PURGE118_FLAG, "1", path=main_db)
     except Exception:
         pass
@@ -10544,7 +10579,11 @@ class SelfBot:
         # profile photo, currency, ping) and read as «پنل روی
         # سرور جدید کنده». Warm them in the background right after
         # connect so the first summon is already hot.
-        if not getattr(self, "_panel_warmed", False):
+        # Edit 119: warmup ONLY for Rudi (owner); secondary
+        # accounts compose on demand — 4 warmups at once was
+        # part of the deploy RAM peak on Free.
+        if self.is_owner and not getattr(
+                self, "_panel_warmed", False):
             self._panel_warmed = True
             try:
                 asyncio.create_task(self._panel_warmup())
@@ -22154,14 +22193,14 @@ class SelfBot:
         heartbeat watchdog also restarts a hung child, and a failed
         accounts read aborts the pass instead of terminating every
         child (the old except -> active=set() did exactly that)."""
-        # Edit 118: one-time purge of Ali-deleted selves;
+        # Edit 119: purge BEFORE reading accounts/spawning;
         # terminate any running child first, never spawn them.
         try:
             _purged118 = await asyncio.to_thread(
                 purge_deleted_selves118)
         except Exception as e:
             _purged118 = []
-            log("purge118 failed:", e)
+            log("purge119 failed:", e)
         for _uid118 in _purged118:
             _proc118 = self._child_procs.pop(_uid118, None)
             if _proc118 is not None:
@@ -22343,14 +22382,14 @@ class SelfBot:
                 self._child_started_at.pop(uid, None)
                 _remove_pidfile(uid, force=True)
         _spawned115 = 0
-        for uid in active:
+        for uid in sorted(active):
             if uid == OWNER_ID or uid in self._child_procs:
                 continue
-            # Edit 115: at most 2 new child processes per 30s
-            # supervisor pass — all 6 spawning at once was the
-            # deploy-time RAM peak (Telethon+PIL import x6).
-            # Remaining accounts start on the next passes.
-            if _spawned115 >= 2:
+            # Edit 119: at most ONE new child per 30s pass
+            # (was 2) — Rudi (owner process) is already up
+            # first; the rest stagger in one by one so the
+            # Telethon+PIL import peak never stacks on Free.
+            if _spawned115 >= 1:
                 break
             try:
                 ensure_selfbot_schema(user_db_path(uid))
