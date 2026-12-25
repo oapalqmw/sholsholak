@@ -1391,9 +1391,15 @@ def panel_color(path=None):
     return "purple"
 
 
-def christmas_scene(ts=None):
+def christmas_scene(ts=None, owner_id=None):
     """Edit 112 schedule (Tehran): 06-11 sleigh morning,
-    12-17 standing day, 18-05 night."""
+    12-17 standing day, 18-05 night. Edit 117 TEST: main
+    owner Rudi stays on the night scene at every hour."""
+    try:
+        if int(owner_id) == OWNER_ID:
+            return "night"
+    except (TypeError, ValueError):
+        pass
     import datetime as _dt
     import time as _t
     hour = _dt.datetime.fromtimestamp(
@@ -2631,7 +2637,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 116,
+        "action": "server_sync", "v": 2, "sync_v": 117,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -5198,7 +5204,7 @@ def recolor_panel_bg(img, color):
     return Image.merge("HSV", (h, s, v)).convert("RGB")
 
 
-def load_panel_bg(color, ts=None):
+def load_panel_bg(color, ts=None, owner_id=None):
     """The background image for `color`: the bundled variant
     file when present, else panel_bg.png recolored in memory
     (so a missing asset can never break the panel)."""
@@ -5207,7 +5213,7 @@ def load_panel_bg(color, ts=None):
     if color == "christmas":
         path = os.path.join(
             PANEL_ASSETS_DIR,
-            "panel_bg_christmas_%s.jpg" % christmas_scene(ts))
+            "panel_bg_christmas_%s.jpg" % christmas_scene(ts, owner_id))
         if not os.path.exists(path):
             path = PANEL_BG_PATH
     else:
@@ -5746,7 +5752,8 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
 
 
 
-# Edit 116 TEST: animated Christmas night panel, main owner only.
+# Edit 116/117 TEST: animated Christmas night panel, main
+# owner only; Edit 117 keeps Rudi on night+animated all hours.
 PANEL_ANIMATION_OWNER116 = 8966326173
 PANEL_ANIMATION_SECONDS116 = 5
 PANEL_ANIMATION_FPS116 = 10
@@ -5754,11 +5761,12 @@ PANEL_ANIMATION_SIZE116 = (836, 470)
 
 
 def panel_animation_test116(owner_id, color, ts=None):
-    """True only for Rudi + Christmas theme + night scene."""
+    """True only for Rudi + Christmas theme, at ANY hour
+    (Edit 117: his scene is pinned to night, so the animated
+    test must trigger in the morning/day too)."""
     try:
         return (int(owner_id) == PANEL_ANIMATION_OWNER116
-                and color == "christmas"
-                and christmas_scene(ts) == "night")
+                and color == "christmas")
     except (TypeError, ValueError):
         return False
 
@@ -5954,7 +5962,7 @@ def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
         # neon/box/accent colors (purple = the original values).
         theme = PANEL_THEMES.get(panel_color) \
             or PANEL_THEMES["purple"]
-        bg = load_panel_bg(panel_color, ts)
+        bg = load_panel_bg(panel_color, ts, owner_id=user_id)
         width, height = bg.size
         # Edit 53 — emoji in the name render in COLOR from the
         # Twemoji atlas (same tokenizer as the bio); «سلف اتکر»
@@ -10859,7 +10867,16 @@ class SelfBot:
                         self.owner_id)
                 except (TypeError, ValueError):
                     photo_minute = 0
-                if photo_minute == int(time.time() // 60):
+                _anim117 = panel_animation_test116(
+                    self.owner_id, panel_color())
+                _meta117 = panel_photo_meta104(
+                    self.owner_id) or {}
+                _cached_anim117 = (
+                    str(_meta117.get("file_id") or "") == last
+                    and _meta117.get("media") == "animation")
+                if photo_minute == int(time.time() // 60) \
+                        and not (_anim117
+                                 and not _cached_anim117):
                     return self._panel_photo_fallback(
                         last, "cached same-minute, refresh in bg")
                 try:
@@ -10869,7 +10886,11 @@ class SelfBot:
                     # and _panel_update_in_place swaps the photo.
                     fresh_ok = await asyncio.wait_for(
                         asyncio.shield(self._panel_refresh_task),
-                        timeout=4.0)
+                        # Edit 117: animation compose+encode+
+                        # handoff needs more than the 4s photo
+                        # budget, else Rudi always gets the
+                        # still photo and animation never shows.
+                        timeout=25.0 if _anim117 else 4.0)
                 except Exception:
                     fresh_ok = False
                 if fresh_ok and panel_photo_minute104(
