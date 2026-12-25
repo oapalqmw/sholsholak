@@ -15,6 +15,12 @@ for f in *.php; do php -l "$f" > /dev/null || exit 1; done
 # Best-effort: a cleanup failure never blocks startup.
 echo "storage cleanup (Edit 60 emergency headroom)..."
 python3 -c "import sys; sys.path.insert(0, 'selfbot'); import main; print(main.cleanup_storage())" || true
+# Edit 119: purge Ali-deleted selves (Ali112287888 + Raven)
+# BEFORE setup/helper/selfbot spawn, so their rows/processes
+# never come up and RAM stays under the Free cap. Idempotent
+# (purge119 flag); logs purge119 lines. Best-effort.
+echo "purge119 deleted selves (Edit 119)..."
+python3 -u -c "import sys; sys.path.insert(0, 'selfbot'); import main; print('purge119 result:', main.purge_deleted_selves118())" || true
 php setup_database.php
 # Edit 94 ROOT («اتکر خاموشه، /start جواب نمیده»): the webhook
 # still pointed at the STOPPED second server after the Edit 92

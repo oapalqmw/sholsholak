@@ -9,6 +9,6 @@
 header("Content-Type: application/json; charset=utf-8");
 header("Cache-Control: no-store, no-cache, must-revalidate");
 http_response_code(410);
-echo json_encode(['ok' => false, 'sync_v' => 118,
+echo json_encode(['ok' => false, 'sync_v' => 119,
     'error' => 'disabled_single_server',
     'single_server92' => true], JSON_UNESCAPED_UNICODE);
