@@ -1392,14 +1392,10 @@ def panel_color(path=None):
 
 
 def christmas_scene(ts=None, owner_id=None):
-    """Edit 112 schedule (Tehran): 06-11 sleigh morning,
-    12-17 standing day, 18-05 night. Edit 117 TEST: main
-    owner Rudi stays on the night scene at every hour."""
-    try:
-        if int(owner_id) == OWNER_ID:
-            return "night"
-    except (TypeError, ValueError):
-        pass
+    """Edit 112 schedule (Tehran) for EVERY account incl.
+    main owner Rudi (Edit 120 removed the animated-panel
+    test): 06-11 sleigh morning, 12-17 standing day,
+    18-05 night."""
     import datetime as _dt
     import time as _t
     hour = _dt.datetime.fromtimestamp(
@@ -2637,7 +2633,7 @@ def _peer_sync_exchange(identity, running_uids, live_uids, cfg,
             log("server_sync: bundle export failed uid=%s: %s"
                 % (uid, e.__class__.__name__))
     payload = {
-        "action": "server_sync", "v": 2, "sync_v": 119,
+        "action": "server_sync", "v": 2, "sync_v": 120,
         "token_fp": hashlib.sha256(token.encode()).hexdigest()[:12],
         "ts": int(time.time()),
         "server_id": identity["this_server"],
@@ -4597,11 +4593,13 @@ def get_panel_state(user_id=None, path=None):
     # file_id in one db beat the fresh 11:36 one in the other.
     meta = panel_photo_meta104(uid, path=path)
     if meta is not None:
-        state["panel_photo_file_id"] = str(
-            meta.get("file_id") or "")
-        state["panel_media_kind"] = (
-            "animation" if meta.get("media") == "animation"
-            else "photo")
+        # Edit 120: animated panel removed — a stale animation
+        # file_id from the test must never be summoned as a
+        # photo; empty forces a fresh static compose.
+        state["panel_photo_file_id"] = (
+            "" if meta.get("media") == "animation"
+            else str(meta.get("file_id") or ""))
+        state["panel_media_kind"] = "photo"
     elif not str(state.get("panel_photo_file_id") or ""):
         for row in reversed(rows[:-1]):
             if str(row.get("panel_photo_file_id") or ""):
@@ -4665,7 +4663,7 @@ def panel_photo_meta104(uid=None, path=None):
 
 
 def set_panel_photo_meta104(uid, file_id, minute, ts=None,
-                            bot_id=0, path=None, media="photo"):
+                            bot_id=0, path=None):
     """Record a panel photo ONLY if it is not older than the
     recorded one (monotonic): a late-processed old handoff
     (minute loop vs summon race) must never overwrite the
@@ -4683,8 +4681,7 @@ def set_panel_photo_meta104(uid, file_id, minute, ts=None,
         return cur
     meta = {"file_id": str(file_id or ""), "minute": minute,
             "ts": ts, "bot_id": int(bot_id or 0),
-            "media": "animation" if media == "animation"
-            else "photo"}
+            "media": "photo"}
     set_state(panel_key104("panel_photo_meta104", uid),
               json.dumps(meta), path=path)
     set_state(panel_key104("panel_photo_minute", uid),
@@ -4709,8 +4706,7 @@ def clear_panel_photo104(uid, path=None):
 
 def panel_summon_record104(uid, summon_id, token, file_id,
                            minute, chat_id=0, cmd_id=0,
-                           kind="photo", path=None,
-                           media="photo"):
+                           kind="photo", path=None):
     """Edit 104: the exact panel ONE summon must answer —
     {summon_id, token, file_id, minute, chat, cmd, kind, ts}
     under a per-account key. The helper answers THIS record
@@ -4723,8 +4719,7 @@ def panel_summon_record104(uid, summon_id, token, file_id,
            "minute": int(minute or 0),
            "chat_id": int(chat_id or 0),
            "cmd_id": int(cmd_id or 0), "kind": str(kind),
-           "media": "animation" if media == "animation"
-           else "photo", "ts": time.time()}
+           "media": "photo", "ts": time.time()}
     set_state(panel_key104("panel_summon104", uid),
               json.dumps(rec), path=path)
     return rec
@@ -5862,189 +5857,6 @@ def compose_panel_image(photo_path, name, out_path, ts=None,
         except Exception:
             pass
 
-
-
-# Edit 116/117 TEST: animated Christmas night panel, main
-# owner only; Edit 117 keeps Rudi on night+animated all hours.
-PANEL_ANIMATION_OWNER116 = 8966326173
-PANEL_ANIMATION_SECONDS116 = 5
-PANEL_ANIMATION_FPS116 = 10
-PANEL_ANIMATION_SIZE116 = (836, 470)
-
-
-def panel_animation_test116(owner_id, color, ts=None):
-    """True only for Rudi + Christmas theme, at ANY hour
-    (Edit 117: his scene is pinned to night, so the animated
-    test must trigger in the morning/day too)."""
-    try:
-        return (int(owner_id) == PANEL_ANIMATION_OWNER116
-                and color == "christmas")
-    except (TypeError, ValueError):
-        return False
-
-
-def _panel_animation_frames116(base_path):
-    """Yield 5s of alive night-panel frames from a composed
-    still: shaped falling snow, twinkling tree/garland lights,
-    candle/fire flicker, mug steam and a warm Santa glow.
-    Frames are half-size and yielded one at a time (streamed to
-    ffmpeg) so Free-plan RAM stays flat."""
-    import math
-    import random
-    from PIL import Image, ImageDraw, ImageFilter
-    width, height = PANEL_ANIMATION_SIZE116
-    with Image.open(base_path) as _src:
-        base = _src.convert("RGB").resize(
-            (width, height), Image.LANCZOS)
-    rng = random.Random(116)
-    flakes = [(rng.uniform(0, width), rng.uniform(0, height),
-               rng.uniform(2.2, 5.2), rng.uniform(16, 42),
-               rng.uniform(0, 6.28)) for _ in range(85)]
-    # Normalized (x, y) on the 1672x941 night scene: tree and
-    # garland lights, gifts, Santa sack/hat, logo sparkles.
-    lights = [
-        (.035,.18),(.075,.28),(.045,.42),(.105,.52),(.06,.66),
-        (.13,.76),(.025,.82),(.16,.88),(.29,.78),(.36,.72),
-        (.71,.70),(.79,.76),(.88,.84),(.96,.72),(.90,.18),
-        (.82,.10),(.74,.16),(.65,.24),(.55,.18),(.43,.25),
-        (.31,.34),(.24,.27),(.20,.88),(.48,.91),(.62,.88)]
-    candles = [(.745,.205),(.772,.19),(.65,.575),(.688,.555),
-               (.565,.83),(.925,.91),(.985,.925),(.895,.50)]
-    total = PANEL_ANIMATION_SECONDS116 * PANEL_ANIMATION_FPS116
-    try:
-        for i in range(total):
-            t = i / float(PANEL_ANIMATION_FPS116)
-            frame = base.copy()
-            glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-            gd = ImageDraw.Draw(glow)
-            # Candle/fire flicker (warm breathing halos).
-            for j, (nx, ny) in enumerate(candles):
-                x, y = nx * width, ny * height
-                flick = .72 + .28 * math.sin(
-                    t * 11 + j * 1.7) * math.sin(t * 5.3 + j)
-                r = (20 if j < 4 else 15) * flick
-                gd.ellipse([x-r, y-r, x+r, y+r],
-                           fill=(255, 150, 45, int(72 * flick)))
-            # Santa warm alive glow + tree breathing light.
-            pulse = .75 + .25 * math.sin(t * 2.4)
-            for nx, ny, r in ((.245,.43,58),(.09,.48,72),
-                              (.88,.25,58)):
-                x, y = nx*width, ny*height
-                rr = r * pulse
-                gd.ellipse([x-rr, y-rr, x+rr, y+rr],
-                           fill=(255, 95, 55, 34))
-            glow = glow.filter(ImageFilter.GaussianBlur(9))
-            frame.paste(glow, (0, 0), glow)
-            glow.close()
-            overlay = Image.new("RGBA", (width, height),
-                                (0, 0, 0, 0))
-            d = ImageDraw.Draw(overlay)
-            # Twinkling lights: four-point sparkles, phased.
-            for j, (nx, ny) in enumerate(lights):
-                x, y = nx*width, ny*height
-                a = .25 + .75 * abs(math.sin(t*3.1 + j*1.37))
-                r = 3 + 6*a
-                col = ((255,215,110) if j % 3 else
-                       (255,95,105) if j % 3 == 1 else
-                       (130,255,190))
-                d.line([x-r,y,x+r,y], fill=col+(int(215*a),),
-                       width=2)
-                d.line([x,y-r,x,y+r], fill=col+(int(215*a),),
-                       width=2)
-                d.ellipse([x-2,y-2,x+2,y+2],
-                          fill=(255,255,235,int(235*a)))
-            # Candle flame cores sway/flicker.
-            for j, (nx, ny) in enumerate(candles):
-                x = nx*width + math.sin(t*9+j*2.1)*1.4
-                y = ny*height
-                h = 7 + 2.5*math.sin(t*12+j*1.9)
-                d.ellipse([x-2.2,y-h,x+2.2,y+2],
-                          fill=(255,205,95,225))
-                d.ellipse([x-1,y-h*.55,x+1,y+1],
-                          fill=(255,250,215,245))
-            # Steam curls over the cocoa mug.
-            for j in range(3):
-                ph = (t*.55 + j/3.0) % 1.0
-                x = .795*width + math.sin(ph*9+j)*7
-                y = .76*height - ph*52
-                r = 5 + ph*11
-                d.ellipse([x-r,y-r*.55,x+r,y+r*.55],
-                          fill=(255,255,255,int(52*(1-ph))))
-            # Shaped six-arm snowflakes falling with sway.
-            for x0, y0, r, speed, ph in flakes:
-                x = (x0 + math.sin(t*1.7+ph)*9) % width
-                y = (y0 + speed*t) % (height+14) - 7
-                alpha = 150 + int(80*math.sin(ph+t*2))
-                for k in range(6):
-                    ang = ph + k*math.pi/3
-                    ex, ey = x+math.cos(ang)*r, y+math.sin(ang)*r
-                    d.line([x,y,ex,ey],
-                           fill=(255,255,255,alpha), width=1)
-                    bx, by = x+math.cos(ang)*r*.58, \
-                        y+math.sin(ang)*r*.58
-                    for sgn in (-1, 1):
-                        ba = ang + sgn*.75
-                        d.line([bx,by,bx+math.cos(ba)*r*.34,
-                                by+math.sin(ba)*r*.34],
-                               fill=(255,255,255,alpha), width=1)
-            frame.paste(overlay, (0, 0), overlay)
-            overlay.close()
-            yield frame
-    finally:
-        base.close()
-
-
-def compose_panel_animation116(base_path, out_path):
-    """Encode the 5s night panel. Production .mp4 = Telegram
-    animation/GIF (muted, tiny); .gif is supported for the
-    preview Ali asked to see. Returns out_path or None."""
-    import subprocess
-    from PIL import Image
-    try:
-        if str(out_path).lower().endswith(".gif"):
-            frames = [f.convert("P", palette=Image.ADAPTIVE,
-                                 colors=128)
-                      for f in _panel_animation_frames116(base_path)]
-            try:
-                frames[0].save(
-                    out_path, save_all=True,
-                    append_images=frames[1:],
-                    duration=int(1000/PANEL_ANIMATION_FPS116),
-                    loop=0, optimize=True)
-            finally:
-                for f in frames:
-                    f.close()
-        else:
-            width, height = PANEL_ANIMATION_SIZE116
-            proc = subprocess.Popen(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error",
-                 "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                 "-s", "%dx%d" % (width, height),
-                 "-r", str(PANEL_ANIMATION_FPS116), "-i", "-",
-                 "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-                 "-crf", "29", "-pix_fmt", "yuv420p",
-                 "-movflags", "+faststart", out_path],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL)
-            try:
-                for frame in _panel_animation_frames116(base_path):
-                    proc.stdin.write(frame.tobytes())
-                    frame.close()
-            finally:
-                if proc.stdin:
-                    proc.stdin.close()
-            if proc.wait(timeout=30) != 0:
-                return None
-        if os.path.exists(out_path) and \
-                0 < os.path.getsize(out_path) <= 8 * 1024 * 1024:
-            log("panel animation116: %s (%d bytes)"
-                % (os.path.basename(out_path),
-                   os.path.getsize(out_path)))
-            return out_path
-    except Exception as e:
-        log("panel animation116 failed:", e)
-    return None
 
 
 def _compose_panel_image_inner98(photo_path, name, out_path, ts=None,
@@ -10806,8 +10618,7 @@ class SelfBot:
         return bio
 
     def _panel_state_hash(self, name, bio, currencies, specs,
-                          sub_value, color="purple",
-                          animated116=False):
+                          sub_value, color="purple"):
         """Edit 54 — cache key for the composed panel photo:
         minute bucket (the drawn clock) + everything drawn.
         Edit 56 — currencies come from the stable snapshot, so
@@ -10819,7 +10630,6 @@ class SelfBot:
             "currencies": currencies, "specs": specs,
             "sub": sub_value, "self_on": self_is_on(),
             "uid": self.owner_id, "panel_color": color,
-            "animated116": bool(animated116),
         }, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -10983,16 +10793,7 @@ class SelfBot:
                         self.owner_id)
                 except (TypeError, ValueError):
                     photo_minute = 0
-                _anim117 = panel_animation_test116(
-                    self.owner_id, panel_color())
-                _meta117 = panel_photo_meta104(
-                    self.owner_id) or {}
-                _cached_anim117 = (
-                    str(_meta117.get("file_id") or "") == last
-                    and _meta117.get("media") == "animation")
-                if photo_minute == int(time.time() // 60) \
-                        and not (_anim117
-                                 and not _cached_anim117):
+                if photo_minute == int(time.time() // 60):
                     return self._panel_photo_fallback(
                         last, "cached same-minute, refresh in bg")
                 try:
@@ -11000,12 +10801,9 @@ class SelfBot:
                     # for the fresh photo; same-minute is instant — «پنل دیر
                     # آپدیت میشه»); cached summons after that
                     # and _panel_update_in_place swaps the photo.
-                    # Edit 118: NEVER wait on animation in
-                    # the summon path (25s wait + minute-flip
-                    # recompose starved Rudi panel/commands
-                    # on Free 1vCPU). 4s budget for everyone;
-                    # the shielded bg task keeps encoding and
-                    # lands via in-place swap / next summon.
+                    # 4s budget for everyone; the shielded
+                    # bg refresh lands via in-place swap /
+                    # next summon.
                     fresh_ok = await asyncio.wait_for(
                         asyncio.shield(self._panel_refresh_task),
                         timeout=4.0)
@@ -11019,12 +10817,6 @@ class SelfBot:
                     if now_id:
                         self._remember_panel_file_id(now_id)
                         return True
-                # Edit 118: animation still encoding in bg —
-                # answer NOW (cached photo if current-minute,
-                # else text panel); bg lands in-place/next.
-                if _anim117 and not self._panel_refresh_task.done():
-                    return self._panel_photo_fallback(
-                        last, "animation encoding in background")
                 # Edit 104: refresh did not land a current-minute
                 # photo — one forced compose/handoff, then the
                 # fresh text panel. Never the stale photo, and
@@ -11153,11 +10945,8 @@ class SelfBot:
             except Exception:
                 pass
             color = panel_color()
-            animated116 = panel_animation_test116(
-                self.owner_id, color)
             state_hash = self._panel_state_hash(
-                name, bio, currencies, specs, sub_value, color,
-                animated116=animated116)
+                name, bio, currencies, specs, sub_value, color)
             cached = self._panel_photo_cache.get(state_hash)
             _cached_minute = (cached[2] if cached
                               and len(cached) > 2
@@ -11181,23 +10970,20 @@ class SelfBot:
                 return True
             # Unique per summon: concurrent composes/sends/deletes
             # can never clobber each other (Edit 62).
-            _stamp116 = int(time.time() * 1000) % 100000000
+            _stamp120 = int(time.time() * 1000) % 100000000
             composed_path = os.path.join(
-                CACHE_DIR, "panel_home_%d_%s_%d.%s"
-                % (self.owner_id, state_hash[:10], _stamp116,
-                   "mp4" if animated116 else "jpg"))
-            _base116 = composed_path + ".base.jpg" \
-                if animated116 else composed_path
+                CACHE_DIR, "panel_home_%d_%s_%d.jpg"
+                % (self.owner_id, state_hash[:10], _stamp120))
             try:
                 composed = await asyncio.wait_for(
                     asyncio.to_thread(
                         compose_panel_image,
-                        profile_path, name, _base116,
+                        profile_path, name, composed_path,
                         sub_value=sub_value, user_id=self.owner_id,
                         self_on=self_is_on(), bio=bio,
                         currencies=currencies, specs=specs,
                         panel_color=color),
-                    timeout=20 if animated116 else 8)
+                    timeout=8)
             except Exception as e:
                 log("panel photo: compose failed/slow:", e)
                 composed = None
@@ -11208,28 +10994,6 @@ class SelfBot:
                     e, asyncio.TimeoutError)
             else:
                 compose_done = True
-            if composed and animated116:
-                _anim116 = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        compose_panel_animation116,
-                        _base116, composed_path), timeout=25)
-                try:
-                    os.remove(_base116)
-                except OSError:
-                    pass
-                if not _anim116:
-                    # Animation failed: still panel still.
-                    composed_path = _base116
-                    animated116 = False
-                    composed = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            compose_panel_image,
-                            profile_path, name, composed_path,
-                            sub_value=sub_value,
-                            user_id=self.owner_id,
-                            self_on=self_is_on(), bio=bio,
-                            currencies=currencies, specs=specs,
-                            panel_color=color), timeout=8)
             if not composed:
                 return self._panel_photo_fallback(
                     last_file_id, "compose failed")
@@ -11254,20 +11018,13 @@ class SelfBot:
             set_panel_state(self.owner_id,
                             panel_photo_pending=pending_ts)
             try:
-                _send_kw116 = {}
-                if animated116:
-                    _send_kw116["attributes"] = [
-                        DocumentAttributeAnimated()]
                 sent = await asyncio.wait_for(
                     self.client.send_file(
                         username, composed_path,
-                        caption="panel-photo:%d:%d:%d:%s" % (
+                        caption="panel-photo:%d:%d:%d:photo" % (
                             pending_ts, _compose_minute103,
-                            self.owner_id,
-                            "animation" if animated116
-                            else "photo"),
-                        **_send_kw116),
-                    timeout=15 if animated116 else 10)
+                            self.owner_id)),
+                    timeout=10)
             except Exception as e:
                 log("panel photo: send to helper failed:", e)
                 return self._panel_photo_fallback(
@@ -11662,8 +11419,7 @@ class SelfBot:
 
     async def _summon_inline(self, chat_id, query, want_id, hint=None,
                              reply_to=None, file_id=None,
-                             minute=0, kind=None,
-                             media="photo"):
+                             minute=0, kind=None):
         """inline_query the helper and click the result into
         chat_id EXACTLY ONCE. Edit 104: unique summon id +
         exact file_id/token record (helper answers that record
@@ -11700,8 +11456,7 @@ class SelfBot:
                 else getattr(self, "_last_panel_file_id", ""),
                 minute or panel_photo_minute104(self.owner_id),
                 chat_id=chat_id, cmd_id=int(reply_to or 0),
-                kind=self._last_summon_kind104,
-                media=media)
+                kind=self._last_summon_kind104)
         target = None
         for attempt in range(3):
             try:
@@ -11748,8 +11503,7 @@ class SelfBot:
                             self.owner_id),
                         chat_id=chat_id,
                         cmd_id=int(reply_to or 0),
-                        kind=self._last_summon_kind104,
-                media=media)
+                        kind=self._last_summon_kind104)
                 await asyncio.sleep(0.8)
         if target is None:
             return False, token
@@ -12338,19 +12092,11 @@ class SelfBot:
         _file104 = self._last_panel_file_id if photo_ready else ""
         _minute104 = panel_photo_minute104(self.owner_id) \
             if photo_ready else int(time.time() // 60)
-        _media116 = "photo"
-        if photo_ready:
-            _meta116 = panel_photo_meta104(self.owner_id) or {}
-            if str(_meta116.get("file_id") or "") == _file104:
-                _media116 = ("animation"
-                             if _meta116.get("media")
-                             == "animation" else "photo")
         clicked, token = await self._summon_inline(
             event.chat_id, "پنل", "panel", hint=hint,
             reply_to=_cmd_id103 or None,
             file_id=_file104, minute=_minute104,
-            kind="photo" if photo_ready else "text",
-            media=_media116)
+            kind="photo" if photo_ready else "text")
         if clicked is False and not getattr(
                 self, "_panel_click_attempted104", False) \
                 and (helper or {}).get("token"):
@@ -12373,8 +12119,7 @@ class SelfBot:
                 event.chat_id, "پنل", "panel", hint=hint,
                 reply_to=_cmd_id103 or None,
                 file_id=_file104, minute=_minute104,
-                kind="photo" if photo_ready else "text",
-            media=_media116)
+                kind="photo" if photo_ready else "text")
         if clicked is False:
             if not self._panel_last_fail:
                 self._panel_last_fail = "error"
@@ -12386,14 +12131,9 @@ class SelfBot:
             _kind104,
             "home" if _kind104 == "photo" else "menu",
             event.chat_id, clicked, token)
-        if _kind104 == "photo" and (
-                panel_photo_minute104(self.owner_id)
-                != int(time.time() // 60)
-                or (panel_animation_test116(
-                        self.owner_id, panel_color())
-                    and getattr(self, "_panel_refresh_task",
-                                None) is not None
-                    and not self._panel_refresh_task.done())):
+        if _kind104 == "photo" and \
+                panel_photo_minute104(self.owner_id) \
+                != int(time.time() // 60):
             # Edit 94: if the background fresh-photo refresh is
             # still running (stale-minute summon that blew the
             # wait budget), edit THIS panel's photo in place
@@ -12467,10 +12207,7 @@ class SelfBot:
                   "callback_data": "ha:close" + suffix,
                   "style": "danger"}],
             ]
-            _meta116 = panel_photo_meta104(self.owner_id) or {}
-            media = {"type": ("animation"
-                              if _meta116.get("media")
-                              == "animation" else "photo"),
+            media = {"type": "photo",
                      "media": fresh_id,
                      "caption": "<b>⚡ پنل باز شد</b>",
                      "parse_mode": "HTML"}
@@ -14459,19 +14196,12 @@ class SelfBot:
         try:
             photo_ready = await self._panel_photo_handoff(
                 username, fresh=True)
-            _meta116 = panel_photo_meta104(self.owner_id) or {}
-            _media116 = ("animation" if photo_ready and
-                         str(_meta116.get("file_id") or "")
-                         == self._last_panel_file_id and
-                         _meta116.get("media") == "animation"
-                         else "photo")
             clicked, token = await self._summon_inline(
                 chat_id, "پنل", "panel",
                 file_id=self._last_panel_file_id
                 if photo_ready else "",
                 minute=panel_photo_minute104(self.owner_id),
-                kind="photo" if photo_ready else "text",
-            media=_media116)
+                kind="photo" if photo_ready else "text")
             if clicked is False:
                 log("panel_home: home summon failed")
                 return
