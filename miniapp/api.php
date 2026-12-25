@@ -283,7 +283,7 @@ $reqLang = ($input["lang"] ?? "fa") === "en" ? "en" : "fa";
    Telegram initData here: the caller is our own other server. */
 if ($action === "server_sync") {
     // Edit 92: sync disabled (single server); never apply/heartbeat.
-    apiOut(["ok" => false, "sync_v" => 117,
+    apiOut(["ok" => false, "sync_v" => 118,
         "error" => "disabled_single_server",
         "single_server92" => true], 410);
     header("Cache-Control: no-store, no-cache, must-revalidate");
@@ -364,7 +364,7 @@ if ($action === "server_sync") {
     $view70 = rm_split_refresh_assignment($db, $state70, $cfg70,
         $accounts70, (int)OWNER_ID);
     apiOut([
-        "ok" => true, "sync_v" => 117, "legacy_route" => true,
+        "ok" => true, "sync_v" => 118, "legacy_route" => true,
         "identity" => $identity70,
         "mode" => $view70["mode"],
         "explicit" => $view70["mode"] === "split",
